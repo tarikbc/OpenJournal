@@ -77,6 +77,8 @@ public actor ImmichClient {
             let page = try JSONDecoder().decode(SearchPage.self, from: data)
             result += page.assets.items.compactMap(\.asset)
             guard let next = page.assets.nextCursor else { return result }
+            // A repeated cursor or an empty page with a cursor would loop forever.
+            guard next != body.cursor, !page.assets.items.isEmpty else { throw ImmichError.invalidResponse }
             body.cursor = next
         }
     }

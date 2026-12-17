@@ -15,12 +15,18 @@ private let liveKey = ProcessInfo.processInfo.environment["IMMICH_API_KEY"]
         #expect(try await c.serverVersion().hasPrefix("3."))
 
         let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
         f.calendar = Calendar(identifier: .gregorian)
         f.dateFormat = "yyyy-MM-dd"
-        let yesterday = f.string(from: Date().addingTimeInterval(-86400))
-        let assets = try await c.assets(on: DayWindow(day: yesterday))
-
-        guard let first = assets.first else { return }
+        var first: ImmichAsset?
+        for back in 1...30 where first == nil {
+            let day = f.string(from: Date().addingTimeInterval(-Double(back) * 86400))
+            first = try await c.assets(on: DayWindow(day: day)).first
+        }
+        guard let first else {
+            Issue.record("no Immich assets in the last 30 days")
+            return
+        }
         let found = try await c.assets(withChecksums: [first.checksum])
         #expect(found[first.checksum]?.id == first.id)
 

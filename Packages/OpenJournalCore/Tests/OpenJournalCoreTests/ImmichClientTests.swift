@@ -57,6 +57,22 @@ extension StubbedNetworkTests {
             #expect(try json(StubURLProtocol.requests[1].body)["cursor"] as? String == "c2")
         }
 
+        @Test func repeatedCursorThrows() async throws {
+            let session = StubURLProtocol.install { _ in
+                StubResponse(status: 200, json: page([item("a", local: "2026-12-16T09:00:00.000Z")], next: "same"))
+            }
+            let client = ImmichClient(baseURL: base, apiKey: "k", session: session)
+            await #expect(throws: ImmichError.invalidResponse) { _ = try await client.assets(on: DayWindow(day: "2026-12-16")) }
+            #expect(StubURLProtocol.requests.count == 2)
+        }
+
+        @Test func emptyPageWithCursorThrows() async throws {
+            let session = StubURLProtocol.install { _ in StubResponse(status: 200, json: page([], next: "c")) }
+            let client = ImmichClient(baseURL: base, apiKey: "k", session: session)
+            await #expect(throws: ImmichError.invalidResponse) { _ = try await client.assets(on: DayWindow(day: "2026-12-16")) }
+            #expect(StubURLProtocol.requests.count == 1)
+        }
+
         @Test func dayFiltersTrashedOutsideWindowAndUnknownTypes() async throws {
             let items = [
                 item("keep", local: "2026-12-16T10:00:00.000Z"),
