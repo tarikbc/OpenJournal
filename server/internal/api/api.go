@@ -24,6 +24,8 @@ func New(st *store.Store, version string) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/health", s.health)
 	mux.HandleFunc("POST /v1/pair", s.pair)
+	mux.HandleFunc("GET /v1/keyring", s.getKeyring)
+	mux.HandleFunc("PUT /v1/keyring", s.putKeyring)
 	return s.auth(mux)
 }
 

@@ -13,6 +13,7 @@ var (
 	ErrInviteInvalid = errors.New("invite invalid")
 	ErrUnauthorized  = errors.New("unauthorized")
 	ErrNotFound      = errors.New("not found")
+	ErrExists        = errors.New("already exists")
 )
 
 // schema lists the CREATE TABLE statements run by Open. Later tasks append their tables.
@@ -30,6 +31,11 @@ var schema = []string{
 		expires_at INTEGER,
 		used_at INTEGER)`,
 	`CREATE TABLE IF NOT EXISTS pair_failures (at INTEGER)`,
+	`CREATE TABLE IF NOT EXISTS keyring (
+		id INTEGER PRIMARY KEY CHECK (id = 1),
+		key_version INTEGER NOT NULL,
+		wrapped BLOB NOT NULL,
+		created_at INTEGER)`,
 }
 
 // Store is the server database handle.

@@ -48,7 +48,7 @@ func TestPairThenAuthorized(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || out.DeviceID == "" || out.Token == "" {
 		t.Fatalf("body %s", rec.Body)
 	}
-	// /v1/keyring is not registered yet: passing auth means 404, not 401.
+	// A valid token passes auth: the keyring route answers 404 (none stored), not 401.
 	if got := do(h, "GET", "/v1/keyring", "", out.Token); got.Code == 401 {
 		t.Fatalf("valid token rejected")
 	}
