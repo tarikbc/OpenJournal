@@ -7,7 +7,9 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		0189E7F92DC189CCE371B468 /* RecoveryKeyView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5F7870246F459E0E17E2CE8D /* RecoveryKeyView.swift */; };
 		0DE580A07BC4A12F6979678D /* SmokeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 44DC016ECD7C11E8721D4C73 /* SmokeTests.swift */; };
+		0F1947F5F483931EA647B6D6 /* SetupFlow.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0587F8BE3AB2EEAE76A04CD /* SetupFlow.swift */; };
 		22DD578AE788AC07CFCFBCF3 /* AppConfig.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5901713068E842D6FB59EB17 /* AppConfig.swift */; };
 		2F17A361C5696550416B35B6 /* KeychainVaultTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 82E6FDE61125DDCF05FDADF8 /* KeychainVaultTests.swift */; };
 		37D274B1147F0D15B808B765 /* OpenJournalCore in Frameworks */ = {isa = PBXBuildFile; productRef = DC03583A12BB3946E49121E5 /* OpenJournalCore */; };
@@ -16,6 +18,8 @@
 		6734C987AD1D32AFC96067CB /* KeyVault.swift in Sources */ = {isa = PBXBuildFile; fileRef = D3CB97E6750BB47B26A474FF /* KeyVault.swift */; };
 		7AF979DC39406790ADD6FA73 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 99D1A1F96C41F8EB68AE34E7 /* Assets.xcassets */; };
 		9068B7D254BB2C3F8DF5F436 /* LaunchTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FFF18295452F426A5A160F36 /* LaunchTests.swift */; };
+		9A912B4AC4B49BC7F7A0D5AC /* SetupViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 07952C757B0E23038DA870A7 /* SetupViews.swift */; };
+		A097B2975643AF47F2399AF7 /* SetupFlowTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 27A57DAB83118D0204AE3D67 /* SetupFlowTests.swift */; };
 		AD647F36FD4FCB88A5D34EF4 /* LockView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B4CB5313BFB80FE2EBD050AE /* LockView.swift */; };
 		D0AF4201AE066EB3E9796293 /* AppLockTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 637587EA8C55E7D9B0713CAC /* AppLockTests.swift */; };
 		D9022CBF5FFA398482FDA201 /* OpenJournalCore in Frameworks */ = {isa = PBXBuildFile; productRef = 54B8C6D693FD11D321631165 /* OpenJournalCore */; };
@@ -39,10 +43,13 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
+		07952C757B0E23038DA870A7 /* SetupViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SetupViews.swift; sourceTree = "<group>"; };
 		12593930D7B20623783CAA64 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		232E12EC19D4B06ED7450F53 /* OpenJournalCore */ = {isa = PBXFileReference; lastKnownFileType = folder; name = OpenJournalCore; path = ../Packages/OpenJournalCore; sourceTree = SOURCE_ROOT; };
+		27A57DAB83118D0204AE3D67 /* SetupFlowTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SetupFlowTests.swift; sourceTree = "<group>"; };
 		44DC016ECD7C11E8721D4C73 /* SmokeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SmokeTests.swift; sourceTree = "<group>"; };
 		5901713068E842D6FB59EB17 /* AppConfig.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppConfig.swift; sourceTree = "<group>"; };
+		5F7870246F459E0E17E2CE8D /* RecoveryKeyView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecoveryKeyView.swift; sourceTree = "<group>"; };
 		637587EA8C55E7D9B0713CAC /* AppLockTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppLockTests.swift; sourceTree = "<group>"; };
 		6BED026C3DEE6A6FEE75FC43 /* OpenJournalTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = OpenJournalTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		82E6FDE61125DDCF05FDADF8 /* KeychainVaultTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeychainVaultTests.swift; sourceTree = "<group>"; };
@@ -51,6 +58,7 @@
 		99D1A1F96C41F8EB68AE34E7 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		9CADB2AFF68315F1F44366C9 /* OpenJournalApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OpenJournalApp.swift; sourceTree = "<group>"; };
 		9CDD30EF85F3A8E37B138E5E /* AppLock.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppLock.swift; sourceTree = "<group>"; };
+		A0587F8BE3AB2EEAE76A04CD /* SetupFlow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SetupFlow.swift; sourceTree = "<group>"; };
 		B4CB5313BFB80FE2EBD050AE /* LockView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LockView.swift; sourceTree = "<group>"; };
 		D3CB97E6750BB47B26A474FF /* KeyVault.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyVault.swift; sourceTree = "<group>"; };
 		FFB05F25106B395BC44135A7 /* Base.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Base.xcconfig; sourceTree = "<group>"; };
@@ -108,6 +116,7 @@
 				9CADB2AFF68315F1F44366C9 /* OpenJournalApp.swift */,
 				E29B8D22080BE8D2ED069514 /* Lock */,
 				F84C79CEFA13994C7A6B3D39 /* Security */,
+				A24A043EE676B4035743F607 /* Setup */,
 			);
 			path = OpenJournal;
 			sourceTree = "<group>";
@@ -141,9 +150,20 @@
 			children = (
 				637587EA8C55E7D9B0713CAC /* AppLockTests.swift */,
 				82E6FDE61125DDCF05FDADF8 /* KeychainVaultTests.swift */,
+				27A57DAB83118D0204AE3D67 /* SetupFlowTests.swift */,
 				44DC016ECD7C11E8721D4C73 /* SmokeTests.swift */,
 			);
 			path = OpenJournalTests;
+			sourceTree = "<group>";
+		};
+		A24A043EE676B4035743F607 /* Setup */ = {
+			isa = PBXGroup;
+			children = (
+				5F7870246F459E0E17E2CE8D /* RecoveryKeyView.swift */,
+				A0587F8BE3AB2EEAE76A04CD /* SetupFlow.swift */,
+				07952C757B0E23038DA870A7 /* SetupViews.swift */,
+			);
+			path = Setup;
 			sourceTree = "<group>";
 		};
 		E29B8D22080BE8D2ED069514 /* Lock */ = {
@@ -290,6 +310,9 @@
 				6734C987AD1D32AFC96067CB /* KeyVault.swift in Sources */,
 				AD647F36FD4FCB88A5D34EF4 /* LockView.swift in Sources */,
 				414322073308A7140149627E /* OpenJournalApp.swift in Sources */,
+				0189E7F92DC189CCE371B468 /* RecoveryKeyView.swift in Sources */,
+				0F1947F5F483931EA647B6D6 /* SetupFlow.swift in Sources */,
+				9A912B4AC4B49BC7F7A0D5AC /* SetupViews.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -307,6 +330,7 @@
 			files = (
 				D0AF4201AE066EB3E9796293 /* AppLockTests.swift in Sources */,
 				2F17A361C5696550416B35B6 /* KeychainVaultTests.swift in Sources */,
+				A097B2975643AF47F2399AF7 /* SetupFlowTests.swift in Sources */,
 				0DE580A07BC4A12F6979678D /* SmokeTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

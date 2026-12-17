@@ -1,0 +1,197 @@
+import SwiftUI
+import UIKit
+
+struct SetupView: View {
+    let flow: SetupFlow
+
+    @State private var serverURL = ""
+    @State private var inviteCode = ""
+    @State private var immichURL = ""
+    @State private var immichKey = ""
+    @State private var recoveryText = ""
+
+    var body: some View {
+        switch flow.step {
+        case .server: serverScreen
+        case .immich: immichScreen
+        case .choose(let hasKeyring): chooseScreen(hasKeyring: hasKeyring)
+        case .restore: restoreScreen
+        case .showRecoveryKey:
+            if let key = flow.pendingRecoveryKey {
+                RecoveryKeyView(recoveryText: key.displayText, onContinue: flow.confirmRecoveryKeySaved)
+            }
+        case .done: EmptyView()
+        }
+    }
+
+    // MARK: Screens
+
+    private var serverScreen: some View {
+        SetupPage(
+            title: "Connect your server",
+            line: "Enter your OpenJournal server address and the invite code from the server.",
+            flow: flow
+        ) {
+            urlField("https://journal.example.com", text: $serverURL)
+            SecureField("Invite code", text: $inviteCode)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .textFieldStyle(.roundedBorder)
+        } action: {
+            guard let url = Self.url(from: serverURL) else { return }
+            let code = inviteCode
+            await flow.connectServer(url: url, inviteCode: code, deviceName: UIDevice.current.name)
+            inviteCode = ""
+        }
+    }
+
+    private var immichScreen: some View {
+        SetupPage(
+            title: "Connect Immich",
+            line: "OpenJournal links your photos from Immich. It never copies them.",
+            flow: flow
+        ) {
+            urlField("https://photos.example.com", text: $immichURL)
+            SecureField("API key", text: $immichKey)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .textFieldStyle(.roundedBorder)
+        } action: {
+            guard let url = Self.url(from: immichURL) else { return }
+            let key = immichKey
+            await flow.connectImmich(url: url, apiKey: key)
+            immichKey = ""
+        }
+    }
+
+    private func chooseScreen(hasKeyring: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 20) {
+            Text("Your journal").font(.largeTitle.bold())
+            if hasKeyring {
+                Text("This server already has a journal. Enter its recovery key.")
+                    .foregroundStyle(.secondary)
+            } else {
+                Text("Start a new journal or restore one you already have.")
+                    .foregroundStyle(.secondary)
+            }
+            errorText
+            if !hasKeyring {
+                Button {
+                    Task { _ = await flow.createNewJournal() }
+                } label: {
+                    Text("Create a new journal").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.glassProminent)
+                .controlSize(.large)
+                .disabled(flow.isWorking)
+            }
+            if hasKeyring {
+                Button {
+                    flow.chooseRestore()
+                } label: {
+                    Text("Restore with recovery key").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.glassProminent)
+                .controlSize(.large)
+            } else {
+                Button {
+                    flow.chooseRestore()
+                } label: {
+                    Text("Restore with recovery key").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.glass)
+                .controlSize(.large)
+            }
+            Spacer()
+        }
+        .padding(24)
+    }
+
+    private var restoreScreen: some View {
+        SetupPage(
+            title: "Restore your journal",
+            line: "Type the recovery key you saved when you made the journal.",
+            flow: flow
+        ) {
+            TextField("Recovery key", text: $recoveryText, axis: .vertical)
+                .lineLimit(3...6)
+                .font(.system(.body, design: .monospaced))
+                .textInputAutocapitalization(.characters)
+                .autocorrectionDisabled()
+                .padding(12)
+                .glassEffect(.regular, in: .rect(cornerRadius: 16))
+        } action: {
+            let text = recoveryText
+            await flow.restore(recoveryText: text)
+            recoveryText = ""
+        }
+    }
+
+    // MARK: Helpers
+
+    private var errorText: some View {
+        Group {
+            if let message = flow.errorMessage {
+                Text(message).foregroundStyle(.red).font(.callout)
+            }
+        }
+    }
+
+    private func urlField(_ prompt: String, text: Binding<String>) -> some View {
+        TextField(prompt, text: text)
+            .keyboardType(.URL)
+            .textContentType(.URL)
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .textFieldStyle(.roundedBorder)
+    }
+
+    private static func url(from text: String) -> URL? {
+        URL(string: text.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+}
+
+/// Title, line, fields, error text and a Continue button.
+private struct SetupPage<Fields: View>: View {
+    let title: String
+    let line: String
+    let flow: SetupFlow
+    @ViewBuilder let fields: Fields
+    let action: () async -> Void
+
+    init(
+        title: String, line: String, flow: SetupFlow,
+        @ViewBuilder fields: () -> Fields, action: @escaping () async -> Void
+    ) {
+        self.title = title
+        self.line = line
+        self.flow = flow
+        self.fields = fields()
+        self.action = action
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            Text(title).font(.largeTitle.bold())
+            Text(line).foregroundStyle(.secondary)
+            fields
+            if let message = flow.errorMessage {
+                Text(message).foregroundStyle(.red).font(.callout)
+            }
+            Button {
+                Task { await action() }
+            } label: {
+                if flow.isWorking {
+                    ProgressView().frame(maxWidth: .infinity)
+                } else {
+                    Text("Continue").frame(maxWidth: .infinity)
+                }
+            }
+            .buttonStyle(.glassProminent)
+            .controlSize(.large)
+            .disabled(flow.isWorking)
+            Spacer()
+        }
+        .padding(24)
+    }
+}

@@ -1,0 +1,250 @@
+import Foundation
+import Testing
+import OpenJournalCore
+@testable import OpenJournal
+
+@MainActor
+struct SetupFlowTests {
+    private final class FakeServer: SetupServer, @unchecked Sendable {
+        private let lock = NSLock()
+        private var _keyring: Keyring?
+        private var _uploads: [Keyring] = []
+        private var _pairError: Error?
+        private var _createError: Error?
+        private var _lastToken: String?
+
+        var keyringOnServer: Keyring? {
+            get { lock.withLock { _keyring } }
+            set { lock.withLock { _keyring = newValue } }
+        }
+        var uploads: [Keyring] { lock.withLock { _uploads } }
+        var pairError: Error? {
+            get { lock.withLock { _pairError } }
+            set { lock.withLock { _pairError = newValue } }
+        }
+        var createError: Error? {
+            get { lock.withLock { _createError } }
+            set { lock.withLock { _createError = newValue } }
+        }
+        var lastToken: String? { lock.withLock { _lastToken } }
+        func record(token: String?) { lock.withLock { _lastToken = token } }
+
+        func pair(code: String, deviceName: String) async throws -> PairResult {
+            if let error = pairError { throw error }
+            return try JSONDecoder().decode(
+                PairResult.self, from: Data(#"{"deviceId":"device-1","token":"token-1"}"#.utf8))
+        }
+        func keyring() async throws -> Keyring? { keyringOnServer }
+        func createKeyring(_ keyring: Keyring) async throws {
+            if let error = createError { throw error }
+            lock.withLock { _uploads.append(keyring); _keyring = keyring }
+        }
+    }
+
+    private struct FakeImmich: ImmichProbe {
+        var version = "3.0.1"
+        var accessError: Error?
+        func serverVersion() async throws -> String { version }
+        func checkAccess() async throws { if let accessError { throw accessError } }
+    }
+
+    private struct Harness {
+        let flow: SetupFlow
+        let server: FakeServer
+        let vault: MemoryVault
+        let config: AppConfig
+        let suite: String
+        func cleanUp() { UserDefaults().removePersistentDomain(forName: suite) }
+    }
+
+    private func make(immich: FakeImmich = FakeImmich(), start: SetupFlow.Step = .server,
+                      preload: ((FakeServer, MemoryVault, inout AppConfig) -> Void)? = nil) -> Harness {
+        let suite = "oj.setup.tests.\(UUID().uuidString)"
+        var config = AppConfig(defaults: UserDefaults(suiteName: suite)!)
+        let server = FakeServer()
+        let vault = MemoryVault()
+        preload?(server, vault, &config)
+        let flow = SetupFlow(
+            start: start, vault: vault, config: config,
+            makeServer: { _, token in server.record(token: token); return server },
+            makeImmich: { _, _ in immich })
+        return Harness(flow: flow, server: server, vault: vault, config: config, suite: suite)
+    }
+
+    private let serverURL = URL(string: "https://journal.example.com")!
+    private let immichURL = URL(string: "https://photos.example.com")!
+
+    private func existingKeyring() throws -> (Keyring, RecoveryKey, JournalKey) {
+        let key = JournalKey.generate()
+        let recovery = RecoveryKey.generate()
+        return (try Keyring.wrap(key, with: recovery), recovery, key)
+    }
+
+    private func reachChoose(_ h: Harness) async {
+        await h.flow.connectServer(url: serverURL, inviteCode: "ABCD-1234", deviceName: "Test iPhone")
+        await h.flow.connectImmich(url: immichURL, apiKey: "immich-key")
+    }
+
+    @Test func newJournalFlow() async throws {
+        let h = make()
+        defer { h.cleanUp() }
+        await reachChoose(h)
+        #expect(h.flow.step == .choose(hasKeyring: false))
+        let recovery = await h.flow.createNewJournal()
+        #expect(recovery != nil)
+        #expect(h.flow.step == .showRecoveryKey)
+        #expect(h.vault.hasJournalKey())
+        #expect(h.server.uploads.count == 1)
+        let unwrapped = try h.server.uploads[0].unwrap(with: try #require(recovery))
+        let stored = try await h.vault.journalKey(reason: "test")
+        #expect(unwrapped.rawRepresentation == stored.rawRepresentation)
+        h.flow.confirmRecoveryKeySaved()
+        #expect(h.flow.step == .done)
+        #expect(h.flow.pendingRecoveryKey == nil)
+        // Secrets live in the vault, URLs in the config.
+        #expect(try h.vault.secret(.deviceToken) == "token-1")
+        #expect(try h.vault.secret(.immichAPIKey) == "immich-key")
+        #expect(h.config.serverURL == serverURL)
+        #expect(h.config.immichURL == immichURL)
+        #expect(h.config.deviceId == "device-1")
+    }
+
+    @Test func existingJournalAsksForRecoveryKey() async throws {
+        let (keyring, recovery, key) = try existingKeyring()
+        let h = make { server, _, _ in server.keyringOnServer = keyring }
+        defer { h.cleanUp() }
+        await reachChoose(h)
+        #expect(h.flow.step == .choose(hasKeyring: true))
+        #expect(await h.flow.createNewJournal() == nil)
+        #expect(h.server.uploads.isEmpty)
+        h.flow.chooseRestore()
+        #expect(h.flow.step == .restore)
+        await h.flow.restore(recoveryText: recovery.displayText)
+        #expect(h.flow.step == .done)
+        let stored = try await h.vault.journalKey(reason: "test")
+        #expect(stored.rawRepresentation == key.rawRepresentation)
+    }
+
+    @Test func typoReportedAsTypo() async throws {
+        let (keyring, recovery, _) = try existingKeyring()
+        let h = make { server, _, _ in server.keyringOnServer = keyring }
+        defer { h.cleanUp() }
+        await reachChoose(h)
+        h.flow.chooseRestore()
+        var chars = Array(recovery.displayText)
+        let i = chars.firstIndex { $0 != "-" }!
+        chars[i] = chars[i] == "A" ? "B" : "A"
+        await h.flow.restore(recoveryText: String(chars))
+        #expect(h.flow.errorMessage == "There is a typo in the recovery key.")
+        #expect(h.flow.step == .restore)
+        #expect(!h.vault.hasJournalKey())
+    }
+
+    @Test func notARecoveryKey() async throws {
+        let (keyring, _, _) = try existingKeyring()
+        let h = make { server, _, _ in server.keyringOnServer = keyring }
+        defer { h.cleanUp() }
+        await reachChoose(h)
+        h.flow.chooseRestore()
+        await h.flow.restore(recoveryText: "hello")
+        #expect(h.flow.errorMessage == "This is not a recovery key.")
+    }
+
+    @Test func wrongRecoveryKey() async throws {
+        let (keyring, _, _) = try existingKeyring()
+        let h = make { server, _, _ in server.keyringOnServer = keyring }
+        defer { h.cleanUp() }
+        await reachChoose(h)
+        h.flow.chooseRestore()
+        await h.flow.restore(recoveryText: RecoveryKey.generate().displayText)
+        #expect(h.flow.errorMessage == "This recovery key does not open this journal.")
+        #expect(h.flow.step == .restore)
+        #expect(!h.vault.hasJournalKey())
+    }
+
+    @Test func raceCreatesNoSecondKeyring() async throws {
+        let h = make()
+        defer { h.cleanUp() }
+        await reachChoose(h)
+        h.server.createError = OpenJournalAPIError.exists
+        let recovery = await h.flow.createNewJournal()
+        #expect(recovery == nil)
+        #expect(h.flow.step == .choose(hasKeyring: true))
+        #expect(h.server.uploads.isEmpty)
+        #expect(!h.vault.hasJournalKey())
+        #expect(h.flow.pendingRecoveryKey == nil)
+    }
+
+    @Test func immichNeedsVersion3() async throws {
+        let h = make(immich: FakeImmich(version: "2.5.0"))
+        defer { h.cleanUp() }
+        await h.flow.connectServer(url: serverURL, inviteCode: "ABCD-1234", deviceName: "Test iPhone")
+        await h.flow.connectImmich(url: immichURL, apiKey: "immich-key")
+        #expect(h.flow.step == .immich)
+        #expect(h.flow.errorMessage == "This Immich version is not supported. OpenJournal needs Immich 3.")
+        #expect(try h.vault.secret(.immichAPIKey) == nil)
+    }
+
+    @Test func immichKeyRefused() async throws {
+        let h = make(immich: FakeImmich(accessError: ImmichError.unauthorized))
+        defer { h.cleanUp() }
+        await h.flow.connectServer(url: serverURL, inviteCode: "ABCD-1234", deviceName: "Test iPhone")
+        await h.flow.connectImmich(url: immichURL, apiKey: "immich-key")
+        #expect(h.flow.step == .immich)
+        #expect(h.flow.errorMessage == "Immich refused the key. Check that it has asset.read and asset.view.")
+        #expect(try h.vault.secret(.immichAPIKey) == nil)
+    }
+
+    @Test func invalidInviteMessage() async throws {
+        let h = make()
+        defer { h.cleanUp() }
+        h.server.pairError = OpenJournalAPIError.invalidInvite
+        await h.flow.connectServer(url: serverURL, inviteCode: "WRONG", deviceName: "Test iPhone")
+        #expect(h.flow.step == .server)
+        #expect(h.flow.errorMessage == "This invite code is not valid or has expired.")
+        #expect(try h.vault.secret(.deviceToken) == nil)
+        h.server.pairError = OpenJournalAPIError.pairingLocked
+        await h.flow.connectServer(url: serverURL, inviteCode: "WRONG", deviceName: "Test iPhone")
+        #expect(h.flow.errorMessage == "Too many wrong codes. Make a new invite on the server.")
+        h.server.pairError = URLError(.notConnectedToInternet)
+        await h.flow.connectServer(url: serverURL, inviteCode: "WRONG", deviceName: "Test iPhone")
+        #expect(h.flow.errorMessage == "Could not reach the server.")
+    }
+
+    @Test func httpServerRefused() async throws {
+        let h = make()
+        defer { h.cleanUp() }
+        await h.flow.connectServer(url: URL(string: "http://journal.example.com")!, inviteCode: "X", deviceName: "d")
+        #expect(h.flow.step == .server)
+        #expect(h.flow.errorMessage == "Use an https:// address.")
+        await h.flow.connectServer(url: URL(string: "http://localhost:8080")!, inviteCode: "X", deviceName: "d")
+        #expect(h.flow.step == .immich)
+        #expect(h.flow.errorMessage == nil)
+    }
+
+    @Test func restoreWithoutKeyring() async throws {
+        let h = make()
+        defer { h.cleanUp() }
+        await reachChoose(h)
+        h.flow.chooseRestore()
+        await h.flow.restore(recoveryText: RecoveryKey.generate().displayText)
+        #expect(h.flow.errorMessage == "This server has no journal yet.")
+        #expect(h.flow.step == .restore)
+    }
+
+    @Test func startsAtRestoreWhenPaired() async throws {
+        let (keyring, recovery, key) = try existingKeyring()
+        let h = make(start: .restore) { server, vault, config in
+            server.keyringOnServer = keyring
+            config.serverURL = URL(string: "https://journal.example.com")
+            try? vault.store("saved-token", for: .deviceToken)
+        }
+        defer { h.cleanUp() }
+        #expect(h.flow.step == .restore)
+        await h.flow.restore(recoveryText: recovery.displayText)
+        #expect(h.flow.step == .done)
+        #expect(h.server.lastToken == "saved-token")
+        let stored = try await h.vault.journalKey(reason: "test")
+        #expect(stored.rawRepresentation == key.rawRepresentation)
+    }
+}
