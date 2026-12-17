@@ -57,17 +57,12 @@ private let e2eURL = ProcessInfo.processInfo.environment["OJ_E2E_URL"]
 
         let attachmentID = UUID()
         let data = Data((0..<(2 * 1024 * 1024)).map { UInt8(truncatingIfNeeded: $0 &* 31) })
-        let sealed = try SealedBlob.seal(
-            data, key: key.symmetricKey, keyVersion: key.keyVersion, kind: .attachment,
-            id: attachmentID.uuidString.lowercased(), revision: 0)
+        let sealed = try AttachmentCipher.seal(data, id: attachmentID, key: key)
         try await client.putAttachment(id: attachmentID, data: sealed)
         // A retry of an attachment upload: the attachment is already stored.
         await #expect(throws: OpenJournalAPIError.exists) { try await client.putAttachment(id: attachmentID, data: sealed) }
         let back = try await client.attachment(id: attachmentID)
         #expect(back == sealed)
-        #expect(
-            try SealedBlob.open(
-                back, key: key.symmetricKey, kind: .attachment, id: attachmentID.uuidString.lowercased(), revision: 0)
-                == data)
+        #expect(try AttachmentCipher.open(back, id: attachmentID, key: key) == data)
     }
 }

@@ -60,3 +60,15 @@ private func entry(id: UUID) -> Entry {
         try EntryCipher.open(blob, id: entryID, revision: 2, key: key)
     }
 }
+
+@Test func entryCipherChecksKeyVersionBeforeDecrypting() throws {
+    // Same key bytes, other version: AES-GCM alone would open it, so the version check must refuse it.
+    let v2 = JournalKey.generate(keyVersion: 2)
+    let v3 = try JournalKey(rawRepresentation: v2.rawRepresentation, keyVersion: 3)
+    let blob = try EntryCipher.seal(.entry(entry(id: entryID)), id: entryID, revision: 1, key: v2)
+    #expect(throws: CryptoFormatError.keyVersionMismatch(found: 2)) {
+        try EntryCipher.open(blob, id: entryID, revision: 1, key: v3)
+    }
+    // Format errors still come first.
+    #expect(throws: CryptoFormatError.truncated) { try EntryCipher.open(Data([0x4F]), id: entryID, revision: 1, key: v3) }
+}

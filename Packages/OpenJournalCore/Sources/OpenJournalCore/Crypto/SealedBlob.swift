@@ -13,6 +13,8 @@ public enum CryptoFormatError: Error, Equatable, Sendable {
     case payloadIDMismatch
     case invalidKeySize
     case invalidNonce
+    /// The blob header names another key version than the key given to open it.
+    case keyVersionMismatch(found: UInt32)
 }
 
 /// The sealed blob format of spec/FORMAT.md section 1:

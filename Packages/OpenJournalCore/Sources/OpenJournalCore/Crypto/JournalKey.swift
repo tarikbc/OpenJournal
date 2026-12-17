@@ -2,7 +2,8 @@ import CryptoKit
 import Foundation
 
 /// The 256-bit journal key and its version. The version goes into every sealed blob header.
-public struct JournalKey: Sendable {
+/// It never prints its key bytes: `description`, `debugDescription` and `dump` show only the version.
+public struct JournalKey: Sendable, CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
     public let rawRepresentation: Data
     public let keyVersion: UInt32
 
@@ -21,6 +22,10 @@ public struct JournalKey: Sendable {
     }
 
     public var symmetricKey: SymmetricKey { SymmetricKey(data: rawRepresentation) }
+
+    public var customMirror: Mirror { Mirror(self, children: []) }
+    public var description: String { "JournalKey(version: \(keyVersion), redacted)" }
+    public var debugDescription: String { description }
 }
 
 public enum JournalKeyError: Error, Equatable, Sendable {
