@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-// ConflictError reports that a PUT did not use revision current+1.
+// ConflictError reports that a PUT did not use a revision above the current one.
 type ConflictError struct{ Current uint64 }
 
 func (e *ConflictError) Error() string {
@@ -22,10 +22,11 @@ type Change struct {
 	Blob     []byte
 }
 
-// PutEntry stores blob as the next revision of entry id and returns its new
-// change sequence number. Only revision == current+1 is accepted (current is 0
-// for a new id). The connection uses immediate write transactions, so the
-// revision check and the seq assignment cannot interleave with another writer.
+// PutEntry stores blob as a new revision of entry id and returns its new change
+// sequence number. Only revision > current is accepted (current is 0 for a new
+// id), so a device can re-push its own newer revision after a restore. The
+// connection uses immediate write transactions, so the revision check and the
+// seq assignment cannot interleave with another writer.
 func (s *Store) PutEntry(id string, revision uint64, blob []byte, now time.Time) (int64, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -38,7 +39,7 @@ func (s *Store) PutEntry(id string, revision uint64, blob []byte, now time.Time)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return 0, err
 	}
-	if revision != current+1 {
+	if revision <= current {
 		return 0, &ConflictError{Current: current}
 	}
 	var seq int64

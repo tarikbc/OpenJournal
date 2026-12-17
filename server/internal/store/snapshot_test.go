@@ -71,3 +71,30 @@ func TestSnapshotSameDayOverwrites(t *testing.T) {
 		t.Fatalf("want 1 file: %v", all)
 	}
 }
+
+func TestSnapshotGetsNewFeedID(t *testing.T) {
+	st := openTemp(t)
+	live, err := st.FeedID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := st.Snapshot(t.TempDir(), time.Date(2026, 12, 5, 3, 0, 0, 0, time.Local), 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", "file:"+p+"?mode=ro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var snap string
+	if err := db.QueryRow(`SELECT value FROM meta WHERE key = 'feed_id'`).Scan(&snap); err != nil {
+		t.Fatal(err)
+	}
+	if !feedIDRe.MatchString(snap) || snap == live {
+		t.Fatalf("snapshot feed id %q, live %q: restoring it must change the feed id", snap, live)
+	}
+	if now, err := st.FeedID(); err != nil || now != live {
+		t.Fatalf("live feed id changed: %q -> %q (err=%v)", live, now, err)
+	}
+}

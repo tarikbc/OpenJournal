@@ -33,12 +33,15 @@ private let e2eURL = ProcessInfo.processInfo.environment["OJ_E2E_URL"]
                 updatedAt: Date(timeIntervalSince1970: 1_797_516_360.5),
                 title: "River", body: "Walked along the river."))
         let blob = try EntryCipher.seal(payload, id: id, revision: 1, key: key)
-        let seq = try await client.putEntry(id: id, revision: 1, blob: blob)
+        let put = try await client.putEntry(id: id, revision: 1, blob: blob)
+        #expect(put.feedId.count == 32 && put.feedId.allSatisfy { "0123456789abcdef".contains($0) })
 
         let page = try await client.changes(since: 0)
         #expect(page.changes.count == 1)
         #expect(page.more == false)
-        #expect(page.cursor == seq)
+        #expect(page.cursor == put.seq)
+        #expect(page.feedId == put.feedId)
+        #expect(try await client.allChanges(since: 0).feedId == put.feedId)
         let change = try #require(page.changes.first)
         #expect(change.id == id)
         #expect(change.revision == 1)

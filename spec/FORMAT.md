@@ -177,8 +177,10 @@ Create-once. Success: `201` with the same body. If a keyring exists: `409 exists
 ### PUT /v1/entries/{id}
 
 Request: `{"revision":N,"blob":"<base64 sealed blob>"}`. `revision` must be at least 1 and `blob` must not be empty, else `400 bad_request`.
-Revision rule: `revision` must equal the current revision plus 1. The first save is revision 1.
-Success: `200 {"revision":N,"seq":S}`. `seq` is the new change sequence number.
+Revision rule: `revision` must be greater than the current revision. A new id may start at any revision of 1 or more.
+Clients send base revision + 1 for normal edits. A higher revision is accepted so that a device can re-push its own
+revision after a restore (see "Feed id").
+Success: `200 {"feedId":"<32 hex>","revision":N,"seq":S}`. `seq` is the new change sequence number.
 Wrong revision: `409 {"error":"conflict","currentRevision":M}` (M is 0 for an unknown id).
 Blob over 1 MiB: `413 too_large`.
 
@@ -187,9 +189,21 @@ Blob over 1 MiB: `413 too_large`.
 Change feed. It returns the latest version of each entry with `seq > since`, ordered by `seq`.
 `since` defaults to 0 and must be 0 or more. `limit` defaults to 200. The maximum is 1000 (a larger value is capped). `limit` below 1 gives `400 bad_request`.
 A page holds at most 8 MiB of blob bytes. A page always has at least one row when any row exists.
-Response: `200 {"changes":[{"id":"…","revision":N,"seq":S,"blob":"<base64>"}],"cursor":C,"more":bool}`.
+Response: `200 {"changes":[{"id":"…","revision":N,"seq":S,"blob":"<base64>"}],"cursor":C,"feedId":"<32 hex>","more":bool}`.
 `cursor` is the `seq` of the last returned row, or `since` when the page is empty.
 When `more` is true, the client requests again with `since=cursor`.
+
+### Feed id
+
+`GET /v1/changes` and `PUT /v1/entries/{id}` return `feedId`: 32 lowercase hex characters that name this change feed.
+The server makes it once, for a new database. Every nightly snapshot gets a new random feed id, so a server that was
+restored from any snapshot (or reset) returns a feed id that no client has stored. After a restore the server's `seq`
+values go back, so a stored cursor is no longer valid, and entries saved after the snapshot are missing on the server.
+
+Client rule: the client stores the feed id together with its cursor.
+If `feedId` differs from the one the client stored, the server was restored or reset: set the cursor to 0, pull everything, then re-push the stored sealed blob of every local entry that the server lacks or holds at a lower revision (at the entry's own revision). Clients send base revision + 1 for normal edits.
+The client stores the new feed id only after this re-push. If the feed id changes between two pages of one pull, the
+client starts the pull again from 0.
 
 ### PUT /v1/attachments/{id}
 

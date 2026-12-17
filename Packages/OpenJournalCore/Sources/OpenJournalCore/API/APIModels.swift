@@ -39,6 +39,19 @@ public struct ChangesPage: Equatable, Sendable, Decodable {
     public let changes: [Change]
     public let cursor: Int64
     public let more: Bool
+    /// 32 lowercase hex characters. A new value means the server was restored or reset (spec/FORMAT.md).
+    public let feedId: String
+}
+
+/// The answer to `PUT /v1/entries/{id}`. `seq` is not a cursor: only `GET /v1/changes` moves the cursor.
+public struct PutResult: Equatable, Sendable, Decodable {
+    public let seq: Int64
+    public let feedId: String
+
+    public init(seq: Int64, feedId: String) {
+        self.seq = seq
+        self.feedId = feedId
+    }
 }
 
 public enum OpenJournalAPIError: Error, Equatable, Sendable {
@@ -52,6 +65,6 @@ public enum OpenJournalAPIError: Error, Equatable, Sendable {
     case badRequest
     /// The server answered with a status this client does not map (including non-JSON 404 and 405).
     case http(Int)
-    /// The response was not HTTP, or the change feed did not advance.
+    /// The response was not HTTP, the change feed did not advance, or its feed id changed between pages.
     case invalidResponse
 }

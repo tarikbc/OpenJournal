@@ -48,7 +48,12 @@ func (s *server) putEntry(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"revision": req.Revision, "seq": seq})
+	feedID, err := s.store.FeedID()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"revision": req.Revision, "seq": seq, "feedId": feedID})
 }
 
 type changeBody struct {
@@ -78,6 +83,11 @@ func (s *server) getChanges(w http.ResponseWriter, r *http.Request) {
 		}
 		limit = min(n, maxLimit)
 	}
+	feedID, err := s.store.FeedID()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal")
+		return
+	}
 	changes, cursor, more, err := s.store.Changes(since, limit)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal")
@@ -87,5 +97,5 @@ func (s *server) getChanges(w http.ResponseWriter, r *http.Request) {
 	for i, c := range changes {
 		out[i] = changeBody{ID: c.ID, Revision: c.Revision, Seq: c.Seq, Blob: c.Blob}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"changes": out, "cursor": cursor, "more": more})
+	writeJSON(w, http.StatusOK, map[string]any{"changes": out, "cursor": cursor, "feedId": feedID, "more": more})
 }

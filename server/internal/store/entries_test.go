@@ -19,22 +19,35 @@ func TestPutEntryRevisionRule(t *testing.T) {
 	st := openTemp(t)
 	id := "6f1c2c1e-6a7b-4c58-9a51-1f8f0a3b9d10"
 	now := time.Now()
-	if _, err := st.PutEntry(id, 2, []byte("x"), now); !isConflict(err, 0) {
-		t.Fatal("must start at 1")
+	if _, err := st.PutEntry(id, 0, []byte("x"), now); !isConflict(err, 0) {
+		t.Fatal("revision 0 accepted")
 	}
-	s1, err := st.PutEntry(id, 1, []byte("a"), now)
+	// A new id may start at any revision: a device re-pushes its own revision after a restore.
+	s1, err := st.PutEntry(id, 3, []byte("a"), now)
 	if err != nil {
 		t.Fatal(err)
 	}
-	s2, err := st.PutEntry(id, 2, []byte("b"), now)
+	s2, err := st.PutEntry(id, 4, []byte("b"), now)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if s2 <= s1 {
 		t.Fatal("seq must grow")
 	}
-	if _, err := st.PutEntry(id, 2, []byte("c"), now); !isConflict(err, 2) {
-		t.Fatal("stale revision accepted")
+	if _, err := st.PutEntry(id, 4, []byte("c"), now); !isConflict(err, 4) {
+		t.Fatal("same revision with another blob accepted")
+	}
+	if _, err := st.PutEntry(id, 2, []byte("d"), now); !isConflict(err, 4) {
+		t.Fatal("older revision accepted")
+	}
+	// Any higher revision is accepted, not only current+1.
+	s3, err := st.PutEntry(id, 9, []byte("e"), now)
+	if err != nil || s3 <= s2 {
+		t.Fatalf("higher revision: seq %d err %v", s3, err)
+	}
+	changes, _, _, err := st.Changes(0, 10)
+	if err != nil || len(changes) != 1 || changes[0].Revision != 9 || string(changes[0].Blob) != "e" {
+		t.Fatalf("changes: %+v err=%v", changes, err)
 	}
 }
 

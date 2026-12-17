@@ -47,26 +47,29 @@ public actor OpenJournalClient {
     }
 
     /// Follows `more` until the feed ends. Every version the server returns is kept, in `seq` order.
-    public func allChanges(since: Int64) async throws -> (changes: [Change], cursor: Int64) {
+    /// Throws `invalidResponse` if the feed id changes between pages (a restore during the sync).
+    public func allChanges(since: Int64) async throws -> (changes: [Change], cursor: Int64, feedId: String) {
         var all: [Change] = []
         var cursor = since
+        var feedId: String?
         while true {
             let page = try await changes(since: cursor)
+            guard feedId == nil || feedId == page.feedId else { throw OpenJournalAPIError.invalidResponse }
+            feedId = page.feedId
             all += page.changes
-            guard page.more else { return (all, page.cursor) }
+            guard page.more else { return (all, page.cursor, page.feedId) }
             // A page with more rows to come must move the cursor, or the loop would never end.
             guard page.cursor > cursor else { throw OpenJournalAPIError.invalidResponse }
             cursor = page.cursor
         }
     }
 
-    /// Returns the new change sequence number.
-    public func putEntry(id: UUID, revision: UInt64, blob: Data) async throws -> Int64 {
+    /// Returns the new change sequence number and the feed id.
+    public func putEntry(id: UUID, revision: UInt64, blob: Data) async throws -> PutResult {
         struct Request: Encodable { let revision: UInt64; let blob: Data }
-        struct Response: Decodable { let seq: Int64 }
         let body = try JSONEncoder().encode(Request(revision: revision, blob: blob))
         let (data, _) = try await send("PUT", "/v1/entries/\(Self.wireID(id))", body: body)
-        return try JSONDecoder().decode(Response.self, from: data).seq
+        return try JSONDecoder().decode(PutResult.self, from: data)
     }
 
     public func putAttachment(id: UUID, data: Data) async throws {

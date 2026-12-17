@@ -15,11 +15,21 @@ func putBody(rev int, blob []byte) string {
 	return fmt.Sprintf(`{"revision":%d,"blob":%q}`, rev, base64.StdEncoding.EncodeToString(blob))
 }
 
+func feedID(t *testing.T, st interface{ FeedID() (string, error) }) string {
+	t.Helper()
+	id, err := st.FeedID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
 func TestEntriesHTTPConflictBody(t *testing.T) {
 	h, st := newAPI(t)
 	tok := pairedToken(t, st)
+	feed := feedID(t, st)
 	rec := do(h, "PUT", "/v1/entries/"+entryID, putBody(1, []byte("a")), tok)
-	if rec.Code != 200 || strings.TrimSpace(rec.Body.String()) != `{"revision":1,"seq":1}` {
+	if rec.Code != 200 || strings.TrimSpace(rec.Body.String()) != `{"feedId":"`+feed+`","revision":1,"seq":1}` {
 		t.Fatalf("put: %d %s", rec.Code, rec.Body)
 	}
 	rec = do(h, "PUT", "/v1/entries/"+entryID, putBody(1, []byte("b")), tok)
@@ -32,12 +42,48 @@ func TestEntriesHTTPConflictBody(t *testing.T) {
 		t.Fatalf("conflict: %d %s", rec.Code, rec.Body)
 	}
 	rec = do(h, "GET", "/v1/changes", "", tok)
-	want := `{"changes":[{"id":"` + entryID + `","revision":1,"seq":1,"blob":"YQ=="}],"cursor":1,"more":false}`
+	want := `{"changes":[{"id":"` + entryID + `","revision":1,"seq":1,"blob":"YQ=="}],"cursor":1,"feedId":"` + feed + `","more":false}`
 	if rec.Code != 200 || strings.TrimSpace(rec.Body.String()) != want {
 		t.Fatalf("changes: %d %s", rec.Code, rec.Body)
 	}
 	if rec := do(h, "GET", "/v1/changes", "", ""); rec.Code != 401 {
 		t.Fatalf("unauth: %d", rec.Code)
+	}
+}
+
+func TestEntryRevisionMustGrow(t *testing.T) {
+	h, st := newAPI(t)
+	tok := pairedToken(t, st)
+	// A new id may start above 1, and a later save may skip revisions.
+	for _, rev := range []int{5, 8} {
+		if rec := do(h, "PUT", "/v1/entries/"+entryID, putBody(rev, []byte{byte(rev)}), tok); rec.Code != 200 {
+			t.Fatalf("revision %d: %d %s", rev, rec.Code, rec.Body)
+		}
+	}
+	for _, rev := range []int{3, 8} {
+		rec := do(h, "PUT", "/v1/entries/"+entryID, putBody(rev, []byte("other")), tok)
+		if rec.Code != 409 || strings.TrimSpace(rec.Body.String()) != `{"currentRevision":8,"error":"conflict"}` {
+			t.Fatalf("revision %d: %d %s", rev, rec.Code, rec.Body)
+		}
+	}
+}
+
+func TestFeedIDStableAcrossResponses(t *testing.T) {
+	h, st := newAPI(t)
+	tok := pairedToken(t, st)
+	var put, changes struct {
+		FeedID string `json:"feedId"`
+	}
+	rec := do(h, "PUT", "/v1/entries/"+entryID, putBody(1, []byte("a")), tok)
+	if err := json.Unmarshal(rec.Body.Bytes(), &put); err != nil || rec.Code != 200 {
+		t.Fatalf("put: %d %s", rec.Code, rec.Body)
+	}
+	rec = do(h, "GET", "/v1/changes?since=5", "", tok) // an empty page also carries the feed id
+	if err := json.Unmarshal(rec.Body.Bytes(), &changes); err != nil || rec.Code != 200 {
+		t.Fatalf("changes: %d %s", rec.Code, rec.Body)
+	}
+	if put.FeedID == "" || put.FeedID != changes.FeedID || put.FeedID != feedID(t, st) {
+		t.Fatalf("feed ids: put %q changes %q store %q", put.FeedID, changes.FeedID, feedID(t, st))
 	}
 }
 

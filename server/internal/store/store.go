@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"path/filepath"
 
+	"github.com/tarikbc/openjournal/server/internal/codes"
 	_ "modernc.org/sqlite" // CGO-free SQLite driver, registers "sqlite"
 )
 
@@ -49,6 +50,9 @@ var schema = []string{
 		id TEXT PRIMARY KEY,
 		size INTEGER NOT NULL,
 		created_at INTEGER)`,
+	`CREATE TABLE IF NOT EXISTS meta (
+		key TEXT PRIMARY KEY,
+		value TEXT NOT NULL)`,
 }
 
 // Store is the server database handle.
@@ -71,7 +75,21 @@ func Open(path string) (*Store, error) {
 			return nil, fmt.Errorf("create schema: %w", err)
 		}
 	}
+	if _, err := db.Exec(`INSERT INTO meta (key, value) VALUES ('feed_id', ?) ON CONFLICT(key) DO NOTHING`,
+		codes.NewID()); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("create feed id: %w", err)
+	}
 	return &Store{db: db, attachmentsDir: filepath.Join(filepath.Dir(path), "attachments")}, nil
+}
+
+// FeedID returns the id of this change feed: 32 lowercase hex characters. It is
+// made once per database, and every snapshot gets a new one, so a server that was
+// restored from a snapshot (or reset) reports a feed id its clients do not know.
+func (s *Store) FeedID() (string, error) {
+	var id string
+	err := s.db.QueryRow(`SELECT value FROM meta WHERE key = 'feed_id'`).Scan(&id)
+	return id, err
 }
 
 // Close closes the database.

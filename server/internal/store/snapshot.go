@@ -1,6 +1,7 @@
 package store
 
 import (
+	"database/sql"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -8,6 +9,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/tarikbc/openjournal/server/internal/codes"
 )
 
 var snapshotName = regexp.MustCompile(`^openjournal-\d{4}-\d{2}-\d{2}\.sqlite$`)
@@ -30,11 +33,34 @@ func (s *Store) Snapshot(dir string, now time.Time, keep int) (string, error) {
 		os.Remove(tmp)
 		return "", fmt.Errorf("snapshot: %w", err)
 	}
+	if err := newFeedID(tmp); err != nil {
+		os.Remove(tmp)
+		return "", fmt.Errorf("snapshot feed id: %w", err)
+	}
 	if err := os.Rename(tmp, final); err != nil {
 		os.Remove(tmp)
 		return "", err
 	}
 	return final, pruneSnapshots(dir, keep)
+}
+
+// newFeedID gives the snapshot copy at path a new random feed id, so a server
+// restored from it reports a feed id that no client has seen. The copy uses a
+// rollback journal, so no -wal or -shm file stays next to it.
+func newFeedID(path string) error {
+	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=journal_mode(DELETE)")
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	res, err := db.Exec(`UPDATE meta SET value = ? WHERE key = 'feed_id'`, codes.NewID())
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return fmt.Errorf("feed id row missing (%d rows, %v)", n, err)
+	}
+	return db.Close()
 }
 
 func pruneSnapshots(dir string, keep int) error {
