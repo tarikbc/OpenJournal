@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"encoding/base64"
+	"io"
+	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"regexp"
@@ -60,5 +62,42 @@ func TestRequestLogHasNoSecrets(t *testing.T) {
 		if _, err := time.Parse(time.RFC3339, strings.Fields(l)[0]); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestRequestLogPathCannotForgeLines(t *testing.T) {
+	var buf bytes.Buffer
+	h := requestLog(&buf, http.NotFoundHandler())
+	for _, p := range []string{"/x%0A2026-01-01T00:00:00Z%20GET%20/v1/health%20200%200", "/y%0D%0Az"} {
+		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", p, nil))
+	}
+	out := buf.String()
+	if strings.Count(out, "\n") != 2 || strings.Contains(out, "\r") {
+		t.Fatalf("forged lines: %q", out)
+	}
+	for _, l := range strings.Split(strings.TrimSpace(out), "\n") {
+		if len(strings.Fields(l)) != 5 {
+			t.Fatalf("line has wrong field count: %q", l)
+		}
+	}
+}
+
+func TestStatusWriterKeepsFlusher(t *testing.T) {
+	rec := httptest.NewRecorder()
+	var w http.ResponseWriter = &statusWriter{ResponseWriter: rec, status: 200}
+	f, ok := w.(http.Flusher)
+	if !ok {
+		t.Fatal("statusWriter is not an http.Flusher")
+	}
+	f.Flush()
+	if !rec.Flushed {
+		t.Fatal("flush did not reach the recorder")
+	}
+	rf, ok := w.(io.ReaderFrom)
+	if !ok {
+		t.Fatal("statusWriter is not an io.ReaderFrom")
+	}
+	if n, err := rf.ReadFrom(strings.NewReader("abc")); n != 3 || err != nil || rec.Body.String() != "abc" {
+		t.Fatalf("ReadFrom: %d %v %q", n, err, rec.Body)
 	}
 }

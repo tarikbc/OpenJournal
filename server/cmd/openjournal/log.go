@@ -18,6 +18,23 @@ func (w *statusWriter) WriteHeader(code int) {
 	w.ResponseWriter.WriteHeader(code)
 }
 
+// Flush keeps http.Flusher working through the wrapper. An implicit 200 is
+// already the default status.
+func (w *statusWriter) Flush() {
+	if f, ok := w.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+// ReadFrom keeps the io.ReaderFrom fast path (sendfile) through the wrapper.
+func (w *statusWriter) ReadFrom(r io.Reader) (int64, error) {
+	if rf, ok := w.ResponseWriter.(io.ReaderFrom); ok {
+		return rf.ReadFrom(r)
+	}
+	// Hide ReadFrom so io.Copy does not recurse into this method.
+	return io.Copy(struct{ io.Writer }{w.ResponseWriter}, r)
+}
+
 // Unwrap lets http.ResponseController reach the real writer.
 func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
@@ -28,7 +45,7 @@ func requestLog(out io.Writer, next http.Handler) http.Handler {
 		start := time.Now()
 		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
 		next.ServeHTTP(sw, r)
-		fmt.Fprintf(out, "%s %s %s %d %d\n", start.Format(time.RFC3339), r.Method, r.URL.Path,
+		fmt.Fprintf(out, "%s %s %s %d %d\n", start.Format(time.RFC3339), r.Method, r.URL.EscapedPath(),
 			sw.status, time.Since(start).Milliseconds())
 	})
 }
