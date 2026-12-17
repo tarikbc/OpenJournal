@@ -33,3 +33,10 @@ func TestNewTokenIsUniqueBase64URL(t *testing.T) {
 		t.Fatalf("bad tokens %q %q", a, b)
 	}
 }
+
+func TestNewIDIsUniqueHex(t *testing.T) {
+	a, b := codes.NewID(), codes.NewID()
+	if a == b || len(a) != 32 || strings.Trim(a, "0123456789abcdef") != "" {
+		t.Fatalf("bad ids %q %q", a, b)
+	}
+}

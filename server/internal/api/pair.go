@@ -3,9 +3,12 @@ package api
 import (
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/tarikbc/openjournal/server/internal/store"
 )
@@ -21,6 +24,13 @@ func (s *server) pair(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request")
 		return
 	}
+	name := strings.TrimSpace(req.DeviceName)
+	if !validDeviceName(name) {
+		writeError(w, http.StatusBadRequest, "bad_request")
+		return
+	}
+	s.pairMu.Lock()
+	defer s.pairMu.Unlock()
 	now := time.Now()
 	locked, err := s.store.PairLocked(now)
 	if err != nil {
@@ -31,13 +41,13 @@ func (s *server) pair(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusTooManyRequests, "pairing_locked")
 		return
 	}
-	name := strings.TrimSpace(req.DeviceName)
-	if name == "" {
-		name = "device"
-	}
 	id, token, err := s.store.RedeemInvite(req.Code, name, now)
 	if errors.Is(err, store.ErrInviteInvalid) {
-		_ = s.store.RecordFailedPair(now)
+		if err := s.store.RecordFailedPair(now); err != nil {
+			log.Printf("record failed pair: %v", err)
+			writeError(w, http.StatusInternalServerError, "internal")
+			return
+		}
 		writeError(w, http.StatusForbidden, "invalid_invite")
 		return
 	}
@@ -48,28 +58,10 @@ func (s *server) pair(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, map[string]string{"deviceId": id, "token": token})
 }
 
-// auth requires a valid device token on every /v1/ path except health and pair.
-func (s *server) auth(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		p := r.URL.Path
-		open := (r.Method == http.MethodGet && p == "/v1/health") || (r.Method == http.MethodPost && p == "/v1/pair")
-		if open || !strings.HasPrefix(p, "/v1/") {
-			next.ServeHTTP(w, r)
-			return
-		}
-		token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-		if !ok || token == "" {
-			writeError(w, http.StatusUnauthorized, "unauthorized")
-			return
-		}
-		if _, err := s.store.DeviceForToken(token, time.Now()); err != nil {
-			if errors.Is(err, store.ErrUnauthorized) {
-				writeError(w, http.StatusUnauthorized, "unauthorized")
-			} else {
-				writeError(w, http.StatusInternalServerError, "internal")
-			}
-			return
-		}
-		next.ServeHTTP(w, r)
-	})
+// validDeviceName accepts 1-64 characters with no control characters.
+func validDeviceName(n string) bool {
+	if c := utf8.RuneCountInString(n); c < 1 || c > 64 {
+		return false
+	}
+	return strings.IndexFunc(n, unicode.IsControl) < 0
 }

@@ -59,7 +59,7 @@ func main() {
 		}
 		fmt.Println("id  name  created  last-seen  revoked")
 		for _, d := range ds {
-			fmt.Printf("%s  %s  %s  %s  %t\n", d.ID, d.Name,
+			fmt.Printf("%s  %q  %s  %s  %t\n", d.ID, d.Name,
 				d.CreatedAt.Format(time.RFC3339), d.LastSeenAt.Format(time.RFC3339), d.Revoked)
 		}
 	case "revoke":

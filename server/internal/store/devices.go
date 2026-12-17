@@ -5,7 +5,6 @@ import (
 	"errors"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/tarikbc/openjournal/server/internal/codes"
 )
 
@@ -24,12 +23,23 @@ type Device struct {
 	Revoked    bool
 }
 
-// CreateInvite makes a one-use invite code valid for 24 hours.
+// CreateInvite makes a one-use invite code valid for 24 hours and clears the pairing lockout.
 func (s *Store) CreateInvite(now time.Time) (string, error) {
 	code := codes.NewInviteCode()
-	_, err := s.db.Exec(`INSERT INTO invites (code_hash, created_at, expires_at) VALUES (?, ?, ?)`,
-		codes.HashInviteCode(code), now.Unix(), now.Add(inviteTTL).Unix())
+	tx, err := s.db.Begin()
 	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`INSERT INTO invites (code_hash, created_at, expires_at) VALUES (?, ?, ?)`,
+		codes.HashInviteCode(code), now.Unix(), now.Add(inviteTTL).Unix()); err != nil {
+		return "", err
+	}
+	// A new invite clears the pairing lockout, so the owner can always recover.
+	if _, err := tx.Exec(`DELETE FROM pair_failures`); err != nil {
+		return "", err
+	}
+	if err := tx.Commit(); err != nil {
 		return "", err
 	}
 	return code, nil
@@ -50,7 +60,7 @@ func (s *Store) RedeemInvite(code, deviceName string, now time.Time) (string, st
 	if n, _ := res.RowsAffected(); n != 1 {
 		return "", "", ErrInviteInvalid
 	}
-	id, token := uuid.NewString(), codes.NewToken()
+	id, token := codes.NewID(), codes.NewToken()
 	if _, err := tx.Exec(`INSERT INTO devices (id, name, token_hash, created_at, last_seen_at) VALUES (?, ?, ?, ?, ?)`,
 		id, deviceName, codes.HashToken(token), now.Unix(), now.Unix()); err != nil {
 		return "", "", err

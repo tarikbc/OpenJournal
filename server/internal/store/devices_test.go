@@ -140,3 +140,21 @@ func TestDatabaseStoresOnlyTokenHash(t *testing.T) {
 		}
 	}
 }
+
+func TestCreateInviteClearsLockout(t *testing.T) {
+	st := openTemp(t)
+	now := time.Unix(1_800_000_000, 0)
+	for i := 0; i < 10; i++ {
+		st.RecordFailedPair(now)
+	}
+	if l, _ := st.PairLocked(now); !l {
+		t.Fatal("not locked")
+	}
+	code, _ := st.CreateInvite(now)
+	if l, _ := st.PairLocked(now); l {
+		t.Fatal("still locked after new invite")
+	}
+	if _, _, err := st.RedeemInvite(code, "x", now); err != nil {
+		t.Fatal(err)
+	}
+}

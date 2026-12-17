@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -78,5 +79,55 @@ func TestPairLockedAfterTenFailures(t *testing.T) {
 	rec := do(h, "POST", "/v1/pair", `{"code":"`+valid+`","deviceName":"x"}`, "")
 	if rec.Code != 429 || !strings.Contains(rec.Body.String(), "pairing_locked") {
 		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestPairRejectsBadDeviceNames(t *testing.T) {
+	h, st := newAPI(t)
+	for _, name := range []string{`a\nb`, `\u001b[31mred`, strings.Repeat("a", 65), "", "   "} {
+		code, _ := st.CreateInvite(time.Now())
+		rec := do(h, "POST", "/v1/pair", `{"code":"`+code+`","deviceName":"`+name+`"}`, "")
+		if rec.Code != 400 {
+			t.Fatalf("name %q: %d", name, rec.Code)
+		}
+	}
+	code, _ := st.CreateInvite(time.Now())
+	if rec := do(h, "POST", "/v1/pair", `{"code":"`+code+`","deviceName":"`+strings.Repeat("a", 64)+`"}`, ""); rec.Code != 201 {
+		t.Fatalf("64 chars: %d", rec.Code)
+	}
+}
+
+func TestConcurrentWrongGuessesLockAtTen(t *testing.T) {
+	h, st := newAPI(t)
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	counts := map[int]int{}
+	for i := 0; i < 30; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			rec := do(h, "POST", "/v1/pair", `{"code":"WRONG000","deviceName":"x"}`, "")
+			mu.Lock()
+			counts[rec.Code]++
+			mu.Unlock()
+		}()
+	}
+	wg.Wait()
+	if counts[403] != 10 || counts[429] != 20 {
+		t.Fatalf("counts %v", counts)
+	}
+	if l, _ := st.PairLocked(time.Now()); !l {
+		t.Fatal("not locked")
+	}
+}
+
+func TestNewInviteRecoversFromLockout(t *testing.T) {
+	h, st := newAPI(t)
+	for i := 0; i < 10; i++ {
+		do(h, "POST", "/v1/pair", `{"code":"WRONG000","deviceName":"x"}`, "")
+	}
+	code, _ := st.CreateInvite(time.Now())
+	if rec := do(h, "POST", "/v1/pair", `{"code":"`+code+`","deviceName":"x"}`, ""); rec.Code != 201 {
+		t.Fatalf("%d", rec.Code)
 	}
 }
