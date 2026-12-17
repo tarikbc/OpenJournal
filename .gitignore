@@ -1,0 +1,17 @@
+# Go
+*.exe
+*.test
+*.out
+/server/bin/
+/server/openjournal
+
+# Swift
+.build/
+.swiftpm/
+DerivedData/
+
+# Local data
+*.sqlite*
+
+# macOS
+.DS_Store
