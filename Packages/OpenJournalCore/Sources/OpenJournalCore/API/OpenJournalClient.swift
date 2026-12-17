@@ -3,11 +3,17 @@ import Foundation
 /// Client for the OpenJournal server API (spec/FORMAT.md section 3).
 public actor OpenJournalClient {
     private let baseURL: URL
+    /// The path prefix of `baseURL` without a trailing `/` (empty for an origin), percent-encoded.
+    private let basePath: String
     private let token: String?
     private let session: URLSession
 
+    /// `baseURL` is an origin, maybe with a path prefix and a trailing `/` (for a server behind a proxy path).
     public init(baseURL: URL, token: String?, session: URLSession = .shared) {
+        var path = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)?.percentEncodedPath ?? ""
+        while path.hasSuffix("/") { path.removeLast() }
         self.baseURL = baseURL
+        self.basePath = path
         self.token = token
         self.session = session
     }
@@ -92,8 +98,9 @@ public actor OpenJournalClient {
         guard var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else {
             throw OpenJournalAPIError.badRequest
         }
-        components.path = path
+        components.percentEncodedPath = basePath + path
         components.query = query
+        components.fragment = nil
         guard let url = components.url else { throw OpenJournalAPIError.badRequest }
         var request = URLRequest(url: url)
         request.httpMethod = method

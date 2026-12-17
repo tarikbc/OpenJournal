@@ -45,6 +45,28 @@ extension StubbedNetworkTests {
         }
     }
 
+    @Test func baseURLKeepsPathPrefix() async throws {
+        let cases = [
+            ("https://h", "https://h/v1/health"),
+            ("https://h/", "https://h/v1/health"),
+            ("https://h/openjournal", "https://h/openjournal/v1/health"),
+            ("https://h/openjournal/", "https://h/openjournal/v1/health"),
+            ("https://h:8096/a/b/", "https://h:8096/a/b/v1/health"),
+        ]
+        for (input, expected) in cases {
+            let session = StubURLProtocol.install { _ in StubResponse(status: 200, json: #"{"ok":true,"version":"1"}"#) }
+            let client = OpenJournalClient(baseURL: URL(string: input)!, token: nil, session: session)
+            _ = try await client.health()
+            #expect(StubURLProtocol.requests[0].url.absoluteString == expected, "input \(input)")
+        }
+        let session = StubURLProtocol.install { _ in
+            StubResponse(status: 200, json: #"{"changes":[],"cursor":3,"feedId":"0123456789abcdef0123456789abcdef","more":false}"#)
+        }
+        let client = OpenJournalClient(baseURL: URL(string: "https://h/openjournal/")!, token: "t", session: session)
+        _ = try await client.changes(since: 3)
+        #expect(StubURLProtocol.requests[0].url.absoluteString == "https://h/openjournal/v1/changes?since=3&limit=200")
+    }
+
     @Test func keyringNotFoundIsNil() async throws {
         let session = StubURLProtocol.install { _ in StubResponse(status: 404, json: #"{"error":"not_found"}"#) }
         let client = OpenJournalClient(baseURL: base, token: "t", session: session)
