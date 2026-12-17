@@ -1,0 +1,3 @@
+// Copy to Local.xcconfig (git-ignored) and fill in your values.
+DEVELOPMENT_TEAM = <your team id>
+OJ_BUNDLE_ID = <your id>

@@ -1,0 +1,2 @@
+OJ_BUNDLE_ID = io.github.tarikbc.openjournal
+#include? "Local.xcconfig"

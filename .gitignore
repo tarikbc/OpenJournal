@@ -15,3 +15,8 @@ DerivedData/
 
 # macOS
 .DS_Store
+
+# Xcode / app
+App/Config/Local.xcconfig
+xcuserdata/
+*.xcresult

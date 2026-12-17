@@ -1,0 +1,587 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		0DE580A07BC4A12F6979678D /* SmokeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 44DC016ECD7C11E8721D4C73 /* SmokeTests.swift */; };
+		37D274B1147F0D15B808B765 /* OpenJournalCore in Frameworks */ = {isa = PBXBuildFile; productRef = DC03583A12BB3946E49121E5 /* OpenJournalCore */; };
+		414322073308A7140149627E /* OpenJournalApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9CADB2AFF68315F1F44366C9 /* OpenJournalApp.swift */; };
+		7AF979DC39406790ADD6FA73 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 99D1A1F96C41F8EB68AE34E7 /* Assets.xcassets */; };
+		9068B7D254BB2C3F8DF5F436 /* LaunchTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FFF18295452F426A5A160F36 /* LaunchTests.swift */; };
+		D9022CBF5FFA398482FDA201 /* OpenJournalCore in Frameworks */ = {isa = PBXBuildFile; productRef = 54B8C6D693FD11D321631165 /* OpenJournalCore */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		65204A92DB4FD64EDA5206B0 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 6DE58EFEC48E4608C07411A5 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = E2A64E1C65E0F2D85DCC7B9F;
+			remoteInfo = OpenJournal;
+		};
+		7AA2A945E00E266379CA699F /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 6DE58EFEC48E4608C07411A5 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = E2A64E1C65E0F2D85DCC7B9F;
+			remoteInfo = OpenJournal;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXFileReference section */
+		12593930D7B20623783CAA64 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
+		232E12EC19D4B06ED7450F53 /* OpenJournalCore */ = {isa = PBXFileReference; lastKnownFileType = folder; name = OpenJournalCore; path = ../Packages/OpenJournalCore; sourceTree = SOURCE_ROOT; };
+		44DC016ECD7C11E8721D4C73 /* SmokeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SmokeTests.swift; sourceTree = "<group>"; };
+		6BED026C3DEE6A6FEE75FC43 /* OpenJournalTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = OpenJournalTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		8AF75ACCD52E5187E924DE33 /* OpenJournal.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = OpenJournal.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		92ECAC2EA17AA1537B881524 /* OpenJournalUITests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = OpenJournalUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		99D1A1F96C41F8EB68AE34E7 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		9CADB2AFF68315F1F44366C9 /* OpenJournalApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OpenJournalApp.swift; sourceTree = "<group>"; };
+		FFB05F25106B395BC44135A7 /* Base.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Base.xcconfig; sourceTree = "<group>"; };
+		FFF18295452F426A5A160F36 /* LaunchTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LaunchTests.swift; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		872354BEF23DB9E44BEFFBFA /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				D9022CBF5FFA398482FDA201 /* OpenJournalCore in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		9161D324875D0AD6A4007868 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				37D274B1147F0D15B808B765 /* OpenJournalCore in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		0EA08A6EA2513E587324E783 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				8AF75ACCD52E5187E924DE33 /* OpenJournal.app */,
+				6BED026C3DEE6A6FEE75FC43 /* OpenJournalTests.xctest */,
+				92ECAC2EA17AA1537B881524 /* OpenJournalUITests.xctest */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		190AC70435FD63C029CAB29A = {
+			isa = PBXGroup;
+			children = (
+				8308929C6EFBB338E21BF0E2 /* Config */,
+				34EB0521048964D85EBDC4D0 /* OpenJournal */,
+				8C20EA00DC49635B4CA05B1F /* OpenJournalTests */,
+				816E656DF1B368C214A93919 /* OpenJournalUITests */,
+				51C0A35DFD73CA6E72AC16C9 /* Packages */,
+				0EA08A6EA2513E587324E783 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		34EB0521048964D85EBDC4D0 /* OpenJournal */ = {
+			isa = PBXGroup;
+			children = (
+				99D1A1F96C41F8EB68AE34E7 /* Assets.xcassets */,
+				12593930D7B20623783CAA64 /* Info.plist */,
+				9CADB2AFF68315F1F44366C9 /* OpenJournalApp.swift */,
+			);
+			path = OpenJournal;
+			sourceTree = "<group>";
+		};
+		51C0A35DFD73CA6E72AC16C9 /* Packages */ = {
+			isa = PBXGroup;
+			children = (
+				232E12EC19D4B06ED7450F53 /* OpenJournalCore */,
+			);
+			name = Packages;
+			sourceTree = "<group>";
+		};
+		816E656DF1B368C214A93919 /* OpenJournalUITests */ = {
+			isa = PBXGroup;
+			children = (
+				FFF18295452F426A5A160F36 /* LaunchTests.swift */,
+			);
+			path = OpenJournalUITests;
+			sourceTree = "<group>";
+		};
+		8308929C6EFBB338E21BF0E2 /* Config */ = {
+			isa = PBXGroup;
+			children = (
+				FFB05F25106B395BC44135A7 /* Base.xcconfig */,
+			);
+			path = Config;
+			sourceTree = "<group>";
+		};
+		8C20EA00DC49635B4CA05B1F /* OpenJournalTests */ = {
+			isa = PBXGroup;
+			children = (
+				44DC016ECD7C11E8721D4C73 /* SmokeTests.swift */,
+			);
+			path = OpenJournalTests;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		639BE310BF4BE20C98EC2A94 /* OpenJournalUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 8A2FB9DC5DB28F87E6F692FF /* Build configuration list for PBXNativeTarget "OpenJournalUITests" */;
+			buildPhases = (
+				8AF7503966C53C0FFB4A899D /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				E6E087BA07CCA84C4C8918A6 /* PBXTargetDependency */,
+			);
+			name = OpenJournalUITests;
+			packageProductDependencies = (
+			);
+			productName = OpenJournalUITests;
+			productReference = 92ECAC2EA17AA1537B881524 /* OpenJournalUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
+		CE19D02283F4D39483D3A143 /* OpenJournalTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = FAA3064FBD50416C1D55E449 /* Build configuration list for PBXNativeTarget "OpenJournalTests" */;
+			buildPhases = (
+				BABA6E4A14E36E7B3D8D9CB0 /* Sources */,
+				872354BEF23DB9E44BEFFBFA /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				A60AC0D254C12289603A24B7 /* PBXTargetDependency */,
+			);
+			name = OpenJournalTests;
+			packageProductDependencies = (
+				54B8C6D693FD11D321631165 /* OpenJournalCore */,
+			);
+			productName = OpenJournalTests;
+			productReference = 6BED026C3DEE6A6FEE75FC43 /* OpenJournalTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+		E2A64E1C65E0F2D85DCC7B9F /* OpenJournal */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 52C640F099E9C5619FD5CDB9 /* Build configuration list for PBXNativeTarget "OpenJournal" */;
+			buildPhases = (
+				1011FA2B0D5F7EA280C084C8 /* Sources */,
+				E52A442FA055244EF82C915A /* Resources */,
+				9161D324875D0AD6A4007868 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = OpenJournal;
+			packageProductDependencies = (
+				DC03583A12BB3946E49121E5 /* OpenJournalCore */,
+			);
+			productName = OpenJournal;
+			productReference = 8AF75ACCD52E5187E924DE33 /* OpenJournal.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		6DE58EFEC48E4608C07411A5 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1430;
+				TargetAttributes = {
+					639BE310BF4BE20C98EC2A94 = {
+						ProvisioningStyle = Automatic;
+						TestTargetID = E2A64E1C65E0F2D85DCC7B9F;
+					};
+					CE19D02283F4D39483D3A143 = {
+						ProvisioningStyle = Automatic;
+					};
+					E2A64E1C65E0F2D85DCC7B9F = {
+						ProvisioningStyle = Automatic;
+					};
+				};
+			};
+			buildConfigurationList = 9733EF9DBEA8BAFAF3BC7E5E /* Build configuration list for PBXProject "OpenJournal" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = 190AC70435FD63C029CAB29A;
+			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				461E0A99BA4BE489320A8C94 /* XCLocalSwiftPackageReference "../Packages/OpenJournalCore" */,
+			);
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 0EA08A6EA2513E587324E783 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				E2A64E1C65E0F2D85DCC7B9F /* OpenJournal */,
+				CE19D02283F4D39483D3A143 /* OpenJournalTests */,
+				639BE310BF4BE20C98EC2A94 /* OpenJournalUITests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		E52A442FA055244EF82C915A /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				7AF979DC39406790ADD6FA73 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		1011FA2B0D5F7EA280C084C8 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				414322073308A7140149627E /* OpenJournalApp.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		8AF7503966C53C0FFB4A899D /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				9068B7D254BB2C3F8DF5F436 /* LaunchTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		BABA6E4A14E36E7B3D8D9CB0 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				0DE580A07BC4A12F6979678D /* SmokeTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		A60AC0D254C12289603A24B7 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = E2A64E1C65E0F2D85DCC7B9F /* OpenJournal */;
+			targetProxy = 7AA2A945E00E266379CA699F /* PBXContainerItemProxy */;
+		};
+		E6E087BA07CCA84C4C8918A6 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = E2A64E1C65E0F2D85DCC7B9F /* OpenJournal */;
+			targetProxy = 65204A92DB4FD64EDA5206B0 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		1B4C6DEDAD05C99A37C90AA0 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = FFB05F25106B395BC44135A7 /* Base.xcconfig */;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(OJ_BUNDLE_ID).uitests";
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = OpenJournal;
+			};
+			name = Debug;
+		};
+		3053C62482FC9D53DEAE6F06 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = FFB05F25106B395BC44135A7 /* Base.xcconfig */;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = OpenJournal/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(OJ_BUNDLE_ID)";
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		39D548382ECF057CBD817CE3 /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = FFB05F25106B395BC44135A7 /* Base.xcconfig */;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = OpenJournal/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(OJ_BUNDLE_ID)";
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		53FBCAE024FA0231772CF7B5 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = FFB05F25106B395BC44135A7 /* Base.xcconfig */;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(OJ_BUNDLE_ID).tests";
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/OpenJournal.app/OpenJournal";
+			};
+			name = Debug;
+		};
+		60939398776B03A932781DA8 /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = FFB05F25106B395BC44135A7 /* Base.xcconfig */;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(OJ_BUNDLE_ID).tests";
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/OpenJournal.app/OpenJournal";
+			};
+			name = Release;
+		};
+		B858BE2EAA5C1BB7E59E2185 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = FFB05F25106B395BC44135A7 /* Base.xcconfig */;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_STRICT_CONCURRENCY = complete;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		E651BC192EC5FB8F74E6E1EF /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = FFB05F25106B395BC44135A7 /* Base.xcconfig */;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(OJ_BUNDLE_ID).uitests";
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = OpenJournal;
+			};
+			name = Release;
+		};
+		EA10C665713776328D0E488E /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = FFB05F25106B395BC44135A7 /* Base.xcconfig */;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_STRICT_CONCURRENCY = complete;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		52C640F099E9C5619FD5CDB9 /* Build configuration list for PBXNativeTarget "OpenJournal" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				3053C62482FC9D53DEAE6F06 /* Debug */,
+				39D548382ECF057CBD817CE3 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		8A2FB9DC5DB28F87E6F692FF /* Build configuration list for PBXNativeTarget "OpenJournalUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				1B4C6DEDAD05C99A37C90AA0 /* Debug */,
+				E651BC192EC5FB8F74E6E1EF /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		9733EF9DBEA8BAFAF3BC7E5E /* Build configuration list for PBXProject "OpenJournal" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				B858BE2EAA5C1BB7E59E2185 /* Debug */,
+				EA10C665713776328D0E488E /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		FAA3064FBD50416C1D55E449 /* Build configuration list for PBXNativeTarget "OpenJournalTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				53FBCAE024FA0231772CF7B5 /* Debug */,
+				60939398776B03A932781DA8 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		461E0A99BA4BE489320A8C94 /* XCLocalSwiftPackageReference "../Packages/OpenJournalCore" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = ../Packages/OpenJournalCore;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		54B8C6D693FD11D321631165 /* OpenJournalCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = OpenJournalCore;
+		};
+		DC03583A12BB3946E49121E5 /* OpenJournalCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = OpenJournalCore;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = 6DE58EFEC48E4608C07411A5 /* Project object */;
+}
