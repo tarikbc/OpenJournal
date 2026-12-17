@@ -1,5 +1,11 @@
 import Foundation
 
+/// Thrown when a payload carries a `schemaVersion` this reader does not know.
+/// Such a payload must not be rewritten: unknown fields would be lost.
+public enum EntryDecodingError: Error, Equatable, Sendable {
+    case unsupportedSchemaVersion(Int)
+}
+
 public struct Entry: Codable, Sendable, Equatable, Hashable {
     public var id: UUID
     public var day: String
@@ -43,6 +49,9 @@ public struct Entry: Codable, Sendable, Equatable, Hashable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        let version = try c.decode(Int.self, forKey: .schemaVersion)
+        guard version == 1 else { throw EntryDecodingError.unsupportedSchemaVersion(version) }
+        schemaVersion = version
         id = try JournalUUID.decode(from: c.superDecoder(forKey: .id).singleValueContainer())
         day = try c.decode(String.self, forKey: .day)
         timeZone = try c.decode(String.self, forKey: .timeZone)
@@ -55,7 +64,6 @@ public struct Entry: Codable, Sendable, Equatable, Hashable {
         attachments = try c.decode([AttachmentRef].self, forKey: .attachments)
         extras = try c.decode([Extra].self, forKey: .extras)
         source = try c.decodeIfPresent(String.self, forKey: .source)
-        schemaVersion = try c.decode(Int.self, forKey: .schemaVersion)
     }
 
     public func encode(to encoder: Encoder) throws {

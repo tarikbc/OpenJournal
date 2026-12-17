@@ -82,3 +82,59 @@ private func json(_ data: Data) -> String { String(decoding: data, as: UTF8.self
     let back = try JournalJSON.decode(EntryPayload.self, from: Data(text.utf8))
     #expect(back == .deleted(id: entryID, deletedAt: Date(timeIntervalSince1970: 1_797_519_600)))
 }
+
+private func specEntryExample() throws -> String {
+    let spec = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent().deletingLastPathComponent()
+        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        .appendingPathComponent("spec/FORMAT.md")
+    let text = try String(contentsOf: spec, encoding: .utf8)
+    let line = text.split(separator: "\n").first { $0.hasPrefix(#"{"entry":"#) }
+    return try #require(line).description
+}
+
+@Test func unsupportedSchemaVersionThrows() throws {
+    let v2 = try specEntryExample().replacingOccurrences(of: #""schemaVersion":1"#, with: #""schemaVersion":2,"mood":"happy""#)
+    #expect(throws: EntryDecodingError.unsupportedSchemaVersion(2)) {
+        try JournalJSON.decode(EntryPayload.self, from: Data(v2.utf8))
+    }
+}
+
+@Test func specExampleDecodesToExpectedEntry() throws {
+    let decoded = try JournalJSON.decode(EntryPayload.self, from: Data(try specEntryExample().utf8))
+    let expected = Entry(
+        id: entryID, day: "2026-12-17", timeZone: "Europe/London",
+        createdAt: Date(timeIntervalSince1970: 1_797_516_309.123),
+        updatedAt: Date(timeIntervalSince1970: 1_797_516_360),
+        title: "River", body: "Walked along the river.",
+        media: [
+            MediaRef(link: .immich(assetId: "a1b2c3"), type: .photo, caption: "Sunset"),
+            MediaRef(
+                link: .pending(
+                    PendingPhoto(
+                        localIdentifier: "ABC-123/L0/001", sha1Base64: "qvTGHdzF6KLavt4PO0gs2a6pQ00=",
+                        capturedAt: Date(timeIntervalSince1970: 1_797_515_880), pixelWidth: 4032, pixelHeight: 3024)),
+                type: .video),
+        ],
+        places: [Place(name: "River Walk", address: "1 River Rd", latitude: 51.5, longitude: -0.12, source: .search)],
+        attachments: [
+            AttachmentRef(
+                id: UUID(uuidString: "7c9e6679-7425-40de-944b-e07fc1f90ae7")!, kind: "audio", fileName: "memo.m4a",
+                byteCount: 2048)
+        ],
+        extras: [Extra(kind: "weather", text: "Clear, 21 C")], source: "iphone")
+    #expect(decoded == .entry(expected))
+}
+
+@Test func millisecondDatesRoundTripExactly() throws {
+    let date = Date(timeIntervalSince1970: 1_797_516_309.123)
+    let data = try JournalJSON.encode(EntryPayload.deleted(id: entryID, deletedAt: date))
+    #expect(json(data).contains(".123Z"))
+    let back = try JournalJSON.decode(EntryPayload.self, from: data)
+    #expect(back == .deleted(id: entryID, deletedAt: Date(timeIntervalSince1970: 1_797_516_309.123)))
+}
+
+@Test func nonFiniteDateFailsToEncode() {
+    let bad = EntryPayload.deleted(id: entryID, deletedAt: Date(timeIntervalSince1970: .infinity))
+    #expect(throws: EncodingError.self) { try JournalJSON.encode(bad) }
+}

@@ -34,12 +34,18 @@ HKDF-SHA256(IKM = 32 recovery bytes,
 
 The plaintext of an entry blob is one `EntryPayload` JSON document (UTF-8).
 
-- Keys are sorted. Slashes are not escaped.
+- Keys are sorted by Unicode code point. Slashes are not escaped.
 - Optional values that are nil are omitted. `null` is never written.
 - Dates are ISO 8601 in UTC with exactly three fractional digits and `Z`, for example `2026-12-17T14:05:09.123Z`.
   Encoding rounds sub-millisecond precision to the nearest millisecond. Decoding accepts dates with or without fractional seconds.
 - Every UUID is written as a lowercase canonical string. Decoding accepts either case.
 - `schemaVersion` is always written. Its value is `1`.
+- Reader rule: a reader must refuse a payload whose `schemaVersion` is not one it knows, and must never rewrite it
+  (unknown fields would be lost). The Swift model throws `EntryDecodingError.unsupportedSchemaVersion`.
+- `media`, `places`, `attachments` and `extras` are always written (possibly empty) and are required on decode.
+- Unknown `type`, `kind` or enum values (`MediaType`, `PlaceSource`, payload `type`, media link `kind`) are rejected.
+- Decoded dates are canonical: built from integer milliseconds, so a date with at most millisecond precision round-trips with equality.
+  Encoding a non-finite or out-of-range date (outside years 0001 to 9999) is an error.
 - `day` is `YYYY-MM-DD`. `timeZone` is an IANA identifier.
 
 ### Entry
@@ -88,19 +94,25 @@ A delete is a new revision whose payload is a tombstone:
 
 ## 3. Server API
 
-Base path `/v1`. All bodies are JSON (UTF-8) except attachments. Byte arrays (`blob`, `wrapped`) are base64 strings.
+Base path `/v1`. All bodies are JSON (UTF-8) except attachments. Byte arrays (`blob`, `wrapped`) are base64 strings (standard alphabet, with `=` padding).
 
 Every `/v1/` path needs `Authorization: Bearer <token>`, except `GET /v1/health` and `POST /v1/pair`.
 A missing or unknown token gives `401 {"error":"unauthorized"}`.
 
-Errors are always `{"error":"<code>"}` with these codes:
+Errors from the handlers are `{"error":"<code>"}` with these codes:
 `bad_request` (400), `unauthorized` (401), `invalid_invite` (403), `not_found` (404), `conflict` (409), `exists` (409),
 `too_large` (413), `pairing_locked` (429), `internal` (500).
+
+Two cases are not JSON. An unregistered path gives text/plain `404 page not found`.
+A registered path with the wrong method gives text/plain `405 Method Not Allowed`.
+Both also apply to authenticated `/v1/*` requests (they reach the router after auth). Clients must not parse these as JSON.
+
+A token that was revoked gets `401 unauthorized`, the same as an unknown token.
 
 Ids in paths are lowercase canonical UUIDs. Any other form gives `400 bad_request`.
 
 Limits: JSON bodies are limited to 2 MiB (413 `too_large`). An entry blob is at most 1 MiB (413 `too_large`).
-An attachment is at most 50 MiB (413 `too_large`). The pair body is limited to 4096 bytes.
+An attachment is at most 50 MiB (413 `too_large`). The pair body is limited to 4096 bytes. A larger pair body gives `400 bad_request` (not 413).
 
 ### GET /v1/health
 
@@ -110,7 +122,7 @@ No auth. `200 {"ok":true,"version":"<server version>"}`.
 
 No auth. Request: `{"code":"<invite code>","deviceName":"<name>"}`.
 The name is trimmed. It must be 1 to 64 characters with no control characters, else `400 bad_request`.
-Success: `201 {"deviceId":"…","token":"…"}`.
+Success: `201 {"deviceId":"…","token":"…"}`. `deviceId` is 32 lowercase hex characters (not a UUID). Invite codes ignore case, `-` and spaces.
 Wrong, used or expired code: `403 invalid_invite`.
 After 10 failed attempts in one hour: `429 pairing_locked`. A new CLI invite clears the lock.
 An invite is single-use and valid for 24 hours.
@@ -121,7 +133,7 @@ An invite is single-use and valid for 24 hours.
 
 ### PUT /v1/keyring
 
-Request: `{"keyVersion":N,"wrapped":"<base64>"}`. `keyVersion` must be at least 1 and `wrapped` must not be empty, else `400 bad_request`.
+Request: `{"keyVersion":N,"wrapped":"<base64>"}`. `keyVersion` must fit in a UInt32. `keyVersion` must be at least 1 and `wrapped` must not be empty, else `400 bad_request`.
 Create-once. Success: `201` with the same body. If a keyring exists: `409 exists`.
 
 ### PUT /v1/entries/{id}
