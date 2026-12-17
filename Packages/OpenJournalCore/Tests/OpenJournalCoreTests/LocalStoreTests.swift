@@ -9,19 +9,23 @@ private func withTempDirectory(_ body: (URL) async throws -> Void) async throws 
     try await body(dir)
 }
 
+private func blobFiles(_ dir: URL) throws -> [String] {
+    try FileManager.default.contentsOfDirectory(atPath: dir.appendingPathComponent("entries").path)
+        .filter { $0.hasSuffix(".blob") }
+}
+
 @Test func putThenRead() async throws {
     try await withTempDirectory { dir in
         let store = try LocalStore(directory: dir)
         let id = UUID()
         let blob = Data([1, 2, 3, 4])
-        try await store.put(id: id, revision: 3, blob: blob, dirty: true)
+        try await store.put(id: id, revision: 3, baseRevision: 2, blob: blob, dirty: true)
         #expect(try await store.blob(id) == blob)
-        #expect(await store.record(id) == LocalRecord(revision: 3, dirty: true, unreadableRevision: nil))
+        #expect(await store.record(id) == LocalRecord(revision: 3, baseRevision: 2, dirty: true))
         #expect(await store.ids() == [id])
         #expect(await store.record(UUID()) == nil)
         #expect(try await store.blob(UUID()) == nil)
-        let file = dir.appendingPathComponent("entries/\(id.uuidString.lowercased()).blob")
-        #expect(try Data(contentsOf: file) == blob)
+        #expect(try blobFiles(dir).count == 1)
     }
 }
 
@@ -30,13 +34,13 @@ private func withTempDirectory(_ body: (URL) async throws -> Void) async throws 
         let store = try LocalStore(directory: dir)
         let a = UUID()
         let b = UUID()
-        try await store.put(id: a, revision: 1, blob: Data([1]), dirty: true)
-        try await store.put(id: b, revision: 2, blob: Data([2]), dirty: false)
+        try await store.put(id: a, revision: 1, baseRevision: 0, blob: Data([1]), dirty: true)
+        try await store.put(id: b, revision: 2, baseRevision: 2, blob: Data([2]), dirty: false)
         try await store.setSync(cursor: 17, feedId: "feed-1")
 
         let reopened = try LocalStore(directory: dir)
-        #expect(await reopened.record(a) == LocalRecord(revision: 1, dirty: true, unreadableRevision: nil))
-        #expect(await reopened.record(b) == LocalRecord(revision: 2, dirty: false, unreadableRevision: nil))
+        #expect(await reopened.record(a) == LocalRecord(revision: 1, baseRevision: 0, dirty: true))
+        #expect(await reopened.record(b) == LocalRecord(revision: 2, baseRevision: 2, dirty: false))
         #expect(Set(await reopened.ids()) == [a, b])
         #expect(await reopened.dirtyIDs() == [a])
         #expect(await reopened.cursor == 17)
@@ -58,10 +62,74 @@ private func withTempDirectory(_ body: (URL) async throws -> Void) async throws 
     try await withTempDirectory { dir in
         let store = try LocalStore(directory: dir)
         let id = UUID()
-        try await store.put(id: id, revision: 1, blob: Data([9]), dirty: true)
-        try await store.markClean(id: id, revision: 1)
-        #expect(await store.record(id)?.dirty == false)
+        try await store.put(id: id, revision: 2, baseRevision: 1, blob: Data([9]), dirty: true)
+        try await store.markClean(id: id, revision: 2, pushedBlob: Data([9]))
+        #expect(await store.record(id) == LocalRecord(revision: 2, baseRevision: 2, dirty: false))
         #expect(await store.dirtyIDs().isEmpty)
+        let reopened = try LocalStore(directory: dir)
+        #expect(await reopened.record(id) == LocalRecord(revision: 2, baseRevision: 2, dirty: false))
+    }
+}
+
+@Test func markCleanKeepsNewerEdit() async throws {
+    try await withTempDirectory { dir in
+        let store = try LocalStore(directory: dir)
+        let id = UUID()
+        let a = Data([1])
+        let b = Data([2])
+        try await store.put(id: id, revision: 2, baseRevision: 1, blob: a, dirty: true)
+        try await store.put(id: id, revision: 3, baseRevision: 1, blob: b, dirty: true)
+        try await store.markClean(id: id, revision: 2, pushedBlob: a)
+        #expect(await store.record(id) == LocalRecord(revision: 3, baseRevision: 1, dirty: true))
+        #expect(try await store.blob(id) == b)
+        // Same revision but different bytes also stays dirty.
+        try await store.markClean(id: id, revision: 3, pushedBlob: a)
+        #expect(await store.record(id)?.dirty == true)
+    }
+}
+
+@Test func overwriteIsCrashSafe() async throws {
+    try await withTempDirectory { dir in
+        let store = try LocalStore(directory: dir)
+        let id = UUID()
+        try await store.put(id: id, revision: 1, baseRevision: 0, blob: Data([1]), dirty: true)
+        try await store.put(id: id, revision: 2, baseRevision: 0, blob: Data([2]), dirty: true)
+        #expect(try blobFiles(dir).count == 1)
+        #expect(try await store.blob(id) == Data([2]))
+
+        let stray = dir.appendingPathComponent("entries/stray-0000000000000000.blob")
+        try Data([0]).write(to: stray)
+        let reopened = try LocalStore(directory: dir)
+        #expect(try blobFiles(dir).count == 1)
+        #expect(try await reopened.blob(id) == Data([2]))
+    }
+}
+
+@Test func markDirtyKeepsBlob() async throws {
+    try await withTempDirectory { dir in
+        let store = try LocalStore(directory: dir)
+        let id = UUID()
+        try await store.put(id: id, revision: 4, baseRevision: 4, blob: Data([5]), dirty: false)
+        try await store.markDirty(id: id, baseRevision: 3)
+        #expect(await store.record(id) == LocalRecord(revision: 4, baseRevision: 3, dirty: true))
+        #expect(try await store.blob(id) == Data([5]))
+        #expect(await store.dirtyIDs() == [id])
+    }
+}
+
+@Test func unknownIdThrows() async throws {
+    try await withTempDirectory { dir in
+        let store = try LocalStore(directory: dir)
+        let id = UUID()
+        await #expect(throws: LocalStoreError.unknownEntry(id)) {
+            try await store.markClean(id: id, revision: 1, pushedBlob: Data())
+        }
+        await #expect(throws: LocalStoreError.unknownEntry(id)) {
+            try await store.markDirty(id: id, baseRevision: 0)
+        }
+        await #expect(throws: LocalStoreError.unknownEntry(id)) {
+            try await store.markUnreadable(id: id, serverRevision: 2)
+        }
     }
 }
 
@@ -69,10 +137,10 @@ private func withTempDirectory(_ body: (URL) async throws -> Void) async throws 
     try await withTempDirectory { dir in
         let store = try LocalStore(directory: dir)
         let id = UUID()
-        try await store.put(id: id, revision: 2, blob: Data([7, 7]), dirty: false)
+        try await store.put(id: id, revision: 2, baseRevision: 2, blob: Data([7, 7]), dirty: false)
         try await store.markUnreadable(id: id, serverRevision: 5)
         #expect(try await store.blob(id) == Data([7, 7]))
-        #expect(await store.record(id) == LocalRecord(revision: 2, dirty: false, unreadableRevision: 5))
+        #expect(await store.record(id) == LocalRecord(revision: 2, baseRevision: 2, dirty: false, unreadableRevision: 5))
         let reopened = try LocalStore(directory: dir)
         #expect(await reopened.record(id)?.unreadableRevision == 5)
     }
@@ -82,7 +150,7 @@ private func withTempDirectory(_ body: (URL) async throws -> Void) async throws 
     try await withTempDirectory { dir in
         let store = try LocalStore(directory: dir)
         let id = UUID()
-        try await store.put(id: id, revision: 1, blob: Data([1]), dirty: false)
+        try await store.put(id: id, revision: 1, baseRevision: 1, blob: Data([1]), dirty: false)
         try await store.setSync(cursor: 40, feedId: "feed-1")
         try await store.resetCursor()
         #expect(await store.cursor == 0)
@@ -96,7 +164,7 @@ private func withTempDirectory(_ body: (URL) async throws -> Void) async throws 
 @Test func corruptStateFileThrows() async throws {
     try await withTempDirectory { dir in
         let store = try LocalStore(directory: dir)
-        try await store.put(id: UUID(), revision: 1, blob: Data([1]), dirty: false)
+        try await store.put(id: UUID(), revision: 1, baseRevision: 1, blob: Data([1]), dirty: false)
         let state = dir.appendingPathComponent("state.json")
         let full = try Data(contentsOf: state)
         try full.prefix(full.count / 2).write(to: state)
