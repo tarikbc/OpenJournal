@@ -1,0 +1,220 @@
+import Foundation
+import Testing
+
+@testable import OpenJournalCore
+
+@MainActor
+struct JournalRepositoryTests {
+    /// Like `withLab`, but the body stays on the main actor (the repository is main-actor bound).
+    private func withMainLab(_ body: (Lab) async throws -> Void) async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(
+            "JournalRepositoryTests-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try await body(Lab(root: root))
+    }
+
+    private func repo(_ lab: Lab, _ device: Device) -> JournalRepository {
+        JournalRepository(store: device.store, engine: device.engine, key: lab.key)
+    }
+
+    private func draft(_ body: String, day: String = "2026-12-17", created: TimeInterval = 1_797_516_309) -> Entry {
+        Entry(
+            id: UUID(), day: day, timeZone: "Europe/London", createdAt: Date(timeIntervalSince1970: created),
+            updatedAt: Date(timeIntervalSince1970: created), body: body)
+    }
+
+    @Test func newEntryAppearsSorted() async throws {
+        try await withMainLab { lab in
+            let a = try lab.device()
+            let r = repo(lab, a)
+            let old = try await r.save(draft("old", day: "2026-12-01"), original: nil)
+            let early = try await r.save(draft("early", created: 1_797_500_000), original: nil)
+            let late = try await r.save(draft("late", created: 1_797_510_000), original: nil)
+
+            #expect(r.entries.map(\.id) == [late.id, early.id, old.id])
+            #expect(await a.store.record(late.id) == LocalRecord(revision: 1, baseRevision: 0, dirty: true))
+            #expect(r.unreadableCount == 0)
+        }
+    }
+
+    @Test func twoEditsBeforeSyncPushLatest() async throws {
+        try await withMainLab { lab in
+            let a = try lab.device()
+            let r = repo(lab, a)
+            let first = try await r.save(draft("one"), original: nil)
+            var next = first
+            next.body = "two"
+            let second = try await r.save(next, original: first)
+
+            #expect(second.id == first.id)
+            #expect(await a.store.record(first.id) == LocalRecord(revision: 2, baseRevision: 0, dirty: true))
+
+            let error = await r.sync()
+            #expect(error == nil)
+            let server = try #require(await lab.server.current(first.id))
+            #expect(server.revision == 1)
+            let opened = try EntryCipher.open(server.blob, id: first.id, revision: 1, key: lab.key)
+            #expect(opened == .entry(second))
+            #expect(r.entries.count == 1)
+            #expect(r.entries.allSatisfy { $0.conflictOf == nil })
+            #expect(r.lastSync?.pushed == 1)
+        }
+    }
+
+    @Test func deleteHidesEntry() async throws {
+        try await withMainLab { lab in
+            let a = try lab.device()
+            let r = repo(lab, a)
+            let e = try await r.save(draft("gone"), original: nil)
+            _ = await r.sync()
+            try await r.delete(id: e.id)
+
+            #expect(r.entries.isEmpty)
+            #expect(r.unreadableCount == 0)
+            #expect(await a.store.record(e.id) == LocalRecord(revision: 2, baseRevision: 1, dirty: true))
+            await #expect(throws: LocalStoreError.unknownEntry(UUID(uuidString: "00000000-0000-0000-0000-000000000001")!)) {
+                try await r.delete(id: UUID(uuidString: "00000000-0000-0000-0000-000000000001")!)
+            }
+        }
+    }
+
+    @Test func staleEditorSavesCopy() async throws {
+        try await withMainLab { lab in
+            let a = try lab.device()
+            let b = try lab.device()
+            let r = repo(lab, a)
+            let opened = try await r.save(draft("start"), original: nil)
+            _ = await r.sync()
+            _ = try await b.engine.sync(key: lab.key)
+
+            // The editor is open on A; B edits and syncs; A pulls.
+            try await lab.write(opened.id, "from B", on: b)
+            _ = try await b.engine.sync(key: lab.key)
+            _ = await r.sync()
+
+            var edited = opened
+            edited.body = "editor text"
+            let saved = try await r.save(edited, original: opened)
+
+            #expect(saved.id != opened.id)
+            #expect(saved.conflictOf == opened.id)
+            #expect(saved.body == "editor text")
+            #expect(try await lab.text(opened.id, on: a) == "from B")
+            #expect(try await lab.entry(saved.id, on: a)?.conflictOf == opened.id)
+            #expect(await a.store.record(saved.id) == LocalRecord(revision: 1, baseRevision: 0, dirty: true))
+            #expect(r.entries.count == 2)
+        }
+    }
+
+    @Test func pushDuringEditIsNotAConflict() async throws {
+        try await withMainLab { lab in
+            let a = try lab.device()
+            let r = repo(lab, a)
+            let first = try await r.save(draft("one"), original: nil)
+            var e = first
+            e.body = "two"
+            let second = try await r.save(e, original: first)
+
+            // A sync pushes it, re-sealed at base + 1, while the editor is still open.
+            #expect(await r.sync() == nil)
+            #expect(await a.store.record(first.id) == LocalRecord(revision: 1, baseRevision: 1, dirty: false))
+
+            e.body = "three"
+            let third = try await r.save(e, original: second)
+
+            #expect(third.id == first.id)
+            #expect(third.conflictOf == nil)
+            #expect(r.entries.count == 1)
+            #expect(r.entries.first?.body == "three")
+            #expect(await a.store.record(first.id) == LocalRecord(revision: 2, baseRevision: 1, dirty: true))
+        }
+    }
+
+    @Test func editOfUnreadableSavesCopy() async throws {
+        try await withMainLab { lab in
+            let a = try lab.device()
+            let r = repo(lab, a)
+            let opened = try await r.save(draft("readable"), original: nil)
+            #expect(await r.sync() == nil)
+
+            // The server gets a newer revision this app cannot open.
+            let foreign = try EntryCipher.seal(
+                .entry(makeEntry(opened.id, "other key")), id: opened.id, revision: 2, key: JournalKey.generate())
+            _ = try await lab.server.putEntry(id: opened.id, revision: 2, blob: foreign)
+            #expect(await r.sync() == nil)
+            #expect(await a.store.record(opened.id)?.unreadableRevision == 2)
+
+            var edited = opened
+            edited.body = "my edit"
+            let saved = try await r.save(edited, original: opened)
+
+            #expect(saved.id != opened.id)
+            #expect(saved.conflictOf == opened.id)
+            #expect(try await lab.text(opened.id, on: a) == "readable")
+            #expect(await a.store.record(opened.id)?.dirty == false)
+            #expect(r.entries.contains { $0.id == saved.id && $0.body == "my edit" })
+        }
+    }
+
+    @Test func loadSkipsUnreadable() async throws {
+        try await withMainLab { lab in
+            let a = try lab.device()
+            let r = repo(lab, a)
+            let good = try await r.save(draft("fine"), original: nil)
+            let bad = UUID()
+            let blob = try lab.sealNewerSchema(bad, "newer", revision: 1)
+            try await a.store.put(id: bad, revision: 1, baseRevision: 1, blob: blob, dirty: false)
+
+            try await r.load()
+
+            #expect(r.entries.map(\.id) == [good.id])
+            #expect(r.unreadableCount == 1)
+        }
+    }
+
+    @Test func syncErrorIsReturned() async throws {
+        try await withMainLab { lab in
+            let a = try lab.device()
+            let r = repo(lab, a)
+            let e = try await r.save(draft("kept"), original: nil)
+            let before = r.entries
+            await lab.server.setOffline(true)
+
+            let error = await r.sync()
+
+            #expect(error is URLError)
+            #expect(r.entries == before)
+            #expect(r.lastSync == nil)
+            #expect(await a.store.record(e.id) == LocalRecord(revision: 1, baseRevision: 0, dirty: true))
+        }
+    }
+
+    @Test func saveRecordsContentHash() async throws {
+        try await withMainLab { lab in
+            let a = try lab.device()
+            let r = repo(lab, a)
+            let first = try await r.save(draft("one"), original: nil)
+            var e = first
+            e.body = "two"
+            let second = try await r.save(e, original: first)
+
+            let known = await a.store.knownContent(first.id)
+            #expect(known == [try EntryPayload.entry(first).contentHash(), try EntryPayload.entry(second).contentHash()])
+
+            try await r.delete(id: first.id)
+            let withDelete = await a.store.knownContent(first.id)
+            #expect(withDelete.count == 3)
+        }
+    }
+
+    @Test func saveOfExistingIdWithoutOriginalThrows() async throws {
+        try await withMainLab { lab in
+            let a = try lab.device()
+            let r = repo(lab, a)
+            let first = try await r.save(draft("one"), original: nil)
+            await #expect(throws: JournalRepositoryError.entryAlreadyExists(first.id)) {
+                try await r.save(first, original: nil)
+            }
+        }
+    }
+}
