@@ -32,11 +32,25 @@ HKDF-SHA256(IKM = 32 recovery bytes,
             length = 32 bytes)
 ```
 
+### Recovery key text
+
+The owner writes down 32 random recovery bytes as text.
+
+- Bytes: the 32 key bytes, then the first 2 bytes of SHA-256 of the key bytes. That is 34 bytes (272 bits).
+- Alphabet: Crockford Base32, `0123456789ABCDEFGHJKMNPQRSTVWXYZ`, no `=` padding. This gives 55 symbols (275 bits).
+- The last symbol holds 2 data bits and 3 padding bits. The padding bits must be zero.
+- Display: groups of 5 symbols joined by `-` (11 groups).
+- Parsing: uppercase the text. Drop spaces, dashes and line breaks. Read `O` as `0`, and `I` and `L` as `1`.
+  Any other character outside the alphabet (for example `U`) is an invalid character.
+  A length other than 55 is an invalid length. Non-zero padding bits or a wrong checksum is a checksum mismatch,
+  which the app reports as a typo, never as a wrong key.
+
 ### Keyring wrap
 
 The keyring blob holds the 32 journal-key bytes, sealed with the recovery wrap key (not the journal key).
 `kind` is `keyring`, `id` is the literal `keyring`, and `revision` is the journal key version being wrapped.
 The header key-version field is the same journal key version.
+The keyring JSON is `{"keyVersion":1,"wrapped":"<standard base64 of the blob>"}`. A reader checks that the header version equals `keyVersion` and that the plaintext is 32 bytes.
 
 ### Test vectors
 
