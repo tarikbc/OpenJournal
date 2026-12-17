@@ -1,0 +1,151 @@
+# OpenJournal wire format, version 1
+
+This document is the contract between the server, the iPhone app and the Mac tool.
+The server stores only opaque sealed blobs. It never sees plaintext.
+
+## 1. Sealed blob
+
+```
+"OJ" (0x4F 0x4A) | format version 0x01 | key version (UInt32 big-endian) | AES-GCM combined box
+```
+
+- The header is 7 bytes: 2 magic bytes, 1 format byte, 4 key-version bytes.
+- The AES-GCM combined box is: 12-byte nonce | ciphertext | 16-byte tag.
+- Cipher: AES-256-GCM.
+
+### AAD
+
+AAD = the 7 header bytes | UTF-8 of `openjournal/v1/<kind>/<id>/<revision>`
+
+- `kind` is one of `entry`, `attachment`, `keyring`.
+- `id` is the lowercase UUID, or the literal `keyring` for the keyring.
+- `revision` is in decimal. Entries use the entry revision. Attachments use `0`. The keyring uses its key version.
+
+### Recovery wrap key
+
+```
+HKDF-SHA256(IKM = 32 recovery bytes,
+            salt = UTF-8 "openjournal-recovery-v1",
+            info = UTF-8 "keyring-wrap",
+            length = 32 bytes)
+```
+
+## 2. Payload JSON
+
+The plaintext of an entry blob is one `EntryPayload` JSON document (UTF-8).
+
+- Keys are sorted. Slashes are not escaped.
+- Optional values that are nil are omitted. `null` is never written.
+- Dates are ISO 8601 in UTC with exactly three fractional digits and `Z`, for example `2026-12-17T14:05:09.123Z`.
+  Encoding rounds sub-millisecond precision to the nearest millisecond. Decoding accepts dates with or without fractional seconds.
+- Every UUID is written as a lowercase canonical string. Decoding accepts either case.
+- `schemaVersion` is always written. Its value is `1`.
+- `day` is `YYYY-MM-DD`. `timeZone` is an IANA identifier.
+
+### Entry
+
+```json
+{"entry":{"attachments":[{"byteCount":2048,"fileName":"memo.m4a","id":"7c9e6679-7425-40de-944b-e07fc1f90ae7","kind":"audio"}],"body":"Walked along the river.","createdAt":"2026-12-17T14:05:09.123Z","day":"2026-12-17","extras":[{"kind":"weather","text":"Clear, 21 C"}],"id":"3f2504e0-4f89-41d3-9a0c-0305e82c3301","media":[{"caption":"Sunset","link":{"assetId":"a1b2c3","kind":"immich"},"type":"photo"},{"link":{"capturedAt":"2026-12-17T13:58:00.000Z","kind":"pending","localIdentifier":"ABC-123/L0/001","pixelHeight":3024,"pixelWidth":4032,"sha1Base64":"qvTGHdzF6KLavt4PO0gs2a6pQ00="},"type":"video"}],"places":[{"address":"1 River Rd","latitude":51.5,"longitude":-0.12,"name":"River Walk","source":"search"}],"schemaVersion":1,"source":"iphone","timeZone":"Europe/London","title":"River","updatedAt":"2026-12-17T14:06:00.000Z"},"type":"entry"}
+```
+
+Fields:
+
+| Field | Type | Notes |
+|---|---|---|
+| `id` | UUID | Same as the entry id on the server. |
+| `day` | string | `YYYY-MM-DD` in `timeZone`. |
+| `timeZone` | string | IANA id. |
+| `createdAt`, `updatedAt` | date | |
+| `title` | string | Optional. |
+| `body` | string | |
+| `media` | array of MediaRef | |
+| `places` | array of Place | |
+| `attachments` | array of AttachmentRef | |
+| `extras` | array of Extra | |
+| `source` | string | Optional. |
+| `schemaVersion` | integer | Always `1`. |
+
+`MediaRef`: `{"caption":…,"link":{…},"type":"photo|video|livePhoto"}`. `caption` is omitted when nil.
+
+`MediaLink` is one of:
+
+- `{"assetId":"…","kind":"immich"}`
+- `{"capturedAt":"…","kind":"pending","localIdentifier":"…","pixelHeight":N,"pixelWidth":N,"sha1Base64":"…"}`
+
+`Place`: `{"address":…,"latitude":N,"longitude":N,"name":"…","source":"current|search|photo|migration"}`. `address` is omitted when nil.
+
+`AttachmentRef`: `{"byteCount":N,"fileName":"…","id":"<uuid>","kind":"…"}`.
+
+`Extra`: `{"kind":"…","text":"…"}`.
+
+### Deleted
+
+A delete is a new revision whose payload is a tombstone:
+
+```json
+{"deletedAt":"2026-12-17T15:00:00.000Z","id":"3f2504e0-4f89-41d3-9a0c-0305e82c3301","type":"deleted"}
+```
+
+## 3. Server API
+
+Base path `/v1`. All bodies are JSON (UTF-8) except attachments. Byte arrays (`blob`, `wrapped`) are base64 strings.
+
+Every `/v1/` path needs `Authorization: Bearer <token>`, except `GET /v1/health` and `POST /v1/pair`.
+A missing or unknown token gives `401 {"error":"unauthorized"}`.
+
+Errors are always `{"error":"<code>"}` with these codes:
+`bad_request` (400), `unauthorized` (401), `invalid_invite` (403), `not_found` (404), `conflict` (409), `exists` (409),
+`too_large` (413), `pairing_locked` (429), `internal` (500).
+
+Ids in paths are lowercase canonical UUIDs. Any other form gives `400 bad_request`.
+
+Limits: JSON bodies are limited to 2 MiB (413 `too_large`). An entry blob is at most 1 MiB (413 `too_large`).
+An attachment is at most 50 MiB (413 `too_large`). The pair body is limited to 4096 bytes.
+
+### GET /v1/health
+
+No auth. `200 {"ok":true,"version":"<server version>"}`.
+
+### POST /v1/pair
+
+No auth. Request: `{"code":"<invite code>","deviceName":"<name>"}`.
+The name is trimmed. It must be 1 to 64 characters with no control characters, else `400 bad_request`.
+Success: `201 {"deviceId":"…","token":"…"}`.
+Wrong, used or expired code: `403 invalid_invite`.
+After 10 failed attempts in one hour: `429 pairing_locked`. A new CLI invite clears the lock.
+An invite is single-use and valid for 24 hours.
+
+### GET /v1/keyring
+
+`200 {"keyVersion":N,"wrapped":"<base64 sealed blob>"}`, or `404 not_found` if no keyring exists.
+
+### PUT /v1/keyring
+
+Request: `{"keyVersion":N,"wrapped":"<base64>"}`. `keyVersion` must be at least 1 and `wrapped` must not be empty, else `400 bad_request`.
+Create-once. Success: `201` with the same body. If a keyring exists: `409 exists`.
+
+### PUT /v1/entries/{id}
+
+Request: `{"revision":N,"blob":"<base64 sealed blob>"}`. `revision` must be at least 1 and `blob` must not be empty, else `400 bad_request`.
+Revision rule: `revision` must equal the current revision plus 1. The first save is revision 1.
+Success: `200 {"revision":N,"seq":S}`. `seq` is the new change sequence number.
+Wrong revision: `409 {"error":"conflict","currentRevision":M}` (M is 0 for an unknown id).
+Blob over 1 MiB: `413 too_large`.
+
+### GET /v1/changes?since=S&limit=L
+
+Change feed. It returns the latest version of each entry with `seq > since`, ordered by `seq`.
+`since` defaults to 0 and must be 0 or more. `limit` defaults to 200. The maximum is 1000 (a larger value is capped). `limit` below 1 gives `400 bad_request`.
+A page holds at most 8 MiB of blob bytes. A page always has at least one row when any row exists.
+Response: `200 {"changes":[{"id":"…","revision":N,"seq":S,"blob":"<base64>"}],"cursor":C,"more":bool}`.
+`cursor` is the `seq` of the last returned row, or `since` when the page is empty.
+When `more` is true, the client requests again with `since=cursor`.
+
+### PUT /v1/attachments/{id}
+
+Body: the raw sealed attachment bytes (the content type is not checked). Create-once.
+Success: `201` with an empty body. Existing id: `409 exists`. Over 50 MiB: `413 too_large`. Empty body: `400 bad_request`.
+
+### GET /v1/attachments/{id}
+
+`200` with `Content-Type: application/octet-stream`, `Content-Length` and the raw sealed bytes. Unknown id: `404 not_found`.
