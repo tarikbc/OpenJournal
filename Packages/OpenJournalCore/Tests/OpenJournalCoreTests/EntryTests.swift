@@ -163,3 +163,21 @@ private func specEntryExample() throws -> String {
     let bad = EntryPayload.deleted(id: entryID, deletedAt: Date(timeIntervalSince1970: .infinity))
     #expect(throws: EncodingError.self) { try JournalJSON.encode(bad) }
 }
+
+@Test func contentHashIgnoresSealAndRevision() throws {
+    let key = JournalKey.generate()
+    let payload = EntryPayload.entry(sampleEntry())
+    let hash = try payload.contentHash()
+    #expect(Data(base64Encoded: hash)?.count == 32)
+    // The same content sealed twice, at other revisions, opens to the same hash.
+    let one = try EntryCipher.seal(payload, id: entryID, revision: 1, key: key)
+    let five = try EntryCipher.seal(payload, id: entryID, revision: 5, key: key)
+    #expect(one != five)
+    #expect(try EntryCipher.open(one, id: entryID, revision: 1, key: key).contentHash() == hash)
+    #expect(try EntryCipher.open(five, id: entryID, revision: 5, key: key).contentHash() == hash)
+    // Any change of content changes it.
+    var edited = sampleEntry()
+    edited.body += "!"
+    #expect(try EntryPayload.entry(edited).contentHash() != hash)
+    #expect(try EntryPayload.deleted(id: entryID, deletedAt: edited.updatedAt).contentHash() != hash)
+}

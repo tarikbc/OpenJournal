@@ -63,6 +63,8 @@ public actor SyncEngine {
 
     /// Pull, then push. If the server refuses a push with a conflict, one more pull turns it into a
     /// conflict copy and the remaining dirty entries are pushed once more.
+    /// A put answered under another feed id than the pull's means the server was restored meanwhile: the push
+    /// stops there and the sync ends, so the next sync handles the restore before anything else is pushed.
     /// Transport and auth errors are rethrown; every change already applied stays saved and dirty entries stay dirty.
     public func sync(key: JournalKey) async throws -> SyncReport {
         await beginExclusive()
@@ -70,10 +72,10 @@ public actor SyncEngine {
 
         var report = SyncReport()
         try await pull(key: key, into: &report)
-        let conflicted = try await pushDirty(key: key, into: &report)
-        if !conflicted.isEmpty {
+        let first = try await pushDirty(key: key, into: &report)
+        if !first.feedMoved, !first.conflicted.isEmpty {
             try await pull(key: key, into: &report)
-            for id in try await pushDirty(key: key, into: &report) { report.reject(id) }
+            for id in try await pushDirty(key: key, into: &report).conflicted { report.reject(id) }
         }
         return report
     }
@@ -85,9 +87,10 @@ public actor SyncEngine {
     /// Applies every change after the stored cursor in seq order. The cursor moves only after all of them are stored;
     /// if one fails, the error is rethrown and the next sync pulls them again (applying a change twice is harmless).
     ///
-    /// The server was restored or reset when its feed id differs from the stored one (a nil stored id is a first
-    /// sync, not a restore) or changes between two pages (`feedChanged`). Then the cursor goes back to 0, every
-    /// change is pulled again with the same rules, and `markAfterRestore` marks what the restored server lacks.
+    /// The server was restored or reset when its feed id differs from the stored one, or changes between two pages
+    /// (`feedChanged`). With no stored feed id (a first sync) neither is a restore: there is nothing to recover,
+    /// and a `feedChanged` only starts the pull again from 0. On a restore the cursor goes back to 0, every change
+    /// is pulled again with the same rules, and `markAfterRestore` marks what the restored server lacks.
     /// The new feed id is stored after that marking: from then on the re-push is recorded as dirty entries, which
     /// the push of this sync sends (or the next sync, if this push fails). A failure before that point leaves the
     /// old feed id, so the next sync handles the restore again.
@@ -103,6 +106,11 @@ public actor SyncEngine {
                 return
             }
             if since == 0 { fromZero = feed }
+        } catch OpenJournalAPIError.feedChanged where knownFeedId == nil {
+            let feed = try await api.allChanges(since: 0)
+            try await applyChanges(feed.changes, key: key, into: &report)
+            try await store.setSync(cursor: feed.cursor, feedId: feed.feedId)
+            return
         } catch OpenJournalAPIError.feedChanged {
             // Restored between two pages of this pull: start again from 0 below.
         }
@@ -178,9 +186,9 @@ public actor SyncEngine {
     }
 
     /// The pull rules for one change. Decides by revisions first; opens the incoming blob only when it would be
-    /// taken or when the server is behind this device (see `cleanServerBehind` and `dirtyServerBehind`). Runs on
-    /// the store's executor without suspending, so no local edit can land between reading the record and writing
-    /// the result.
+    /// taken or when the server is behind this device (`serverBehind`). Runs on the store's executor without
+    /// suspending, so no local edit can land between reading the record and writing the result.
+    /// Every version stored that opens is remembered by its content hash (`LocalStore.knownContent`).
     private static func apply(_ change: Change, key: JournalKey, store: isolated LocalStore) throws -> Outcome {
         let id = change.id
         let incoming = change.revision
@@ -188,8 +196,9 @@ public actor SyncEngine {
         // Rule 2: a new entry. One that does not open is kept too (clean, so never pushed), for a later
         // app version or the right key.
         guard let local = store.record(id) else {
-            try storeIncoming(change, store: store)
-            if opens(change, key: key) { return .stored }
+            let payload = open(change, key: key)
+            try storeIncoming(change, payload: payload, store: store)
+            if payload != nil { return .stored }
             try store.markUnreadable(id: id, serverRevision: incoming)
             return .unreadable
         }
@@ -198,7 +207,7 @@ public actor SyncEngine {
             // Rule 4: a local edit waits to be pushed.
             let localBlob = try store.blob(id)
             if incoming <= local.baseRevision {
-                return try dirtyServerBehind(change, local: local, localBlob: localBlob, key: key, store: store)
+                return try serverBehind(change, local: local, localBlob: localBlob, key: key, store: store)
                     ?? .ignored
             }
             if localBlob == change.blob {
@@ -210,18 +219,19 @@ public actor SyncEngine {
 
         // Rule 3: the local copy is clean.
         if incoming > local.revision {
-            guard opens(change, key: key) else {
+            guard let payload = open(change, key: key) else {
                 // Rule 1: keep the local version. The mark stops later local edits from being pushed over it.
                 try store.markUnreadable(id: id, serverRevision: incoming)
                 return .unreadable
             }
-            try storeIncoming(change, store: store)
+            try storeIncoming(change, payload: payload, store: store)
             return .stored
         }
         let localBlob = try store.blob(id)
         if incoming < local.revision {
-            let kept = try cleanServerBehind(change, local: local, localBlob: localBlob, key: key, store: store)
-            if let kept { return kept }
+            if let outcome = try serverBehind(change, local: local, localBlob: localBlob, key: key, store: store) {
+                return outcome
+            }
             // Rollback rule: never go back to an older revision; push ours again.
             try store.markDirty(id: id, baseRevision: incoming)
             return .willRepush
@@ -233,79 +243,37 @@ public actor SyncEngine {
         return try keepBoth(change, local: local, localBlob: localBlob, key: key, store: store)
     }
 
-    // MARK: The server is behind this device
-
-    // A restored server holds older versions than this device. Normally ours is pushed again (base + 1). But it may
-    // also hold another device's edit, made after the restore on top of an older version; pushing ours would
-    // overwrite that edit silently. Each helper returns nil when ours is to be pushed again, or the outcome of
-    // keeping both (`keepBoth`).
-
-    /// Clean copy, server at a lower revision. Both are kept when the incoming version was saved later than ours
-    /// (`updatedAt`, or `deletedAt` for a deletion), or when it does not open (they cannot be compared).
-    /// Our version that does not open cannot be compared or copied: it is marked and kept as it is (`keepBoth`),
-    /// so it is never pushed.
-    private static func cleanServerBehind(
+    /// The server is behind this device: it holds a lower revision than our clean copy, or one at or below the
+    /// base of our local edit. After a restore that version is either one this device has held (an ancestor of
+    /// ours), or an edit this device never saw: another device's edit that reached the server only after the
+    /// restore, made before or after it. Device clocks cannot tell these apart, so the engine decides by content
+    /// (`EntryPayload.contentHash`, and `LocalStore.knownContent`):
+    /// - the same content as ours: it is adopted (stored clean at its revision); no copy, no push;
+    /// - content this device has held: an ancestor, so ours is pushed again (returns nil);
+    /// - other content, or a blob that does not open: both are kept (`keepBoth`), and nothing is pushed over it.
+    /// Our version that does not open cannot be compared or copied. A clean one is marked and kept as it is
+    /// (`keepBoth`). A local edit keeps the push rules (sent as it is at base + 1, or rejected when it would need
+    /// sealing again): a mark at or below its base could not hold it back.
+    private static func serverBehind(
         _ change: Change, local: LocalRecord, localBlob: Data?, key: JournalKey, store: isolated LocalStore
     ) throws -> Outcome? {
         guard let localBlob else { throw LocalStoreError.unknownEntry(change.id) }
         guard let ours = try? EntryCipher.open(localBlob, id: change.id, revision: local.revision, key: key) else {
+            return local.dirty ? nil : try keepBoth(change, local: local, localBlob: localBlob, key: key, store: store)
+        }
+        guard let theirs = open(change, key: key), let theirHash = try? theirs.contentHash() else {
             return try keepBoth(change, local: local, localBlob: localBlob, key: key, store: store)
         }
-        return try keepBothIfLater(change, than: ours, local: local, localBlob: localBlob, key: key, store: store)
-    }
-
-    /// Local edit, server at or below its base. The edit is judged against the version it builds on (the base
-    /// blob), not against itself: an edit made offline after a restore is later than another device's
-    /// post-restore edit, yet it was built on the old version.
-    /// - The incoming bytes are the base blob: this is our base. Ours is pushed.
-    /// - The same revision as the base, other bytes: another version at our base revision. Both are kept.
-    /// - A lower revision than the base: both are kept when the incoming version was saved later than the base
-    ///   version, or does not open. Otherwise it is an older version that our base replaced, and ours is pushed.
-    /// - No base blob (a new local entry, or one that sync marked dirty), or a base that does not open: the
-    ///   incoming version is compared with the local edit instead.
-    /// A local edit that does not open keeps the push rules (sent as it is at base + 1, or rejected when it would
-    /// need sealing again): it cannot be copied, and a mark at or below its base could not hold it back.
-    private static func dirtyServerBehind(
-        _ change: Change, local: LocalRecord, localBlob: Data?, key: JournalKey, store: isolated LocalStore
-    ) throws -> Outcome? {
-        guard let localBlob else { throw LocalStoreError.unknownEntry(change.id) }
-        let baseBlob = try store.baseBlob(change.id)
-        if baseBlob == change.blob { return nil }
-        guard let ours = try? EntryCipher.open(localBlob, id: change.id, revision: local.revision, key: key) else {
-            return nil
+        if theirHash == (try? ours.contentHash()) {
+            try storeIncoming(change, payload: theirs, store: store)
+            return .stored
         }
-        if baseBlob != nil, change.revision == local.baseRevision {
-            return try keepBoth(change, local: local, localBlob: localBlob, key: key, store: store)
-        }
-        let base = baseBlob.flatMap {
-            try? EntryCipher.open($0, id: change.id, revision: local.baseRevision, key: key)
-        }
-        return try keepBothIfLater(
-            change, than: base ?? ours, local: local, localBlob: localBlob, key: key, store: store)
-    }
-
-    /// Keeps both when the incoming version was saved later than `reference`, or does not open.
-    private static func keepBothIfLater(
-        _ change: Change, than reference: EntryPayload, local: LocalRecord, localBlob: Data, key: JournalKey,
-        store: isolated LocalStore
-    ) throws -> Outcome? {
-        if let theirs = try? EntryCipher.open(change.blob, id: change.id, revision: change.revision, key: key),
-            savedAt(theirs) <= savedAt(reference)
-        {
-            return nil
-        }
+        if store.knownContent(change.id).contains(theirHash) { return nil }
         return try keepBoth(change, local: local, localBlob: localBlob, key: key, store: store)
     }
 
-    private static func savedAt(_ payload: EntryPayload) -> Date {
-        switch payload {
-        case .entry(let entry): entry.updatedAt
-        case .deleted(_, let deletedAt): deletedAt
-        }
-    }
-
-    private static func opens(_ change: Change, key: JournalKey) -> Bool {
-        (try? EntryCipher.open(change.blob, id: change.id, revision: change.revision, key: key)) != nil
+    private static func open(_ change: Change, key: JournalKey) -> EntryPayload? {
+        try? EntryCipher.open(change.blob, id: change.id, revision: change.revision, key: key)
     }
 
     /// Keeps the local payload as a new entry (revision 1, base 0, dirty, `conflictOf` = the original id),
@@ -329,19 +297,25 @@ public actor SyncEngine {
             entry.id = newID
             entry.conflictOf = change.id
             entry.updatedAt = Date()
-            let sealed = try EntryCipher.seal(.entry(entry), id: newID, revision: 1, key: key)
-            try store.put(id: newID, revision: 1, baseRevision: 0, blob: sealed, dirty: true)
+            let copy = EntryPayload.entry(entry)
+            let sealed = try EntryCipher.seal(copy, id: newID, revision: 1, key: key)
+            try store.put(
+                id: newID, revision: 1, baseRevision: 0, blob: sealed, dirty: true, contentHash: try copy.contentHash())
             copyID = newID
         }
-        try storeIncoming(change, store: store)
-        if opens(change, key: key) { return .keptBoth(copy: copyID, incomingOpens: true) }
+        let theirs = open(change, key: key)
+        try storeIncoming(change, payload: theirs, store: store)
+        if theirs != nil { return .keptBoth(copy: copyID, incomingOpens: true) }
         try store.markUnreadable(id: change.id, serverRevision: change.revision)
         return .keptBoth(copy: copyID, incomingOpens: false)
     }
 
-    private static func storeIncoming(_ change: Change, store: isolated LocalStore) throws {
+    /// Stores the incoming version clean. `payload` is its opened payload (nil when it does not open); its content
+    /// hash is remembered with it.
+    private static func storeIncoming(_ change: Change, payload: EntryPayload?, store: isolated LocalStore) throws {
         try store.put(
-            id: change.id, revision: change.revision, baseRevision: change.revision, blob: change.blob, dirty: false)
+            id: change.id, revision: change.revision, baseRevision: change.revision, blob: change.blob, dirty: false,
+            contentHash: try payload?.contentHash())
     }
 
     // MARK: Push
@@ -352,7 +326,12 @@ public actor SyncEngine {
     /// app cannot read), a local version that does not open, `.tooLarge` and `.badRequest`. Ids already
     /// rejected in this sync are skipped. Transport and auth errors stop the push and are rethrown; entries
     /// not yet pushed stay dirty.
-    private func pushDirty(key: JournalKey, into report: inout SyncReport) async throws -> [UUID] {
+    /// A put answered under another feed id than the one the pull stored means the server was restored after the
+    /// pull: that put is recorded (it landed), and the push stops with `feedMoved`, leaving the rest dirty.
+    private func pushDirty(
+        key: JournalKey, into report: inout SyncReport
+    ) async throws -> (conflicted: [UUID], feedMoved: Bool) {
+        let feedId = await store.feedId
         var conflicted: [UUID] = []
         for id in await store.dirtyIDs().sorted(by: { $0.uuidString < $1.uuidString })
         where !report.rejected.contains(id) {
@@ -366,8 +345,9 @@ public actor SyncEngine {
             case .ready(let ready)?:
                 pending = ready
             }
+            let result: PutResult
             do {
-                _ = try await api.putEntry(id: id, revision: pending.revision, blob: pending.blob)
+                result = try await api.putEntry(id: id, revision: pending.revision, blob: pending.blob)
             } catch OpenJournalAPIError.conflict {
                 conflicted.append(id)
                 continue
@@ -377,8 +357,9 @@ public actor SyncEngine {
             }
             report.pushed += 1
             try await Self.didPush(id, pending, store: store)
+            if result.feedId != feedId { return (conflicted, true) }
         }
-        return conflicted
+        return (conflicted, false)
     }
 
     private struct Pending: Sendable {

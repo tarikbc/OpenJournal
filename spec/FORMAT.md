@@ -209,18 +209,28 @@ restored from any snapshot (even the same one twice, or reset) returns a feed id
 values go back, so a stored cursor is no longer valid, and entries saved after the snapshot are missing on the server.
 
 Client rule: the client stores the feed id together with its cursor.
-If `feedId` differs from the one the client stored, the server was restored or reset (a client that has stored no feed
-id yet is on its first sync, not a restore). The client sets the cursor to 0 and pulls everything. Then it marks every
-local entry that the server lacks (base revision 0) or holds at a lower revision (base revision = the server's revision)
-to be pushed, and pushes them by the normal rule: base revision + 1. So a version that another device saved after the
-restore makes the push fail with a conflict, and is not overwritten. When the server holds an older version than a
-local one, the client keeps both (the local version becomes a conflict copy) instead of pushing again if that older
-version was saved after the version the local one builds on: it is another device's edit made after the restore.
+If `feedId` differs from the one the client stored, the server was restored or reset. A client that has stored no feed
+id yet is on its first sync: that is not a restore, and if the feed id changes between pages it only pulls again from 0.
+On a restore the client sets the cursor to 0 and pulls everything. Then it marks every local entry that the server
+lacks (base revision 0) or holds at a lower revision (base revision = the server's revision) to be pushed, and pushes
+them by the normal rule: base revision + 1.
+Ancestry rule: a restored server can hold a version that this device never saw: another device's edit that reached the
+server only after the restore, made before or after it. Device clocks cannot tell such an edit from an old version, so
+the client decides by content. It keeps, for each entry, the content hashes (SHA-256 of the canonical plaintext payload,
+base64) of the versions it has held: saved locally or pulled, the most recent 64. When the server holds a lower
+revision than the local copy, or one at or below the base of a local edit, the client:
+- adopts it when its content equals the local content (stores it at its revision; no copy, no push);
+- pushes the local version again only when its content is one of the known hashes (an older version of its own);
+- otherwise keeps both (the local version becomes a conflict copy) and pushes nothing over it. A server version that
+  does not open is never pushed over either.
 The client stores the new feed id once this re-push is recorded (the marked entries are saved as waiting to be pushed),
 so a push that fails is sent by a later sync. If the feed id changes between two pages of one pull, the client starts
-the pull again from 0 (the Swift client throws `OpenJournalAPIError.feedChanged` for this).
+the pull again from 0 (the Swift client throws `OpenJournalAPIError.feedChanged` for this). If a `PUT` answers with
+another feed id than the client's last pull, the server was restored meanwhile: the client stops pushing, and its next
+sync handles the restore first.
 Accepted duplicate: a device that holds an older copy of an entry the server lost can get the re-pushed version at a
-revision that is not above its own copy's. It then keeps both, and its older copy becomes a conflict copy.
+revision that is not above its own copy's, with content it never held. It then keeps both, and its older copy becomes
+a conflict copy.
 
 ### PUT /v1/attachments/{id}
 

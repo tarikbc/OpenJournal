@@ -110,12 +110,15 @@ private struct E2EDevice: Sendable {
     /// A local save with the local-edit revision rule (as `Lab.save` in SyncEngineTests.swift),
     /// `minutes` after a fixed time.
     func write(_ id: UUID, _ body: String, at minutes: Int) async throws {
-        let entry = makeEntry(id, body, updatedAt: defaultUpdatedAt.addingTimeInterval(Double(minutes) * 60))
+        let payload = EntryPayload.entry(
+            makeEntry(id, body, updatedAt: defaultUpdatedAt.addingTimeInterval(Double(minutes) * 60)))
         let record = await store.record(id)
         let revision = (record?.revision ?? 0) + 1
         let base = record.map { $0.dirty ? $0.baseRevision : $0.revision } ?? 0
-        let blob = try EntryCipher.seal(.entry(entry), id: id, revision: revision, key: key)
-        try await store.put(id: id, revision: revision, baseRevision: base, blob: blob, dirty: true)
+        let blob = try EntryCipher.seal(payload, id: id, revision: revision, key: key)
+        try await store.put(
+            id: id, revision: revision, baseRevision: base, blob: blob, dirty: true,
+            contentHash: try payload.contentHash())
     }
 
     /// The body of each of `ids` stored on this device.

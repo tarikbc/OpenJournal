@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// Thrown when a payload carries a `schemaVersion` this reader does not know.
@@ -263,5 +264,14 @@ public enum EntryPayload: Codable, Sendable, Equatable, Hashable {
             try JournalUUID.encode(id, to: c.superEncoder(forKey: .id))
             try c.encode(deletedAt, forKey: .deletedAt)
         }
+    }
+}
+
+extension EntryPayload {
+    /// SHA-256 of the canonical JSON (`JournalJSON.encode`), base64. The same content gives the same hash at any
+    /// revision and under any seal. Sync keeps the hashes of the versions a device has held
+    /// (`LocalStore.knownContent`).
+    public func contentHash() throws -> String {
+        Data(SHA256.hash(data: try JournalJSON.encode(self))).base64EncodedString()
     }
 }

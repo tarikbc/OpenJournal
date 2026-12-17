@@ -98,10 +98,14 @@ struct SyncRestoreTests {
             let bReport = try await b.engine.sync(key: lab.key)
             let aAgain = try await a.engine.sync(key: lab.key)
 
+            // B held editedByA at revision 2; the server now has the same content at revision 1, so B adopts it.
+            // B pushes back only its own entry.
             #expect(bReport.restored)
-            #expect(bReport.pushed == 2)
+            #expect(bReport.pushed == 1)
+            #expect(await b.store.record(editedByA) == LocalRecord(revision: 1, baseRevision: 1, dirty: false))
+            #expect(await lab.server.current(editedByA)?.revision == 1)
             #expect(!aAgain.restored)
-            #expect(aAgain.pulled == 2)
+            #expect(aAgain.pulled == 1)
             for report in [aReport, bReport, aAgain] {
                 #expect(report.conflictCopies.isEmpty)
                 #expect(report.rejected.isEmpty)
@@ -235,6 +239,119 @@ struct SyncRestoreTests {
                 #expect(Set(copies.compactMap(\.conflictOf)) == [x, y])
                 #expect(copies.allSatisfy { $0.body == "A offline" })
             }
+        }
+    }
+
+    @Test func offlineEditBeforeRestoreSurvives() async throws {
+        try await withLab { lab in
+            let a = try lab.device()
+            let c = try lab.device()
+            let x = UUID()  // A holds a newer clean version
+            let y = UUID()  // A also holds a pending edit
+            let z = UUID()  // created after the snapshot, so the restored server lacks it
+            for id in [x, y] { try await lab.write(id, "v1", on: a) }
+            _ = try await a.engine.sync(key: lab.key)
+            _ = try await c.engine.sync(key: lab.key)
+            let snapshot = await lab.server.lastSeq
+            try await lab.write(z, "v1", on: a)
+            _ = try await a.engine.sync(key: lab.key)
+            _ = try await c.engine.sync(key: lab.key)
+
+            // C edits all three offline and does not sync before the restore. A pushes two newer edits.
+            for id in [x, y, z] { try await lab.write(id, "C offline", at: minute(1), on: c) }
+            for id in [x, y, z] { try await lab.write(id, "A v2", at: minute(2), on: a) }
+            _ = try await a.engine.sync(key: lab.key)
+            for id in [x, y, z] { try await lab.write(id, "A v3", at: minute(3), on: a) }
+            _ = try await a.engine.sync(key: lab.key)
+            try await lab.write(y, "A v4 pending", at: minute(9), on: a)
+
+            // The server goes back to the snapshot. C syncs first and pushes its offline edits.
+            await lab.server.restore(toSeq: snapshot)
+            let cReport = try await c.engine.sync(key: lab.key)
+            #expect(cReport.restored)
+            #expect(cReport.pushed == 3)
+            #expect(cReport.conflictCopies.isEmpty)
+
+            let report = try await a.engine.sync(key: lab.key)
+            _ = try await c.engine.sync(key: lab.key)
+
+            // A never held C's edits, so it does not push over them: it keeps both. C's texts stay under the
+            // original ids; A's texts become conflict copies (older on the clock than A's, C's edits still win).
+            #expect(report.restored)
+            #expect(report.conflictCopies.count == 3)
+            #expect(report.pushed == 3)
+            #expect(report.rejected.isEmpty)
+            let serverText = try await serverTexts(lab)
+            for id in [x, y, z] { #expect(serverText[id] == "C offline") }
+            for device in [a, c] {
+                for id in [x, y, z] { #expect(try await lab.text(id, on: device) == "C offline") }
+                let copies = try await lab.entries(on: device).compactMap { e in e.conflictOf.map { ($0, e.body) } }
+                #expect(copies.count == 3)
+                #expect(Dictionary(copies) { first, _ in first } == [x: "A v3", y: "A v4 pending", z: "A v3"])
+            }
+        }
+    }
+
+    @Test func firstSyncFeedChangedIsNotRestore() async throws {
+        try await withLab { lab in
+            let a = try lab.device()
+            let b = try lab.device()
+            for _ in 0..<3 { try await lab.write(UUID(), "from A", on: a) }
+            _ = try await a.engine.sync(key: lab.key)
+            // B's first pull gets one page; then the server is restored (nothing lost) and the feed id changes.
+            await lab.server.setPageSize(2)
+            await lab.server.restore(toSeq: await lab.server.lastSeq, beforePage: 2)
+            // As in firstSyncIsNotARestore, a clean entry the server lacks shows whether a restore pass ran.
+            let clean = UUID()
+            let blob = try EntryCipher.seal(.entry(makeEntry(clean, "clean")), id: clean, revision: 1, key: lab.key)
+            try await b.store.put(id: clean, revision: 1, baseRevision: 1, blob: blob, dirty: false)
+
+            let report = try await b.engine.sync(key: lab.key)
+
+            // No feed id was stored, so there is nothing to recover: the pull simply starts again from 0.
+            #expect(!report.restored)
+            #expect(report.pulled == 3)
+            #expect(report.pushed == 0)
+            #expect(await b.store.record(clean) == LocalRecord(revision: 1, baseRevision: 1, dirty: false))
+            #expect(await lab.server.current(clean) == nil)
+            #expect(await b.store.feedId == lab.server.feedId)
+        }
+    }
+
+    @Test func putFeedIdMismatchStopsPush() async throws {
+        try await withLab { lab in
+            let log = CallLog(lab.server)
+            let a = try lab.device(api: log)
+            // Pushed in id order: first, then second.
+            let first = try #require(UUID(uuidString: "00000000-0000-4000-8000-000000000001"))
+            let second = try #require(UUID(uuidString: "FFFFFFFF-0000-4000-8000-000000000001"))
+            try await lab.write(first, "first", on: a)
+            try await lab.write(second, "second", on: a)
+            // The server is restored (nothing lost, a new feed id) while A's first put is on its way.
+            let server = lab.server
+            await server.setPutHook { id in
+                guard id == first else { return }
+                await server.restore(toSeq: await server.lastSeq)
+            }
+
+            let report = try await a.engine.sync(key: lab.key)
+
+            // The put landed, but under another feed id than A's pull: A stops pushing and leaves the rest dirty.
+            #expect(await log.puts == [PutCall(id: first, revision: 1, outcome: "ok")])
+            #expect(report.pushed == 1)
+            #expect(!report.restored)
+            #expect(await a.store.record(first) == LocalRecord(revision: 1, baseRevision: 1, dirty: false))
+            #expect(await a.store.record(second) == LocalRecord(revision: 1, baseRevision: 0, dirty: true))
+            #expect(await lab.server.current(second) == nil)
+
+            // The next sync runs the restore pass first, then pushes the rest.
+            let next = try await a.engine.sync(key: lab.key)
+
+            #expect(next.restored)
+            #expect(next.pushed == 1)
+            #expect(next.conflictCopies.isEmpty)
+            #expect(await lab.server.current(second)?.revision == 1)
+            #expect(await a.store.feedId == lab.server.feedId)
         }
     }
 

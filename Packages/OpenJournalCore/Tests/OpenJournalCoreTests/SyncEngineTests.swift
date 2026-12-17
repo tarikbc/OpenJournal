@@ -827,13 +827,15 @@ struct Lab: Sendable {
 
     /// A local save with the local-edit revision rule (Task 6 implements it in `JournalRepository`):
     /// a new entry gets revision 1 and base 0; an edit or delete of an existing entry gets
-    /// revision + 1 and base = dirty ? base : revision.
+    /// revision + 1 and base = dirty ? base : revision. The content hash is remembered with it.
     func save(_ payload: EntryPayload, id: UUID, on device: Device) async throws {
         let record = await device.store.record(id)
         let revision = (record?.revision ?? 0) + 1
         let base = record.map { $0.dirty ? $0.baseRevision : $0.revision } ?? 0
         let blob = try EntryCipher.seal(payload, id: id, revision: revision, key: key)
-        try await device.store.put(id: id, revision: revision, baseRevision: base, blob: blob, dirty: true)
+        try await device.store.put(
+            id: id, revision: revision, baseRevision: base, blob: blob, dirty: true,
+            contentHash: try payload.contentHash())
     }
 
     func write(_ id: UUID, _ body: String, at updatedAt: Date = defaultUpdatedAt, on device: Device) async throws {
