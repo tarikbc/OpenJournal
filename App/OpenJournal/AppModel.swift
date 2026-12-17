@@ -1,0 +1,190 @@
+import Foundation
+import Observation
+import OpenJournalCore
+import SwiftUI
+
+/// The app's top-level state: which screen shows, the lock, and the journal repository.
+///
+/// One `LocalStore` and one `SyncEngine` live for the whole process (the store deletes unreferenced files when it
+/// opens, so a second instance on the same directory is a bug). Only the `JournalRepository`, which holds the
+/// key, is made on unlock and dropped on lock. Nothing here logs entry text, keys or tokens.
+@MainActor @Observable
+final class AppModel {
+    enum Screen: Equatable { case setup, locked, journal }
+
+    private(set) var screen: Screen = .locked
+    /// The setup flow shown while `screen == .setup`.
+    private(set) var setupFlow: SetupFlow?
+    /// Set while the lock screen's "Use recovery key" flow is open.
+    private(set) var recoveryFlow: SetupFlow?
+    let lock: AppLock
+    private(set) var repository: JournalRepository?
+    /// True whenever the app is not active: the root view hides everything for the app switcher snapshot.
+    private(set) var isCovered = true
+    /// The last `sync()` error, or `nil` after a good sync. Drives the "Offline" note.
+    private(set) var lastSyncError: Error?
+    /// Bumped when the lock screen should start a Face ID prompt again.
+    private(set) var unlockRequest = 0
+    /// A short message for a failure the user can read (never entry text or secrets).
+    var errorMessage: String?
+    private(set) var syncTask: Task<Void, Never>?
+
+    @ObservationIgnored private let vault: KeyVault
+    @ObservationIgnored private let config: AppConfig
+    @ObservationIgnored private let storeDirectory: URL
+    @ObservationIgnored private let makeAPI: @Sendable (URL, String) -> any JournalAPI
+    @ObservationIgnored private var store: LocalStore?
+    @ObservationIgnored private var engine: SyncEngine?
+    @ObservationIgnored private var wasBackgrounded = false
+
+    init(
+        vault: KeyVault,
+        config: AppConfig,
+        storeDirectory: URL = AppModel.defaultStoreDirectory,
+        makeAPI: @escaping @Sendable (URL, String) -> any JournalAPI = { OpenJournalClient(baseURL: $0, token: $1) },
+        now: @escaping () -> ContinuousClock.Instant = { ContinuousClock.now }
+    ) {
+        self.vault = vault
+        self.config = config
+        self.storeDirectory = storeDirectory
+        self.makeAPI = makeAPI
+        self.lock = AppLock(vault: vault, now: now)
+        lock.lockAfter = Self.clampedLockAfter(config.lockAfter)
+        route()
+    }
+
+    static var defaultStoreDirectory: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        return base.appendingPathComponent("OpenJournal", isDirectory: true)
+    }
+
+    /// NaN, infinite or negative -> 60 seconds; more than an hour -> an hour.
+    static func clampedLockAfter(_ value: TimeInterval) -> TimeInterval {
+        guard value.isFinite, value >= 0 else { return 60 }
+        return min(value, 3600)
+    }
+
+    // MARK: Routing
+
+    /// Picks the screen from what is stored. A half-finished setup resumes where it stopped.
+    func route() {
+        let hasToken = ((try? vault.secret(.deviceToken)) ?? nil).map { !$0.isEmpty } ?? false
+        let hasImmichKey = ((try? vault.secret(.immichAPIKey)) ?? nil).map { !$0.isEmpty } ?? false
+        let start: SetupFlow.Step?
+        if config.serverURL == nil || !hasToken {
+            start = .server
+        } else if config.immichURL == nil || !hasImmichKey {
+            start = .immich
+        } else if !vault.hasJournalKey() {
+            start = .restore
+        } else {
+            start = nil
+        }
+        if let start {
+            setupFlow = SetupFlow(start: start, vault: vault, config: config)
+            screen = .setup
+        } else {
+            setupFlow = nil
+            screen = .locked
+        }
+    }
+
+    /// The setup flow reached `.done`.
+    func setupFinished() {
+        setupFlow = nil
+        screen = .locked
+        unlockRequest += 1
+    }
+
+    func beginRecovery() {
+        recoveryFlow = SetupFlow(start: .restore, vault: vault, config: config)
+    }
+
+    func cancelRecovery() { recoveryFlow = nil }
+
+    /// The recovery flow stored a new key in the Keychain: close it and unlock.
+    func recoveryFinished() async {
+        recoveryFlow = nil
+        await unlock()
+    }
+
+    // MARK: Lock
+
+    /// Reads the key (Face ID), opens the repository, loads, then syncs in the background.
+    func unlock() async {
+        guard screen == .locked else { return }
+        guard await lock.unlock() else { return }
+        await unlocked()
+    }
+
+    /// Runs after `lock` holds the key.
+    func unlocked() async {
+        guard let key = lock.key, lock.state == .unlocked else { return }
+        do {
+            let engine = try makeEngineIfNeeded()
+            guard let store else { return }
+            let repository = JournalRepository(store: store, engine: engine, key: key)
+            try await repository.load()
+            // A lock during the load wins.
+            guard lock.state == .unlocked else { return }
+            self.repository = repository
+            screen = .journal
+            startSync()
+        } catch {
+            lock.lock()
+            errorMessage = "Could not open your journal on this iPhone."
+        }
+    }
+
+    func lockNow() {
+        lock.lock()
+        repository = nil
+        if screen == .journal { screen = .locked }
+    }
+
+    func scenePhase(_ phase: ScenePhase) {
+        isCovered = phase != .active
+        switch phase {
+        case .background:
+            wasBackgrounded = true
+            lock.didEnterBackground()
+        case .active:
+            lock.willEnterForeground()
+            if lock.state == .locked, screen == .journal { lockNow() }
+            if wasBackgrounded {
+                wasBackgrounded = false
+                if screen == .locked { unlockRequest += 1 }
+            }
+        default:
+            break
+        }
+    }
+
+    // MARK: Sync
+
+    func startSync() {
+        syncTask = Task { await refresh() }
+    }
+
+    /// Syncs and records the error. Used by pull to refresh (awaited) and by the background syncs.
+    func refresh() async {
+        guard let repository else { return }
+        let error = await repository.sync()
+        if self.repository === repository { lastSyncError = error }
+    }
+
+    // MARK: Helpers
+
+    private func makeEngineIfNeeded() throws -> SyncEngine {
+        if let engine { return engine }
+        guard let url = config.serverURL,
+            let token = (try vault.secret(.deviceToken)), !token.isEmpty
+        else { throw KeyVaultError.notFound }
+        try FileManager.default.createDirectory(at: storeDirectory, withIntermediateDirectories: true)
+        let store = try LocalStore(directory: storeDirectory)
+        let engine = SyncEngine(api: makeAPI(url, token), store: store)
+        self.store = store
+        self.engine = engine
+        return engine
+    }
+}

@@ -37,6 +37,24 @@ struct JournalRepositoryTests {
         }
     }
 
+    @Test func unsyncedIDsTrackDirtyEntries() async throws {
+        try await withMainLab { lab in
+            let a = try lab.device()
+            let r = repo(lab, a)
+            let saved = try await r.save(draft("one"), original: nil)
+            #expect(r.unsyncedIDs == [saved.id])
+
+            let error = await r.sync()
+            #expect(error == nil)
+            #expect(r.unsyncedIDs.isEmpty)
+
+            var next = saved
+            next.body = "two"
+            _ = try await r.save(next, original: saved)
+            #expect(r.unsyncedIDs == [saved.id])
+        }
+    }
+
     @Test func twoEditsBeforeSyncPushLatest() async throws {
         try await withMainLab { lab in
             let a = try lab.device()

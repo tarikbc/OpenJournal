@@ -25,6 +25,8 @@ public final class JournalRepository {
     /// Stored entries that do not open (another key version or a newer schema). They stay in the store.
     public private(set) var unreadableCount = 0
     public private(set) var lastSync: SyncReport?
+    /// Ids of stored entries with a local edit the server does not have yet (read in `load()`).
+    public private(set) var unsyncedIDs: Set<UUID> = []
 
     @ObservationIgnored private let store: LocalStore
     @ObservationIgnored private let engine: SyncEngine
@@ -45,6 +47,7 @@ public final class JournalRepository {
         let loaded = try await Self.readAll(key: key, store: store)
         entries = loaded.entries
         unreadableCount = loaded.unreadable
+        unsyncedIDs = Set(await store.dirtyIDs())
     }
 
     /// Saves `entry` as a local edit and returns what was stored (`updatedAt` set to now).

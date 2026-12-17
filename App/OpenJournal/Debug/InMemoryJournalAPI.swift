@@ -1,0 +1,49 @@
+#if DEBUG
+import Foundation
+import OpenJournalCore
+
+/// An in-memory server for tests and the `-uitest-memory` launch mode. It follows the wire rules of
+/// `spec/FORMAT.md`: a revision must be greater than the stored one, an identical retry succeeds, and the
+/// changes feed returns current rows by seq.
+actor InMemoryJournalAPI: JournalAPI {
+    static let feedId = "00112233445566778899aabbccddeeff"
+
+    private var rows: [UUID: Change] = [:]
+    private var seq: Int64 = 0
+
+    func allChanges(since: Int64) async throws -> (changes: [Change], cursor: Int64, feedId: String) {
+        let changes = rows.values.filter { $0.seq > since }.sorted { $0.seq < $1.seq }
+        return (changes, changes.last?.seq ?? since, Self.feedId)
+    }
+
+    func putEntry(id: UUID, revision: UInt64, blob: Data) async throws -> PutResult {
+        if let current = rows[id] {
+            if revision == current.revision && blob == current.blob {
+                return PutResult(seq: current.seq, feedId: Self.feedId)
+            }
+            if revision <= current.revision { throw OpenJournalAPIError.conflict(currentRevision: current.revision) }
+        }
+        seq += 1
+        rows[id] = Change(id: id, revision: revision, seq: seq, blob: blob)
+        return PutResult(seq: seq, feedId: Self.feedId)
+    }
+}
+
+extension AppModel {
+    /// A set-up app with a generated key and fake settings, in memory, for UI tests.
+    static func uitestMemory() -> AppModel {
+        let vault = MemoryVault()
+        try? vault.storeJournalKey(.generate())
+        try? vault.store("uitest-device-token", for: .deviceToken)
+        try? vault.store("uitest-immich-key", for: .immichAPIKey)
+        let defaults = UserDefaults(suiteName: "oj.uitest.\(UUID().uuidString)") ?? .standard
+        var config = AppConfig(defaults: defaults)
+        config.serverURL = URL(string: "https://journal.example.test")
+        config.immichURL = URL(string: "https://immich.example.test")
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("oj-uitest-\(UUID().uuidString)", isDirectory: true)
+        let api = InMemoryJournalAPI()
+        return AppModel(vault: vault, config: config, storeDirectory: directory, makeAPI: { _, _ in api })
+    }
+}
+#endif
