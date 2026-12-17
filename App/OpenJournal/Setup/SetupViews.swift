@@ -18,7 +18,7 @@ struct SetupView: View {
         case .restore: restoreScreen
         case .showRecoveryKey:
             if let key = flow.pendingRecoveryKey {
-                RecoveryKeyView(recoveryText: key.displayText, onContinue: flow.confirmRecoveryKeySaved)
+                RecoveryKeyView(recoveryText: key.displayText, errorMessage: flow.errorMessage, onContinue: flow.confirmRecoveryKeySaved)
             }
         case .done: EmptyView()
         }
@@ -38,7 +38,7 @@ struct SetupView: View {
                 .autocorrectionDisabled()
                 .textFieldStyle(.roundedBorder)
         } action: {
-            guard let url = Self.url(from: serverURL) else { return }
+            guard let url = Self.url(from: serverURL) else { return flow.rejectAddress() }
             let code = inviteCode
             await flow.connectServer(url: url, inviteCode: code, deviceName: UIDevice.current.name)
             inviteCode = ""
@@ -57,7 +57,7 @@ struct SetupView: View {
                 .autocorrectionDisabled()
                 .textFieldStyle(.roundedBorder)
         } action: {
-            guard let url = Self.url(from: immichURL) else { return }
+            guard let url = Self.url(from: immichURL) else { return flow.rejectAddress() }
             let key = immichKey
             await flow.connectImmich(url: url, apiKey: key)
             immichKey = ""
@@ -69,6 +69,9 @@ struct SetupView: View {
             Text("Your journal").font(.largeTitle.bold())
             if hasKeyring {
                 Text("This server already has a journal. Enter its recovery key.")
+                    .foregroundStyle(.secondary)
+                Text("Made a new journal and never saved its key? While it is still empty, run `openjournal keyring-reset` on the server.")
+                    .font(.footnote)
                     .foregroundStyle(.secondary)
             } else {
                 Text("Start a new journal or restore one you already have.")
@@ -111,7 +114,17 @@ struct SetupView: View {
         SetupPage(
             title: "Restore your journal",
             line: "Type the recovery key you saved when you made the journal.",
-            flow: flow
+            flow: flow,
+            extras: {
+                if flow.offersNewJournal {
+                    Button("Create a new journal") { flow.startNewJournalInstead() }
+                        .buttonStyle(.glass)
+                }
+                if flow.canGoBack {
+                    Button("Back") { flow.back() }
+                        .buttonStyle(.glass)
+                }
+            }
         ) {
             TextField("Recovery key", text: $recoveryText, axis: .vertical)
                 .lineLimit(3...6)
@@ -123,7 +136,7 @@ struct SetupView: View {
         } action: {
             let text = recoveryText
             await flow.restore(recoveryText: text)
-            recoveryText = ""
+            if flow.step != .restore { recoveryText = "" }
         }
     }
 
@@ -152,20 +165,23 @@ struct SetupView: View {
 }
 
 /// Title, line, fields, error text and a Continue button.
-private struct SetupPage<Fields: View>: View {
+private struct SetupPage<Fields: View, Extras: View>: View {
     let title: String
     let line: String
     let flow: SetupFlow
-    @ViewBuilder let fields: Fields
+    let fields: Fields
+    let extras: Extras
     let action: () async -> Void
 
     init(
         title: String, line: String, flow: SetupFlow,
+        @ViewBuilder extras: () -> Extras = { EmptyView() },
         @ViewBuilder fields: () -> Fields, action: @escaping () async -> Void
     ) {
         self.title = title
         self.line = line
         self.flow = flow
+        self.extras = extras()
         self.fields = fields()
         self.action = action
     }
@@ -190,6 +206,7 @@ private struct SetupPage<Fields: View>: View {
             .buttonStyle(.glassProminent)
             .controlSize(.large)
             .disabled(flow.isWorking)
+            extras
             Spacer()
         }
         .padding(24)

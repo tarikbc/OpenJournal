@@ -1,4 +1,5 @@
 import Foundation
+import LocalAuthentication
 import Observation
 import OpenJournalCore
 
@@ -41,31 +42,61 @@ final class SetupFlow {
         case done
     }
 
+    static let vaultMessage = "Could not save the key on this iPhone. Turn on a passcode and Face ID."
+    static let serverMessage = "Could not reach the server."
+    static let noJournalMessage = "This server has no journal yet."
+
     private(set) var step: Step
     private(set) var errorMessage: String?
     private(set) var isWorking = false
+    /// True after a restore found no journal on the server: the user may make a new one.
+    private(set) var offersNewJournal = false
     /// Held only while `.showRecoveryKey` is shown.
-    private(set) var pendingRecoveryKey: RecoveryKey?
+    var pendingRecoveryKey: RecoveryKey? { pending?.recovery }
+    /// The restore screen can go back to the choice when the user came from it.
+    var canGoBack: Bool { cameFromChoose }
+
+    private struct Pending {
+        let journalKey: JournalKey
+        let recovery: RecoveryKey
+        let keyring: Keyring
+        var uploaded = false
+    }
+
+    private struct VaultFailure: Error {}
+    private struct NotPaired: Error {}
 
     private let vault: KeyVault
     private var config: AppConfig
     private let makeServer: @Sendable (URL, String?) -> SetupServer
     private let makeImmich: @Sendable (URL, String) -> ImmichProbe
+    private let canKeepBiometricKey: @Sendable () -> Bool
     private var hasKeyring = false
     private var pairedServerURL: URL?
+    private var pending: Pending?
+    private var cameFromChoose = false
 
     init(
         start: Step = .server,
         vault: KeyVault,
         config: AppConfig,
         makeServer: @escaping @Sendable (URL, String?) -> SetupServer = { OpenJournalClient(baseURL: $0, token: $1) },
-        makeImmich: @escaping @Sendable (URL, String) -> ImmichProbe = { ImmichClient(baseURL: $0, apiKey: $1) }
+        makeImmich: @escaping @Sendable (URL, String) -> ImmichProbe = { ImmichClient(baseURL: $0, apiKey: $1) },
+        canKeepBiometricKey: @escaping @Sendable () -> Bool = {
+            var error: NSError?
+            return LAContext().canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &error)
+        }
     ) {
         self.step = start
         self.vault = vault
         self.config = config
         self.makeServer = makeServer
         self.makeImmich = makeImmich
+        self.canKeepBiometricKey = canKeepBiometricKey
+        // A used invite must never be sent again after a relaunch.
+        if let token = (try? vault.secret(.deviceToken)) ?? nil, !token.isEmpty {
+            pairedServerURL = config.serverURL
+        }
     }
 
     // MARK: Server
@@ -79,23 +110,24 @@ final class SetupFlow {
             // An invite works once. After a failed keyring read the retry must not pair again.
             if pairedServerURL != url {
                 let result = try await makeServer(url, nil).pair(code: code, deviceName: deviceName)
-                try vault.store(result.token, for: .deviceToken)
+                try vaultOp {
+                    try vault.store(result.token, for: .deviceToken)
+                }
                 config.serverURL = url
                 config.deviceId = result.deviceId
                 pairedServerURL = url
             }
-            guard let token = try vault.secret(.deviceToken) else { return fail("Could not reach the server.") }
-            hasKeyring = try await makeServer(url, token).keyring() != nil
+            let server = try authenticatedServer()
+            hasKeyring = try await server.keyring() != nil
             step = .immich
-        } catch let error as OpenJournalAPIError {
-            switch error {
-            case .invalidInvite: fail("This invite code is not valid or has expired.")
-            case .pairingLocked: fail("Too many wrong codes. Make a new invite on the server.")
-            default: fail("Could not reach the server.")
-            }
         } catch {
-            fail("Could not reach the server.")
+            fail(message(for: error, pairing: true))
         }
+    }
+
+    /// The address was empty or not a URL.
+    func rejectAddress() {
+        errorMessage = "Use an https:// address."
     }
 
     // MARK: Immich
@@ -111,11 +143,14 @@ final class SetupFlow {
                 return fail("This Immich version is not supported. OpenJournal needs Immich 3.")
             }
             try await probe.checkAccess()
-            try vault.store(key, for: .immichAPIKey)
+            try vaultOp { try vault.store(key, for: .immichAPIKey) }
             config.immichURL = url
+            cameFromChoose = true
             step = .choose(hasKeyring: hasKeyring)
         } catch ImmichError.unauthorized, ImmichError.forbidden {
             fail("Immich refused the key. Check that it has asset.read and asset.view.")
+        } catch is VaultFailure {
+            fail(Self.vaultMessage)
         } catch {
             fail("Could not reach Immich.")
         }
@@ -123,48 +158,87 @@ final class SetupFlow {
 
     // MARK: Journal
 
-    /// Makes a journal key and a recovery key. Returns nil when a journal already exists.
+    /// Makes a journal key and a recovery key and uploads the wrapped keyring. The journal key stays in memory
+    /// until `confirmRecoveryKeySaved()`. Returns nil when no recovery key can be shown.
     func createNewJournal() async -> RecoveryKey? {
         guard case .choose(hasKeyring: false) = step, begin() else { return nil }
         defer { isWorking = false }
-        guard let server = authenticatedServer() else {
-            fail("Could not reach the server.")
+        guard canKeepBiometricKey() else {
+            fail("Turn on a passcode and Face ID first.")
             return nil
         }
         do {
-            let journalKey = JournalKey.generate()
-            let recovery = RecoveryKey.generate()
-            try await server.createKeyring(try Keyring.wrap(journalKey, with: recovery))
-            try vault.storeJournalKey(journalKey)
-            pendingRecoveryKey = recovery
+            let server = try authenticatedServer()
+            if pending == nil {
+                let journalKey = JournalKey.generate()
+                let recovery = RecoveryKey.generate()
+                pending = Pending(
+                    journalKey: journalKey, recovery: recovery,
+                    keyring: try Keyring.wrap(journalKey, with: recovery))
+            }
+            guard let current = pending else { return nil }
+            do {
+                try await server.createKeyring(current.keyring)
+            } catch OpenJournalAPIError.exists {
+                // Our own earlier upload (lost response), or another device was faster.
+                if try await server.keyring() != current.keyring {
+                    pending = nil
+                    hasKeyring = true
+                    step = .choose(hasKeyring: true)
+                    return nil
+                }
+            }
+            pending?.uploaded = true
             step = .showRecoveryKey
-            return recovery
-        } catch OpenJournalAPIError.exists {
-            // Another device was faster. Never replace its keyring.
-            hasKeyring = true
-            step = .choose(hasKeyring: true)
-            return nil
+            return current.recovery
         } catch {
-            fail("Could not reach the server.")
+            // The pending values stay, so a retry uploads the same keyring.
+            fail(message(for: error))
             return nil
         }
     }
 
+    /// Stores the journal key on this iPhone. Call it only after the user saved the recovery key.
     func confirmRecoveryKeySaved() {
-        guard step == .showRecoveryKey else { return }
-        pendingRecoveryKey = nil
+        guard step == .showRecoveryKey, let current = pending else { return }
+        do {
+            try vaultOp { try vault.storeJournalKey(current.journalKey) }
+        } catch {
+            return fail(Self.vaultMessage)
+        }
+        errorMessage = nil
+        pending = nil
         step = .done
     }
 
     func chooseRestore() {
         guard case .choose = step else { return }
         errorMessage = nil
+        offersNewJournal = false
         step = .restore
+    }
+
+    func back() {
+        guard step == .restore, cameFromChoose else { return }
+        errorMessage = nil
+        offersNewJournal = false
+        step = .choose(hasKeyring: hasKeyring)
+    }
+
+    /// After a restore found no journal on the server.
+    func startNewJournalInstead() {
+        guard step == .restore else { return }
+        errorMessage = nil
+        offersNewJournal = false
+        hasKeyring = false
+        cameFromChoose = true
+        step = .choose(hasKeyring: false)
     }
 
     func restore(recoveryText: String) async {
         guard begin() else { return }
         defer { isWorking = false }
+        offersNewJournal = false
         let recovery: RecoveryKey
         do {
             recovery = try RecoveryKey(parsing: recoveryText)
@@ -173,19 +247,21 @@ final class SetupFlow {
         } catch {
             return fail("This is not a recovery key.")
         }
-        guard let server = authenticatedServer() else { return fail("Could not reach the server.") }
         do {
-            guard let keyring = try await server.keyring() else { return fail("This server has no journal yet.") }
+            guard let keyring = try await authenticatedServer().keyring() else {
+                offersNewJournal = true
+                return fail(Self.noJournalMessage)
+            }
             let journalKey: JournalKey
             do {
                 journalKey = try keyring.unwrap(with: recovery)
             } catch {
                 return fail("This recovery key does not open this journal.")
             }
-            try vault.storeJournalKey(journalKey)
+            try vaultOp { try vault.storeJournalKey(journalKey) }
             step = .done
         } catch {
-            fail("Could not reach the server.")
+            fail(message(for: error))
         }
     }
 
@@ -202,14 +278,30 @@ final class SetupFlow {
         errorMessage = message
     }
 
-    private func authenticatedServer() -> SetupServer? {
-        guard let url = config.serverURL, let token = try? vault.secret(.deviceToken), !token.isEmpty else { return nil }
+    private func vaultOp<T>(_ body: () throws -> T) throws -> T {
+        do { return try body() } catch { throw VaultFailure() }
+    }
+
+    private func message(for error: Error, pairing: Bool = false) -> String {
+        switch error {
+        case is VaultFailure: return Self.vaultMessage
+        case is NotPaired: return "Pair this iPhone with the server again."
+        case OpenJournalAPIError.invalidInvite where pairing: return "This invite code is not valid or has expired."
+        case OpenJournalAPIError.pairingLocked where pairing: return "Too many wrong codes. Make a new invite on the server."
+        default: return Self.serverMessage
+        }
+    }
+
+    private func authenticatedServer() throws -> SetupServer {
+        guard let url = config.serverURL else { throw NotPaired() }
+        let token = try vaultOp { try vault.secret(.deviceToken) }
+        guard let token, !token.isEmpty else { throw NotPaired() }
         return makeServer(url, token)
     }
 
-    /// `https` always. `http` only for local development.
+    /// `https` always. `http` only for local development. No user or password in the address.
     static func isAllowed(_ url: URL) -> Bool {
-        guard let host = url.host(), !host.isEmpty else { return false }
+        guard let host = url.host(), !host.isEmpty, url.user() == nil, url.password() == nil else { return false }
         switch url.scheme?.lowercased() {
         case "https": return true
         case "http": return host == "localhost" || host == "127.0.0.1"

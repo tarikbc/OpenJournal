@@ -12,6 +12,11 @@ struct SetupFlowTests {
         private var _pairError: Error?
         private var _createError: Error?
         private var _lastToken: String?
+        private var _loseResponse = false
+        var loseResponse: Bool {
+            get { lock.withLock { _loseResponse } }
+            set { lock.withLock { _loseResponse = newValue } }
+        }
 
         var keyringOnServer: Keyring? {
             get { lock.withLock { _keyring } }
@@ -37,7 +42,13 @@ struct SetupFlowTests {
         func keyring() async throws -> Keyring? { keyringOnServer }
         func createKeyring(_ keyring: Keyring) async throws {
             if let error = createError { throw error }
-            lock.withLock { _uploads.append(keyring); _keyring = keyring }
+            let lost: Bool = try lock.withLock {
+                if _keyring != nil { throw OpenJournalAPIError.exists }
+                _uploads.append(keyring)
+                _keyring = keyring
+                return _loseResponse
+            }
+            if lost { throw URLError(.networkConnectionLost) }
         }
     }
 
@@ -48,26 +59,49 @@ struct SetupFlowTests {
         func checkAccess() async throws { if let accessError { throw accessError } }
     }
 
+    private final class FlakyVault: KeyVault, @unchecked Sendable {
+        let inner = MemoryVault()
+        private let lock = NSLock()
+        private var _failStore = false
+        var failStore: Bool {
+            get { lock.withLock { _failStore } }
+            set { lock.withLock { _failStore = newValue } }
+        }
+        func storeJournalKey(_ key: JournalKey) throws {
+            if failStore { throw KeyVaultError.keychain(-1) }
+            try inner.storeJournalKey(key)
+        }
+        func journalKey(reason: String) async throws -> JournalKey { try await inner.journalKey(reason: reason) }
+        func hasJournalKey() -> Bool { inner.hasJournalKey() }
+        func store(_ secret: String, for name: SecretName) throws {
+            if failStore { throw KeyVaultError.keychain(-1) }
+            try inner.store(secret, for: name)
+        }
+        func secret(_ name: SecretName) throws -> String? { try inner.secret(name) }
+        func removeAll() throws { try inner.removeAll() }
+    }
+
     private struct Harness {
         let flow: SetupFlow
         let server: FakeServer
-        let vault: MemoryVault
+        let vault: FlakyVault
         let config: AppConfig
         let suite: String
         func cleanUp() { UserDefaults().removePersistentDomain(forName: suite) }
     }
 
-    private func make(immich: FakeImmich = FakeImmich(), start: SetupFlow.Step = .server,
-                      preload: ((FakeServer, MemoryVault, inout AppConfig) -> Void)? = nil) -> Harness {
+    private func make(immich: FakeImmich = FakeImmich(), start: SetupFlow.Step = .server, canKeep: Bool = true,
+                      preload: ((FakeServer, FlakyVault, inout AppConfig) -> Void)? = nil) -> Harness {
         let suite = "oj.setup.tests.\(UUID().uuidString)"
         var config = AppConfig(defaults: UserDefaults(suiteName: suite)!)
         let server = FakeServer()
-        let vault = MemoryVault()
+        let vault = FlakyVault()
         preload?(server, vault, &config)
         let flow = SetupFlow(
             start: start, vault: vault, config: config,
             makeServer: { _, token in server.record(token: token); return server },
-            makeImmich: { _, _ in immich })
+            makeImmich: { _, _ in immich },
+            canKeepBiometricKey: { canKeep })
         return Harness(flow: flow, server: server, vault: vault, config: config, suite: suite)
     }
 
@@ -93,13 +127,13 @@ struct SetupFlowTests {
         let recovery = await h.flow.createNewJournal()
         #expect(recovery != nil)
         #expect(h.flow.step == .showRecoveryKey)
-        #expect(h.vault.hasJournalKey())
+        #expect(!h.vault.hasJournalKey())
         #expect(h.server.uploads.count == 1)
         let unwrapped = try h.server.uploads[0].unwrap(with: try #require(recovery))
-        let stored = try await h.vault.journalKey(reason: "test")
-        #expect(unwrapped.rawRepresentation == stored.rawRepresentation)
         h.flow.confirmRecoveryKeySaved()
         #expect(h.flow.step == .done)
+        let stored = try await h.vault.journalKey(reason: "test")
+        #expect(unwrapped.rawRepresentation == stored.rawRepresentation)
         #expect(h.flow.pendingRecoveryKey == nil)
         // Secrets live in the vault, URLs in the config.
         #expect(try h.vault.secret(.deviceToken) == "token-1")
@@ -163,16 +197,123 @@ struct SetupFlowTests {
     }
 
     @Test func raceCreatesNoSecondKeyring() async throws {
+        let (theirs, _, _) = try existingKeyring()
         let h = make()
         defer { h.cleanUp() }
         await reachChoose(h)
-        h.server.createError = OpenJournalAPIError.exists
+        // The faster device uploads after our check that the server was empty.
+        h.server.keyringOnServer = theirs
         let recovery = await h.flow.createNewJournal()
         #expect(recovery == nil)
         #expect(h.flow.step == .choose(hasKeyring: true))
         #expect(h.server.uploads.isEmpty)
+        #expect(h.server.keyringOnServer == theirs)
         #expect(!h.vault.hasJournalKey())
         #expect(h.flow.pendingRecoveryKey == nil)
+    }
+
+    @Test func storeFailureKeepsRecoveryKeyOnScreen() async throws {
+        let h = make()
+        defer { h.cleanUp() }
+        await reachChoose(h)
+        let recovery = await h.flow.createNewJournal()
+        #expect(recovery != nil)
+        h.vault.failStore = true
+        h.flow.confirmRecoveryKeySaved()
+        #expect(h.flow.step == .showRecoveryKey)
+        #expect(h.flow.pendingRecoveryKey != nil)
+        #expect(h.flow.errorMessage == "Could not save the key on this iPhone. Turn on a passcode and Face ID.")
+        h.vault.failStore = false
+        h.flow.confirmRecoveryKeySaved()
+        #expect(h.flow.step == .done)
+        #expect(h.vault.hasJournalKey())
+    }
+
+    @Test func killBeforeConfirmDoesNotStoreKey() async throws {
+        let h = make()
+        defer { h.cleanUp() }
+        await reachChoose(h)
+        _ = await h.flow.createNewJournal()
+        #expect(h.flow.step == .showRecoveryKey)
+        #expect(!h.vault.hasJournalKey())
+        #expect(!h.config.isSetUp(vault: h.vault))
+    }
+
+    @Test func lostUploadResponseContinues() async throws {
+        let h = make()
+        defer { h.cleanUp() }
+        await reachChoose(h)
+        h.server.loseResponse = true
+        #expect(await h.flow.createNewJournal() == nil)
+        #expect(h.flow.step == .choose(hasKeyring: false))
+        #expect(h.flow.errorMessage == "Could not reach the server.")
+        let recovery = await h.flow.createNewJournal()
+        #expect(recovery != nil)
+        #expect(h.flow.step == .showRecoveryKey)
+        #expect(h.server.uploads.count == 1)
+        let unwrapped = try h.server.uploads[0].unwrap(with: try #require(recovery))
+        h.flow.confirmRecoveryKeySaved()
+        let stored = try await h.vault.journalKey(reason: "test")
+        #expect(unwrapped.rawRepresentation == stored.rawRepresentation)
+    }
+
+    @Test func noBiometryRefusesNewJournal() async throws {
+        let h = make(canKeep: false)
+        defer { h.cleanUp() }
+        await reachChoose(h)
+        #expect(await h.flow.createNewJournal() == nil)
+        #expect(h.flow.errorMessage == "Turn on a passcode and Face ID first.")
+        #expect(h.flow.step == .choose(hasKeyring: false))
+        #expect(h.server.uploads.isEmpty)
+    }
+
+    @Test func restoreBackToChoose() async throws {
+        let h = make()
+        defer { h.cleanUp() }
+        await reachChoose(h)
+        h.flow.chooseRestore()
+        await h.flow.restore(recoveryText: RecoveryKey.generate().displayText)
+        #expect(h.flow.errorMessage == "This server has no journal yet.")
+        #expect(h.flow.offersNewJournal)
+        h.flow.back()
+        #expect(h.flow.step == .choose(hasKeyring: false))
+        h.flow.chooseRestore()
+        await h.flow.restore(recoveryText: RecoveryKey.generate().displayText)
+        h.flow.startNewJournalInstead()
+        #expect(h.flow.step == .choose(hasKeyring: false))
+        #expect(await h.flow.createNewJournal() != nil)
+    }
+
+    @Test func vaultErrorMessage() async throws {
+        let (keyring, recovery, _) = try existingKeyring()
+        let h = make { server, _, _ in server.keyringOnServer = keyring }
+        defer { h.cleanUp() }
+        await reachChoose(h)
+        h.flow.chooseRestore()
+        h.vault.failStore = true
+        await h.flow.restore(recoveryText: recovery.displayText)
+        #expect(h.flow.errorMessage == "Could not save the key on this iPhone. Turn on a passcode and Face ID.")
+        #expect(h.flow.step == .restore)
+    }
+
+    @Test func resumeUsesStoredServer() async throws {
+        let h = make { server, vault, config in
+            config.serverURL = URL(string: "https://journal.example.com")
+            try? vault.store("saved-token", for: .deviceToken)
+            server.pairError = OpenJournalAPIError.invalidInvite
+        }
+        defer { h.cleanUp() }
+        await h.flow.connectServer(url: serverURL, inviteCode: "USED", deviceName: "d")
+        #expect(h.flow.step == .immich)
+        #expect(h.flow.errorMessage == nil)
+    }
+
+    @Test func urlWithCredentialsRefused() async throws {
+        let h = make()
+        defer { h.cleanUp() }
+        await h.flow.connectServer(url: URL(string: "https://user:pw@journal.example.com")!, inviteCode: "X", deviceName: "d")
+        #expect(h.flow.step == .server)
+        #expect(h.flow.errorMessage == "Use an https:// address.")
     }
 
     @Test func immichNeedsVersion3() async throws {
