@@ -19,13 +19,15 @@ public struct Entry: Codable, Sendable, Equatable, Hashable {
     public var attachments: [AttachmentRef]
     public var extras: [Extra]
     public var source: String?
+    /// Set on the copy kept after a sync conflict: the id of the entry it conflicted with.
+    public var conflictOf: UUID?
     public var schemaVersion: Int
 
     public init(
         id: UUID, day: String, timeZone: String, createdAt: Date, updatedAt: Date,
         title: String? = nil, body: String, media: [MediaRef] = [], places: [Place] = [],
         attachments: [AttachmentRef] = [], extras: [Extra] = [], source: String? = nil,
-        schemaVersion: Int = 1
+        conflictOf: UUID? = nil, schemaVersion: Int = 1
     ) {
         self.id = id
         self.day = day
@@ -39,12 +41,13 @@ public struct Entry: Codable, Sendable, Equatable, Hashable {
         self.attachments = attachments
         self.extras = extras
         self.source = source
+        self.conflictOf = conflictOf
         self.schemaVersion = schemaVersion
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, day, timeZone, createdAt, updatedAt, title, body, media, places, attachments, extras, source,
-            schemaVersion
+            conflictOf, schemaVersion
     }
 
     public init(from decoder: Decoder) throws {
@@ -64,6 +67,11 @@ public struct Entry: Codable, Sendable, Equatable, Hashable {
         attachments = try c.decode([AttachmentRef].self, forKey: .attachments)
         extras = try c.decode([Extra].self, forKey: .extras)
         source = try c.decodeIfPresent(String.self, forKey: .source)
+        if c.contains(.conflictOf), try !c.decodeNil(forKey: .conflictOf) {
+            conflictOf = try JournalUUID.decode(from: c.superDecoder(forKey: .conflictOf).singleValueContainer())
+        } else {
+            conflictOf = nil
+        }
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -80,6 +88,7 @@ public struct Entry: Codable, Sendable, Equatable, Hashable {
         try c.encode(attachments, forKey: .attachments)
         try c.encode(extras, forKey: .extras)
         try c.encodeIfPresent(source, forKey: .source)
+        if let conflictOf { try JournalUUID.encode(conflictOf, to: c.superEncoder(forKey: .conflictOf)) }
         try c.encode(schemaVersion, forKey: .schemaVersion)
     }
 }

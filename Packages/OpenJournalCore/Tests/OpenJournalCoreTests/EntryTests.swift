@@ -52,8 +52,30 @@ private func json(_ data: Data) -> String { String(decoding: data, as: UTF8.self
     #expect(text.hasSuffix(#","type":"entry"}"#))
     #expect(text.contains(#""schemaVersion":1"#))
     #expect(!text.contains("null"))
+    #expect(!text.contains("conflictOf"))  // omitted when nil
     // Entry id is lowercase even though UUID's default encoding is uppercase.
     #expect(text.contains(#""id":"3f2504e0-4f89-41d3-9a0c-0305e82c3301""#))
+}
+
+@Test func conflictOfIsLowercaseAndRoundTrips() throws {
+    var entry = sampleEntry()
+    entry.conflictOf = UUID(uuidString: "9B2C4D6E-8F10-4A12-B345-6789ABCDEF01")!
+    let data = try JournalJSON.encode(EntryPayload.entry(entry))
+    #expect(json(data).contains(#""conflictOf":"9b2c4d6e-8f10-4a12-b345-6789abcdef01""#))
+    #expect(try JournalJSON.decode(EntryPayload.self, from: data) == .entry(entry))
+    #expect(entry.schemaVersion == 1)
+
+    let upper = json(data).replacingOccurrences(
+        of: "9b2c4d6e-8f10-4a12-b345-6789abcdef01", with: "9B2C4D6E-8F10-4A12-B345-6789ABCDEF01")
+    #expect(try JournalJSON.decode(EntryPayload.self, from: Data(upper.utf8)) == .entry(entry))
+
+    // Like the other optional fields, a null reads as nil.
+    let null = json(data).replacingOccurrences(of: #""9b2c4d6e-8f10-4a12-b345-6789abcdef01""#, with: "null")
+    entry.conflictOf = nil
+    #expect(try JournalJSON.decode(EntryPayload.self, from: Data(null.utf8)) == .entry(entry))
+
+    let bad = json(data).replacingOccurrences(of: "9b2c4d6e-8f10-4a12-b345-6789abcdef01", with: "nope")
+    #expect(throws: DecodingError.self) { try JournalJSON.decode(EntryPayload.self, from: Data(bad.utf8)) }
 }
 
 @Test func deletedPayloadShape() throws {
@@ -122,8 +144,11 @@ private func specEntryExample() throws -> String {
                 id: UUID(uuidString: "7c9e6679-7425-40de-944b-e07fc1f90ae7")!, kind: "audio", fileName: "memo.m4a",
                 byteCount: 2048)
         ],
-        extras: [Extra(kind: "weather", text: "Clear, 21 C")], source: "iphone")
+        extras: [Extra(kind: "weather", text: "Clear, 21 C")], source: "iphone",
+        conflictOf: UUID(uuidString: "9b2c4d6e-8f10-4a12-b345-6789abcdef01")!)
     #expect(decoded == .entry(expected))
+    // The example is exactly what the encoder writes.
+    #expect(json(try JournalJSON.encode(EntryPayload.entry(expected))) == (try specEntryExample()))
 }
 
 @Test func millisecondDatesRoundTripExactly() throws {
