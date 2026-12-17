@@ -7,7 +7,12 @@ private let base = URL(string: "http://localhost:8080")!
 
 private func b64(_ bytes: [UInt8]) -> String { Data(bytes).base64EncodedString() }
 
-@Suite(.serialized) struct OpenJournalClientTests {
+/// Parent suite for every test that uses the global `StubURLProtocol`. `.serialized` on the parent
+/// stops its child suites from running at the same time.
+@Suite(.serialized) struct StubbedNetworkTests {}
+
+extension StubbedNetworkTests {
+@Suite struct OpenJournalClientTests {
     @Test func mapsConflictBody() async throws {
         let session = StubURLProtocol.install { _ in
             StubResponse(status: 409, json: #"{"error":"conflict","currentRevision":4}"#)
@@ -133,4 +138,5 @@ private func b64(_ bytes: [UInt8]) -> String { Data(bytes).base64EncodedString()
         #expect(reqs[1].url.path == "/v1/attachments/3f2504e0-4f89-41d3-9a0c-0305e82c3301")
         #expect(reqs[1].body == Data([1, 2, 3]))
     }
+}
 }

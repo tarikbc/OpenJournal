@@ -9,7 +9,9 @@ let package = Package(
     ],
     targets: [
         .target(name: "OpenJournalCore"),
-        .testTarget(name: "OpenJournalCoreTests", dependencies: ["OpenJournalCore"]),
+        .testTarget(
+            name: "OpenJournalCoreTests", dependencies: ["OpenJournalCore"],
+            resources: [.copy("Fixtures")]),
     ],
     swiftLanguageModes: [.v6]
 )
