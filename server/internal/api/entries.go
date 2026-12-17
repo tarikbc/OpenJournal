@@ -3,7 +3,6 @@ package api
 import (
 	"errors"
 	"net/http"
-	"regexp"
 	"strconv"
 	"time"
 
@@ -16,8 +15,6 @@ const (
 	maxLimit     = 1000
 )
 
-var uuidRe = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
-
 type putEntryBody struct {
 	Revision int64  `json:"revision"`
 	Blob     []byte `json:"blob"`
@@ -25,7 +22,7 @@ type putEntryBody struct {
 
 func (s *server) putEntry(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if !uuidRe.MatchString(id) {
+	if !validID(id) {
 		writeError(w, http.StatusBadRequest, "bad_request")
 		return
 	}

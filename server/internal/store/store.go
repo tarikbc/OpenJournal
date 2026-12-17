@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"path/filepath"
 
 	_ "modernc.org/sqlite" // CGO-free SQLite driver, registers "sqlite"
 )
@@ -14,6 +15,8 @@ var (
 	ErrUnauthorized  = errors.New("unauthorized")
 	ErrNotFound      = errors.New("not found")
 	ErrExists        = errors.New("already exists")
+	ErrTooLarge      = errors.New("too large")
+	ErrEmpty         = errors.New("empty")
 )
 
 // schema lists the CREATE TABLE statements run by Open. Later tasks append their tables.
@@ -42,11 +45,16 @@ var schema = []string{
 		key_version INTEGER NOT NULL,
 		wrapped BLOB NOT NULL,
 		created_at INTEGER)`,
+	`CREATE TABLE IF NOT EXISTS attachments (
+		id TEXT PRIMARY KEY,
+		size INTEGER NOT NULL,
+		created_at INTEGER)`,
 }
 
 // Store is the server database handle.
 type Store struct {
-	db *sql.DB
+	db             *sql.DB
+	attachmentsDir string // <data>/attachments, next to the database file
 }
 
 // Open opens (and creates, if needed) the SQLite database at path.
@@ -63,7 +71,7 @@ func Open(path string) (*Store, error) {
 			return nil, fmt.Errorf("create schema: %w", err)
 		}
 	}
-	return &Store{db: db}, nil
+	return &Store{db: db, attachmentsDir: filepath.Join(filepath.Dir(path), "attachments")}, nil
 }
 
 // Close closes the database.

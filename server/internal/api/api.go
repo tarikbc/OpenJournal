@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -14,6 +15,11 @@ import (
 
 // maxJSONBody is the largest JSON request body the API accepts.
 const maxJSONBody = 2 << 20
+
+var uuidRe = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
+// validID reports whether id is a lowercase canonical UUID.
+func validID(id string) bool { return uuidRe.MatchString(id) }
 
 type server struct {
 	pairMu  sync.Mutex // serializes pair attempts so the lockout cannot be raced
@@ -31,6 +37,8 @@ func New(st *store.Store, version string) http.Handler {
 	mux.HandleFunc("PUT /v1/keyring", s.putKeyring)
 	mux.HandleFunc("PUT /v1/entries/{id}", s.putEntry)
 	mux.HandleFunc("GET /v1/changes", s.getChanges)
+	mux.HandleFunc("PUT /v1/attachments/{id}", s.putAttachment)
+	mux.HandleFunc("GET /v1/attachments/{id}", s.getAttachment)
 	return s.auth(mux)
 }
 
