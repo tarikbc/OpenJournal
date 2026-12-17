@@ -10,7 +10,9 @@ public struct SyncReport: Equatable, Sendable {
     public var conflictCopies: [UUID]
     /// Entries whose server version this device cannot open. The local copy was kept.
     public var unreadable: [UUID]
-    /// Dirty entries the server refused with a conflict again after the extra pull. They stay dirty.
+    /// Entries left as they are and not sent: refused with a conflict again after the extra pull, refused as
+    /// `.tooLarge` or `.badRequest`, held back because the server has a newer version this app cannot read,
+    /// or a conflicting local version that does not open. Retried on the next sync.
     public var rejected: [UUID]
     /// The server was restored or reset (spec/FORMAT.md "Feed id").
     public var restored: Bool
@@ -25,6 +27,14 @@ public struct SyncReport: Equatable, Sendable {
         self.unreadable = unreadable
         self.rejected = rejected
         self.restored = restored
+    }
+
+    fileprivate mutating func reject(_ id: UUID) {
+        if !rejected.contains(id) { rejected.append(id) }
+    }
+
+    fileprivate mutating func noteUnreadable(_ id: UUID) {
+        if !unreadable.contains(id) { unreadable.append(id) }
     }
 }
 
@@ -50,7 +60,7 @@ public actor SyncEngine {
 
     /// Pull, then push. If the server refuses a push with a conflict, one more pull turns it into a
     /// conflict copy and the remaining dirty entries are pushed once more.
-    /// Network errors are rethrown; every change already applied stays saved and dirty entries stay dirty.
+    /// Transport and auth errors are rethrown; every change already applied stays saved and dirty entries stay dirty.
     public func sync(key: JournalKey) async throws -> SyncReport {
         await beginExclusive()
         defer { endExclusive() }
@@ -60,7 +70,7 @@ public actor SyncEngine {
         let conflicted = try await pushDirty(into: &report)
         if !conflicted.isEmpty {
             try await pull(key: key, into: &report)
-            report.rejected = try await pushDirty(into: &report)
+            for id in try await pushDirty(into: &report) { report.reject(id) }
         }
         return report
     }
@@ -76,11 +86,13 @@ public actor SyncEngine {
             switch try await Self.apply(change, key: key, store: store) {
             case .stored:
                 report.pulled += 1
-            case .keptBoth(let copy):
-                report.pulled += 1
+            case .keptBoth(let copy, let incomingOpens):
                 if let copy { report.conflictCopies.append(copy) }
+                if incomingOpens { report.pulled += 1 } else { report.noteUnreadable(change.id) }
             case .unreadable:
-                if !report.unreadable.contains(change.id) { report.unreadable.append(change.id) }
+                report.noteUnreadable(change.id)
+            case .rejected:
+                report.reject(change.id)
             case .ignored, .confirmed, .willRepush:
                 break
             }
@@ -97,33 +109,29 @@ public actor SyncEngine {
         case confirmed
         /// The server holds an older revision than ours (rollback rule): ours is pushed again.
         case willRepush
-        /// The incoming blob does not open with this key.
+        /// The incoming blob does not open with this key. A local version was kept, or the blob is stored, marked.
         case unreadable
-        /// Conflict: the local edit was kept as a new entry (nil for a local deletion), the incoming one stored.
-        case keptBoth(copy: UUID?)
+        /// Conflict: the local edit was kept as a new entry (nil for a local deletion), the incoming one stored
+        /// under the original id (marked unreadable when it does not open).
+        case keptBoth(copy: UUID?, incomingOpens: Bool)
+        /// Conflict, but the local version does not open and cannot be copied: kept as it is, marked, never pushed.
+        case rejected
     }
 
-    /// The pull rules for one change. Runs on the store's executor without suspending, so no local edit
-    /// can land between reading the record and writing the result.
+    /// The pull rules for one change. Decides by revisions first and opens the incoming blob only when it
+    /// would be taken. Runs on the store's executor without suspending, so no local edit can land between
+    /// reading the record and writing the result.
     private static func apply(_ change: Change, key: JournalKey, store: isolated LocalStore) throws -> Outcome {
         let id = change.id
         let incoming = change.revision
-        let local = store.record(id)
 
-        // Rule 1: a blob this device cannot open never replaces the local copy.
-        guard (try? EntryCipher.open(change.blob, id: id, revision: incoming, key: key)) != nil else {
-            if local == nil {
-                // Kept (clean, never pushed) so a later app version or the right key can read it.
-                try store.put(id: id, revision: incoming, baseRevision: incoming, blob: change.blob, dirty: false)
-            }
+        // Rule 2: a new entry. One that does not open is kept too (clean, so never pushed), for a later
+        // app version or the right key.
+        guard let local = store.record(id) else {
+            try storeIncoming(change, store: store)
+            if opens(change, key: key) { return .stored }
             try store.markUnreadable(id: id, serverRevision: incoming)
             return .unreadable
-        }
-
-        // Rule 2: a new entry.
-        guard let local else {
-            try storeIncoming(change, store: store)
-            return .stored
         }
 
         if local.dirty {
@@ -134,11 +142,16 @@ public actor SyncEngine {
                 try store.markClean(id: id, revision: incoming, pushedBlob: change.blob)
                 return .confirmed
             }
-            return .keptBoth(copy: try keepBoth(change, local: local, localBlob: localBlob, key: key, store: store))
+            return try keepBoth(change, local: local, localBlob: localBlob, key: key, store: store)
         }
 
         // Rule 3: the local copy is clean.
         if incoming > local.revision {
+            guard opens(change, key: key) else {
+                // Rule 1: keep the local version. The mark stops later local edits from being pushed over it.
+                try store.markUnreadable(id: id, serverRevision: incoming)
+                return .unreadable
+            }
             try storeIncoming(change, store: store)
             return .stored
         }
@@ -149,20 +162,31 @@ public actor SyncEngine {
         }
         let localBlob = try store.blob(id)
         if localBlob == change.blob { return .ignored }
-        return .keptBoth(copy: try keepBoth(change, local: local, localBlob: localBlob, key: key, store: store))
+        // Same revision, other bytes: keep both, as in rule 4. This holds when the incoming blob does not open
+        // too; keeping only the local version would let a local edit on base R (which clears the mark) be
+        // pushed over the server's unreadable revision R.
+        return try keepBoth(change, local: local, localBlob: localBlob, key: key, store: store)
+    }
+
+    private static func opens(_ change: Change, key: JournalKey) -> Bool {
+        (try? EntryCipher.open(change.blob, id: change.id, revision: change.revision, key: key)) != nil
     }
 
     /// Keeps the local payload as a new entry (revision 1, base 0, dirty, `conflictOf` = the original id),
-    /// then stores the incoming version under the original id. A local deletion is dropped: the incoming
-    /// edit wins and nothing is lost. The copy is written first, so a crash in between can leave a
-    /// duplicate copy but never loses the local edit.
+    /// then stores the incoming blob under the original id (clean; marked unreadable when it does not open).
+    /// A local deletion is dropped: the incoming edit wins and nothing is lost. The copy is written first,
+    /// so a crash in between can leave a duplicate copy but never loses the local edit.
+    /// A local version that does not open cannot be copied: it is kept as it is and marked with the incoming
+    /// revision, so it is never pushed over the server's version.
     private static func keepBoth(
         _ change: Change, local: LocalRecord, localBlob: Data?, key: JournalKey, store: isolated LocalStore
-    ) throws -> UUID? {
+    ) throws -> Outcome {
         guard let localBlob else { throw LocalStoreError.unknownEntry(change.id) }
-        // A local version that does not open cannot be copied: throw (the sync stops, the cursor stays)
-        // rather than replace it.
-        let payload = try EntryCipher.open(localBlob, id: change.id, revision: local.revision, key: key)
+        guard let payload = try? EntryCipher.open(localBlob, id: change.id, revision: local.revision, key: key)
+        else {
+            try store.markUnreadable(id: change.id, serverRevision: change.revision)
+            return .rejected
+        }
         var copyID: UUID?
         if case .entry(var entry) = payload {
             let newID = UUID()
@@ -174,7 +198,9 @@ public actor SyncEngine {
             copyID = newID
         }
         try storeIncoming(change, store: store)
-        return copyID
+        if opens(change, key: key) { return .keptBoth(copy: copyID, incomingOpens: true) }
+        try store.markUnreadable(id: change.id, serverRevision: change.revision)
+        return .keptBoth(copy: copyID, incomingOpens: false)
     }
 
     private static func storeIncoming(_ change: Change, store: isolated LocalStore) throws {
@@ -185,15 +211,31 @@ public actor SyncEngine {
     // MARK: Push
 
     /// Pushes every dirty entry once, in id order, at its own revision. Returns the ids refused with a conflict.
-    /// Any other error stops the push and is rethrown; entries not yet pushed stay dirty.
+    /// Entries that must not or cannot be sent go to `report.rejected` and the push goes on with the next id:
+    /// a record whose `unreadableRevision` is above its base (never pushed over a server version this app
+    /// cannot read), `.tooLarge` and `.badRequest`. Ids already rejected in this sync are skipped.
+    /// Transport and auth errors stop the push and are rethrown; entries not yet pushed stay dirty.
     private func pushDirty(into report: inout SyncReport) async throws -> [UUID] {
         var conflicted: [UUID] = []
-        for id in await store.dirtyIDs().sorted(by: { $0.uuidString < $1.uuidString }) {
-            guard let pending = try await Self.pending(id, store: store) else { continue }
+        for id in await store.dirtyIDs().sorted(by: { $0.uuidString < $1.uuidString })
+        where !report.rejected.contains(id) {
+            let pending: Pending
+            switch try await Self.pending(id, store: store) {
+            case nil:
+                continue
+            case .blocked?:
+                report.reject(id)
+                continue
+            case .ready(let ready)?:
+                pending = ready
+            }
             do {
                 _ = try await api.putEntry(id: id, revision: pending.revision, blob: pending.blob)
             } catch OpenJournalAPIError.conflict {
                 conflicted.append(id)
+                continue
+            } catch OpenJournalAPIError.tooLarge, OpenJournalAPIError.badRequest {
+                report.reject(id)
                 continue
             }
             report.pushed += 1
@@ -207,10 +249,18 @@ public actor SyncEngine {
         let blob: Data
     }
 
+    private enum PushState: Sendable {
+        case ready(Pending)
+        /// The server holds a newer revision this app cannot read; this edit does not build on it.
+        case blocked
+    }
+
     /// Reads revision and blob in one step, so they always belong together.
-    private static func pending(_ id: UUID, store: isolated LocalStore) throws -> Pending? {
-        guard let record = store.record(id), record.dirty, let blob = try store.blob(id) else { return nil }
-        return Pending(revision: record.revision, blob: blob)
+    private static func pending(_ id: UUID, store: isolated LocalStore) throws -> PushState? {
+        guard let record = store.record(id), record.dirty else { return nil }
+        if let unreadable = record.unreadableRevision, unreadable > record.baseRevision { return .blocked }
+        guard let blob = try store.blob(id) else { return nil }
+        return .ready(Pending(revision: record.revision, blob: blob))
     }
 
     /// Marks the entry clean if it still holds the pushed revision and blob. If a local edit landed during

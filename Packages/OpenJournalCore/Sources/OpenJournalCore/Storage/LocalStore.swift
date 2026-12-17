@@ -7,6 +7,7 @@ public struct LocalRecord: Codable, Equatable, Sendable {
     /// The server revision a dirty edit builds on. Equals `revision` when clean; 0 if the server never had the entry.
     public var baseRevision: UInt64
     public var dirty: Bool
+    /// A server revision this device could not open. While it is above `baseRevision`, the entry is not pushed.
     public var unreadableRevision: UInt64?
 
     public init(revision: UInt64, baseRevision: UInt64, dirty: Bool, unreadableRevision: UInt64? = nil) {
@@ -91,6 +92,8 @@ public actor LocalStore {
 
     /// Writes the blob to a new file, then the state that points at it, then deletes the old file.
     /// A crash never pairs a record with another revision's blob.
+    /// `unreadableRevision` is kept while it is greater than the new `baseRevision` (the new version does not
+    /// build on the server's unreadable one, so it must not be pushed over it); otherwise it is cleared.
     public func put(id: UUID, revision: UInt64, baseRevision: UInt64, blob: Data, dirty: Bool) throws {
         let key = Self.key(id)
         let file = "\(key)-\(Self.randomSuffix()).blob"
@@ -98,8 +101,9 @@ public actor LocalStore {
         try blob.write(to: fileURL, options: Self.writeOptions)
         var next = state
         let old = next.records[key]?.file
+        let unreadable = next.records[key]?.unreadableRevision.flatMap { $0 > baseRevision ? $0 : nil }
         next.records[key] = Stored(
-            revision: revision, baseRevision: baseRevision, dirty: dirty, unreadableRevision: nil, file: file)
+            revision: revision, baseRevision: baseRevision, dirty: dirty, unreadableRevision: unreadable, file: file)
         do {
             try commit(next)
         } catch {

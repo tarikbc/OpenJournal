@@ -478,25 +478,196 @@ struct SyncEngineTests {
             let a = try lab.device(api: log)
             let x = UUID()
             try await lab.write(x, "v1", on: a)
+            // The server refuses x with a conflict that the extra pull cannot explain.
+            await log.refusePuts(of: x, with: .conflict(currentRevision: 9))
+
+            let report = try await a.engine.sync(key: lab.key)
+
+            #expect(await log.calls == ["pull", "put", "pull", "put"])
+            #expect(report.rejected == [x])
+            #expect(report.pushed == 0)
+            #expect(report.conflictCopies.isEmpty)
+            #expect(await a.store.record(x) == LocalRecord(revision: 1, baseRevision: 0, dirty: true))
+            #expect(try await lab.text(x, on: a) == "v1")
+        }
+    }
+
+    // MARK: Never overwrite a server version this app cannot read
+
+    @Test func unopenableIncomingWithLocalEditKeepsBoth() async throws {
+        try await withLab { lab in
+            let a = try lab.device()
+            let b = try lab.device()
+            let x = UUID()
+            try await lab.write(x, "v1", on: a)
             _ = try await a.engine.sync(key: lab.key)
-            // The server's revision 2 cannot be opened here, so the extra pull cannot resolve the conflict.
-            let foreign = try EntryCipher.seal(
-                .entry(makeEntry(x, "other key")), id: x, revision: 2, key: JournalKey.generate())
-            _ = try await lab.server.putEntry(id: x, revision: 2, blob: foreign)
-            #expect(try await a.engine.sync(key: lab.key).unreadable == [x])
-            try await lab.write(x, "v2", on: a)
-            #expect(await a.store.record(x) == LocalRecord(revision: 2, baseRevision: 1, dirty: true))
+            _ = try await b.engine.sync(key: lab.key)
+            // A runs a newer app: its revision 2 has a payload schema that B cannot read.
+            let newer = try lab.sealNewerSchema(x, "A edit", revision: 2)
+            try await a.store.put(id: x, revision: 2, baseRevision: 1, blob: newer, dirty: true)
+            _ = try await a.engine.sync(key: lab.key)
+            #expect(await lab.server.current(x)?.blob == newer)
+            // B edited twice offline: revision 3, base 1.
+            try await lab.write(x, "B edit 1", on: b)
+            try await lab.write(x, "B edit 2", on: b)
+            #expect(await b.store.record(x) == LocalRecord(revision: 3, baseRevision: 1, dirty: true))
+
+            let report = try await b.engine.sync(key: lab.key)
+            _ = try await a.engine.sync(key: lab.key)
+
+            #expect(report.unreadable == [x])
+            #expect(report.conflictCopies.count == 1)
+            let copy = try #require(report.conflictCopies.first)
+            #expect(report.rejected.isEmpty)
+            // The server still holds A's revision 2 under the original id.
+            #expect(await lab.server.current(x)?.revision == 2)
+            #expect(await lab.server.current(x)?.blob == newer)
+            #expect(
+                await b.store.record(x)
+                    == LocalRecord(revision: 2, baseRevision: 2, dirty: false, unreadableRevision: 2))
+            #expect(try await b.store.blob(x) == newer)
+            // B's text lives on as a conflict copy, on both devices.
+            #expect(try await lab.entry(copy, on: b)?.body == "B edit 2")
+            #expect(try await lab.entry(copy, on: b)?.conflictOf == x)
+            #expect(await lab.server.current(copy)?.revision == 1)
+            #expect(try await lab.entry(copy, on: a)?.body == "B edit 2")
+            #expect(try await a.store.blob(x) == newer)
+        }
+    }
+
+    @Test func editOverUnreadableIsNotPushed() async throws {
+        try await withLab { lab in
+            let log = CallLog(lab.server)
+            let b = try lab.device(api: log)
+            let x = UUID()
+            try await lab.write(x, "v1", on: b)
+            _ = try await b.engine.sync(key: lab.key)
+            let newer = try lab.sealNewerSchema(x, "newer app", revision: 2)
+            _ = try await lab.server.putEntry(id: x, revision: 2, blob: newer)
+            #expect(try await b.engine.sync(key: lab.key).unreadable == [x])
+            #expect(
+                await b.store.record(x)
+                    == LocalRecord(revision: 1, baseRevision: 1, dirty: false, unreadableRevision: 2))
+            try await lab.write(x, "B edit 1", on: b)
+            try await lab.write(x, "B edit 2", on: b)
+            #expect(
+                await b.store.record(x)
+                    == LocalRecord(revision: 3, baseRevision: 1, dirty: true, unreadableRevision: 2))
             let callsBefore = await log.calls.count
+
+            let report = try await b.engine.sync(key: lab.key)
+
+            #expect(Array(await log.calls.dropFirst(callsBefore)) == ["pull"])
+            #expect(report.rejected == [x])
+            #expect(report.pushed == 0)
+            #expect(await lab.server.current(x)?.revision == 2)
+            #expect(await lab.server.current(x)?.blob == newer)
+            #expect(
+                await b.store.record(x)
+                    == LocalRecord(revision: 3, baseRevision: 1, dirty: true, unreadableRevision: 2))
+            #expect(try await lab.text(x, on: b) == "B edit 2")
+        }
+    }
+
+    @Test func unopenableSameRevisionKeepsBoth() async throws {
+        try await withLab { lab in
+            let a = try lab.device()
+            let x = UUID()
+            let mine = try EntryCipher.seal(.entry(makeEntry(x, "mine")), id: x, revision: 2, key: lab.key)
+            try await a.store.put(id: x, revision: 2, baseRevision: 2, blob: mine, dirty: false)
+            let newer = try lab.sealNewerSchema(x, "newer app", revision: 2)
+            _ = try await lab.server.putEntry(id: x, revision: 2, blob: newer)
+
+            let report = try await a.engine.sync(key: lab.key)
+
+            #expect(report.unreadable == [x])
+            let copy = try #require(report.conflictCopies.first)
+            #expect(report.conflictCopies.count == 1)
+            #expect(report.pushed == 1)
+            #expect(
+                await a.store.record(x)
+                    == LocalRecord(revision: 2, baseRevision: 2, dirty: false, unreadableRevision: 2))
+            #expect(try await a.store.blob(x) == newer)
+            #expect(try await lab.entry(copy, on: a)?.body == "mine")
+            #expect(try await lab.entry(copy, on: a)?.conflictOf == x)
+            #expect(await lab.server.current(x)?.blob == newer)
+        }
+    }
+
+    @Test func unopenableLocalIsKept() async throws {
+        try await withLab { lab in
+            let a = try lab.device()
+            let b = try lab.device()
+            let x = UUID()
+            // A local edit this device can no longer open (for example, sealed with an older key).
+            let lost = try EntryCipher.seal(
+                .entry(makeEntry(x, "old key")), id: x, revision: 2, key: JournalKey.generate())
+            try await a.store.put(id: x, revision: 2, baseRevision: 1, blob: lost, dirty: true)
+            let theirs = try EntryCipher.seal(.entry(makeEntry(x, "theirs")), id: x, revision: 2, key: lab.key)
+            _ = try await lab.server.putEntry(id: x, revision: 2, blob: theirs)
+            let y = UUID()
+            try await lab.write(y, "still syncs", on: b)
+            _ = try await b.engine.sync(key: lab.key)
 
             let report = try await a.engine.sync(key: lab.key)
 
             #expect(report.rejected == [x])
-            #expect(report.pushed == 0)
             #expect(report.conflictCopies.isEmpty)
-            #expect(Array(await log.calls.dropFirst(callsBefore)) == ["pull", "put", "pull", "put"])
-            #expect(await a.store.record(x) == LocalRecord(revision: 2, baseRevision: 1, dirty: true))
-            #expect(try await lab.text(x, on: a) == "v2")
-            #expect(await lab.server.current(x)?.blob == foreign)
+            #expect(report.pushed == 0)
+            #expect(report.pulled == 1)
+            #expect(
+                await a.store.record(x)
+                    == LocalRecord(revision: 2, baseRevision: 1, dirty: true, unreadableRevision: 2))
+            #expect(try await a.store.blob(x) == lost)
+            #expect(await lab.server.current(x)?.blob == theirs)
+            #expect(try await lab.text(y, on: a) == "still syncs")
+            #expect(await a.store.cursor == 2)
+        }
+    }
+
+    // MARK: Per-entry push errors
+
+    @Test func tooLargeEntryDoesNotBlockOthers() async throws {
+        try await withLab { lab in
+            let log = CallLog(lab.server)
+            let a = try lab.device(api: log)
+            // Pushed in id order: big, odd, then small.
+            let big = try #require(UUID(uuidString: "00000000-0000-4000-8000-000000000001"))
+            let odd = try #require(UUID(uuidString: "00000000-0000-4000-8000-000000000002"))
+            let small = try #require(UUID(uuidString: "FFFFFFFF-0000-4000-8000-000000000001"))
+            try await lab.write(big, String(repeating: "a", count: OpenJournalLimits.maxEntryBlobBytes + 1), on: a)
+            try await lab.write(odd, "refused", on: a)
+            try await lab.write(small, "small", on: a)
+            await log.refusePuts(of: odd, with: .badRequest)
+
+            let report = try await a.engine.sync(key: lab.key)
+
+            #expect(report.rejected == [big, odd])
+            #expect(report.pushed == 1)
+            #expect(await lab.server.current(small)?.revision == 1)
+            #expect(await lab.server.current(big) == nil)
+            #expect(await a.store.record(big)?.dirty == true)
+            #expect(await a.store.record(odd)?.dirty == true)
+            #expect(await a.store.record(small)?.dirty == false)
+        }
+    }
+
+    @Test func authErrorStopsPush() async throws {
+        try await withLab { lab in
+            let log = CallLog(lab.server)
+            let a = try lab.device(api: log)
+            let first = try #require(UUID(uuidString: "00000000-0000-4000-8000-000000000001"))
+            let second = try #require(UUID(uuidString: "FFFFFFFF-0000-4000-8000-000000000001"))
+            try await lab.write(first, "first", on: a)
+            try await lab.write(second, "second", on: a)
+            await log.refusePuts(of: first, with: .unauthorized)
+
+            await #expect(throws: OpenJournalAPIError.unauthorized) { try await a.engine.sync(key: lab.key) }
+
+            #expect(await log.calls == ["pull", "put"])
+            #expect(await lab.server.current(second) == nil)
+            #expect(await a.store.record(first)?.dirty == true)
+            #expect(await a.store.record(second)?.dirty == true)
         }
     }
 }
@@ -542,6 +713,21 @@ private struct Lab: Sendable {
 
     func write(_ id: UUID, _ body: String, on device: Device) async throws {
         try await save(.entry(makeEntry(id, body)), id: id, on: device)
+    }
+
+    /// A blob as a newer app version would write it: sealed with this journal's key, but with a payload
+    /// schema this app does not know, so `EntryCipher.open` fails here.
+    func sealNewerSchema(_ id: UUID, _ body: String, revision: UInt64) throws -> Data {
+        let current = String(decoding: try JournalJSON.encode(EntryPayload.entry(makeEntry(id, body))), as: UTF8.self)
+        let newer = current.replacingOccurrences(of: "\"schemaVersion\":1", with: "\"schemaVersion\":2")
+        let blob = try SealedBlob.seal(
+            Data(newer.utf8), key: key.symmetricKey, keyVersion: key.keyVersion, kind: .entry,
+            id: id.uuidString.lowercased(), revision: revision)
+        #expect(newer != current)
+        #expect(throws: EntryDecodingError.unsupportedSchemaVersion(2)) {
+            try EntryCipher.open(blob, id: id, revision: revision, key: key)
+        }
+        return blob
     }
 
     func delete(_ id: UUID, on device: Device) async throws {
@@ -594,11 +780,15 @@ private actor CallLog: JournalAPI {
     private(set) var maxInFlight = 0
     private var inFlight = 0
     private var firstPutAction: (@Sendable () async -> Void)?
+    private var refusals: [UUID: OpenJournalAPIError] = [:]
 
     init(_ inner: FakeJournalServer) { self.inner = inner }
 
     /// Runs `action` once, just before the next put reaches the server.
     func beforeFirstPut(_ action: @escaping @Sendable () async -> Void) { firstPutAction = action }
+
+    /// Every put of `id` throws `error` without reaching the server.
+    func refusePuts(of id: UUID, with error: OpenJournalAPIError) { refusals[id] = error }
 
     func allChanges(since: Int64) async throws -> (changes: [Change], cursor: Int64, feedId: String) {
         begin("pull")
@@ -613,6 +803,7 @@ private actor CallLog: JournalAPI {
             firstPutAction = nil
             await action()
         }
+        if let error = refusals[id] { throw error }
         return try await inner.putEntry(id: id, revision: revision, blob: blob)
     }
 

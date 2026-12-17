@@ -146,6 +146,27 @@ private func blobFiles(_ dir: URL) throws -> [String] {
     }
 }
 
+@Test func putKeepsNewerUnreadableRevision() async throws {
+    try await withTempDirectory { dir in
+        let store = try LocalStore(directory: dir)
+        let id = UUID()
+        try await store.put(id: id, revision: 2, baseRevision: 2, blob: Data([1]), dirty: false)
+        try await store.markUnreadable(id: id, serverRevision: 5)
+        // A local edit on base 2 does not build on the server's revision 5: the mark stays.
+        try await store.put(id: id, revision: 3, baseRevision: 2, blob: Data([2]), dirty: true)
+        try await store.put(id: id, revision: 4, baseRevision: 2, blob: Data([3]), dirty: true)
+        #expect(await store.record(id) == LocalRecord(revision: 4, baseRevision: 2, dirty: true, unreadableRevision: 5))
+        let reopened = try LocalStore(directory: dir)
+        #expect(await reopened.record(id)?.unreadableRevision == 5)
+        // A version at or past the marked revision clears it.
+        try await reopened.put(id: id, revision: 5, baseRevision: 5, blob: Data([4]), dirty: false)
+        #expect(await reopened.record(id) == LocalRecord(revision: 5, baseRevision: 5, dirty: false))
+        try await reopened.markUnreadable(id: id, serverRevision: 7)
+        try await reopened.put(id: id, revision: 8, baseRevision: 7, blob: Data([5]), dirty: true)
+        #expect(await reopened.record(id)?.unreadableRevision == nil)
+    }
+}
+
 @Test func resetCursorKeepsEntries() async throws {
     try await withTempDirectory { dir in
         let store = try LocalStore(directory: dir)
