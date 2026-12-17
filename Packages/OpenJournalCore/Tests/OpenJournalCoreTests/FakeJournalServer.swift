@@ -14,12 +14,20 @@ actor FakeJournalServer: JournalAPI {
     private var failPage: Int?
     private var loseNext = false
     private var putHook: (@Sendable (UUID) async -> Void)?
+    private var pendingRestore: (page: Int, toSeq: Int64)?
 
     func setPageSize(_ n: Int) { pageSize = n }
     func setOffline(_ on: Bool) { offline = on }
     func failOnPage(_ n: Int?) { failPage = n }
     func loseNextPutResponse() { loseNext = true }
     func setPutHook(_ hook: (@Sendable (UUID) async -> Void)?) { putHook = hook }
+
+    /// Restores to `toSeq` just before page `page` of the next pull that gets that far is served (once),
+    /// so the feed id changes between two pages of one pull.
+    func restore(toSeq: Int64, beforePage page: Int) { pendingRestore = (page, toSeq) }
+
+    /// The seq of the latest accepted put that is still in the history (0 for none).
+    var lastSeq: Int64 { history.last?.seq ?? 0 }
 
     func current(_ id: UUID) -> (revision: UInt64, blob: Data)? {
         rows[id].map { ($0.revision, $0.blob) }
@@ -42,6 +50,10 @@ actor FakeJournalServer: JournalAPI {
         var pageNumber = 0
         while true {
             pageNumber += 1
+            if let pending = pendingRestore, pending.page == pageNumber {
+                pendingRestore = nil
+                restore(toSeq: pending.toSeq)
+            }
             let page = try servePage(since: cursor, number: pageNumber)
             guard seenFeed == nil || seenFeed == page.feedId else { throw OpenJournalAPIError.feedChanged }
             seenFeed = page.feedId

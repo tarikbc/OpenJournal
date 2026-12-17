@@ -796,22 +796,25 @@ struct SyncEngineTests {
 
 // MARK: - Helpers
 
-private let deletedAt = Date(timeIntervalSince1970: 1_797_520_000.5)
+// Shared with SyncRestoreTests.
 
-private func makeEntry(_ id: UUID, _ body: String) -> Entry {
+let deletedAt = Date(timeIntervalSince1970: 1_797_520_000.5)
+let defaultUpdatedAt = Date(timeIntervalSince1970: 1_797_516_360.5)
+
+func makeEntry(_ id: UUID, _ body: String, updatedAt: Date = defaultUpdatedAt) -> Entry {
     Entry(
         id: id, day: "2026-12-17", timeZone: "Europe/London",
         createdAt: Date(timeIntervalSince1970: 1_797_516_309.125),
-        updatedAt: Date(timeIntervalSince1970: 1_797_516_360.5), body: body)
+        updatedAt: updatedAt, body: body)
 }
 
-private struct Device: Sendable {
+struct Device: Sendable {
     let dir: URL
     let store: LocalStore
     let engine: SyncEngine
 }
 
-private struct Lab: Sendable {
+struct Lab: Sendable {
     let root: URL
     let server = FakeJournalServer()
     let key = JournalKey.generate()
@@ -833,8 +836,8 @@ private struct Lab: Sendable {
         try await device.store.put(id: id, revision: revision, baseRevision: base, blob: blob, dirty: true)
     }
 
-    func write(_ id: UUID, _ body: String, on device: Device) async throws {
-        try await save(.entry(makeEntry(id, body)), id: id, on: device)
+    func write(_ id: UUID, _ body: String, at updatedAt: Date = defaultUpdatedAt, on device: Device) async throws {
+        try await save(.entry(makeEntry(id, body, updatedAt: updatedAt)), id: id, on: device)
     }
 
     /// A blob as a newer app version would write it: sealed with this journal's key, but with a payload
@@ -852,8 +855,8 @@ private struct Lab: Sendable {
         return blob
     }
 
-    func delete(_ id: UUID, on device: Device) async throws {
-        try await save(.deleted(id: id, deletedAt: deletedAt), id: id, on: device)
+    func delete(_ id: UUID, at date: Date = deletedAt, on device: Device) async throws {
+        try await save(.deleted(id: id, deletedAt: date), id: id, on: device)
     }
 
     func payload(_ id: UUID, on device: Device) async throws -> EntryPayload? {
@@ -882,20 +885,20 @@ private struct Lab: Sendable {
     }
 }
 
-private func withLab(_ body: (Lab) async throws -> Void) async throws {
+func withLab(_ body: (Lab) async throws -> Void) async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(
         "SyncEngineTests-\(UUID().uuidString)", isDirectory: true)
     defer { try? FileManager.default.removeItem(at: root) }
     try await body(Lab(root: root))
 }
 
-private func records(of device: Device) async -> [UUID: LocalRecord] {
+func records(of device: Device) async -> [UUID: LocalRecord] {
     var result: [UUID: LocalRecord] = [:]
     for id in await device.store.ids() { result[id] = await device.store.record(id) }
     return result
 }
 
-private struct PutCall: Equatable, Sendable {
+struct PutCall: Equatable, Sendable {
     let id: UUID
     let revision: UInt64
     /// "ok", "conflict" or "error".
@@ -903,7 +906,7 @@ private struct PutCall: Equatable, Sendable {
 }
 
 /// Wraps the fake server and records every call; `maxInFlight > 1` means two calls overlapped.
-private actor CallLog: JournalAPI {
+actor CallLog: JournalAPI {
     private let inner: FakeJournalServer
     private(set) var calls: [String] = []
     /// Every put that reached this wrapper, with its revision and how it ended.

@@ -167,6 +167,22 @@ private func blobFiles(_ dir: URL) throws -> [String] {
     }
 }
 
+@Test func clearUnreadableKeepsBlobAndState() async throws {
+    try await withTempDirectory { dir in
+        let store = try LocalStore(directory: dir)
+        let id = UUID()
+        try await store.put(id: id, revision: 3, baseRevision: 1, blob: Data([9]), dirty: true)
+        try await store.markUnreadable(id: id, serverRevision: 4)
+        try await store.clearUnreadable(id: id)
+        #expect(await store.record(id) == LocalRecord(revision: 3, baseRevision: 1, dirty: true))
+        #expect(try await store.blob(id) == Data([9]))
+        let reopened = try LocalStore(directory: dir)
+        #expect(await reopened.record(id)?.unreadableRevision == nil)
+        let unknown = UUID()
+        await #expect(throws: LocalStoreError.unknownEntry(unknown)) { try await store.clearUnreadable(id: unknown) }
+    }
+}
+
 @Test func resetCursorKeepsEntries() async throws {
     try await withTempDirectory { dir in
         let store = try LocalStore(directory: dir)

@@ -140,6 +140,13 @@ public actor LocalStore {
         try update(id, stored)
     }
 
+    /// Drops the `unreadableRevision` mark: the server no longer holds that revision (it was restored).
+    public func clearUnreadable(id: UUID) throws {
+        var stored = try existing(id)
+        stored.unreadableRevision = nil
+        try update(id, stored)
+    }
+
     public func setSync(cursor: Int64, feedId: String) throws {
         var next = state
         next.cursor = cursor

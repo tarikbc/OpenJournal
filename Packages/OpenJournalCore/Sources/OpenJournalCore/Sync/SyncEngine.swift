@@ -43,6 +43,9 @@ public struct SyncReport: Equatable, Sendable {
 /// The engine never overwrites an edit silently: when the server's version and a local edit both moved on,
 /// it keeps both, the local one as a new entry with `conflictOf` set.
 ///
+/// A server restored from an older snapshot (or reset) reports a new feed id. The engine then pulls everything
+/// again and pushes back what the restored server lacks or holds at a lower revision (spec/FORMAT.md "Feed id").
+///
 /// Every decision about one entry reads and writes the store in one step on the store's executor
 /// (the helpers take an `isolated LocalStore`), so a local edit saved while a sync runs is never
 /// overwritten by a decision made from an older record. Calls to `sync(key:)` run one at a time.
@@ -77,12 +80,46 @@ public actor SyncEngine {
 
     // MARK: Pull
 
+    private typealias Feed = (changes: [Change], cursor: Int64, feedId: String)
+
     /// Applies every change after the stored cursor in seq order. The cursor moves only after all of them are stored;
     /// if one fails, the error is rethrown and the next sync pulls them again (applying a change twice is harmless).
+    ///
+    /// The server was restored or reset when its feed id differs from the stored one (a nil stored id is a first
+    /// sync, not a restore) or changes between two pages (`feedChanged`). Then the cursor goes back to 0, every
+    /// change is pulled again with the same rules, and `markAfterRestore` marks what the restored server lacks.
+    /// The new feed id is stored after that marking: from then on the re-push is recorded as dirty entries, which
+    /// the push of this sync sends (or the next sync, if this push fails). A failure before that point leaves the
+    /// old feed id, so the next sync handles the restore again.
     private func pull(key: JournalKey, into report: inout SyncReport) async throws {
-        let cursor = await store.cursor
-        let result = try await api.allChanges(since: cursor)
-        for change in result.changes.sorted(by: { $0.seq < $1.seq }) {
+        let since = await store.cursor
+        let knownFeedId = await store.feedId
+        var fromZero: Feed?
+        do {
+            let feed = try await api.allChanges(since: since)
+            if knownFeedId == nil || knownFeedId == feed.feedId {
+                try await applyChanges(feed.changes, key: key, into: &report)
+                try await store.setSync(cursor: feed.cursor, feedId: feed.feedId)
+                return
+            }
+            if since == 0 { fromZero = feed }
+        } catch OpenJournalAPIError.feedChanged {
+            // Restored between two pages of this pull: start again from 0 below.
+        }
+
+        report.restored = true
+        try await store.resetCursor()
+        let feed: Feed
+        if let fromZero { feed = fromZero } else { feed = try await api.allChanges(since: 0) }
+        try await applyChanges(feed.changes, key: key, into: &report)
+        var held: [UUID: UInt64] = [:]
+        for change in feed.changes { held[change.id] = max(held[change.id] ?? 0, change.revision) }
+        try await Self.markAfterRestore(held: held, store: store)
+        try await store.setSync(cursor: feed.cursor, feedId: feed.feedId)
+    }
+
+    private func applyChanges(_ changes: [Change], key: JournalKey, into report: inout SyncReport) async throws {
+        for change in changes.sorted(by: { $0.seq < $1.seq }) {
             switch try await Self.apply(change, key: key, store: store) {
             case .stored:
                 report.pulled += 1
@@ -97,7 +134,29 @@ public actor SyncEngine {
                 break
             }
         }
-        try await store.setSync(cursor: result.cursor, feedId: result.feedId)
+    }
+
+    /// After the full pull from a restored server, in one store step:
+    /// - An entry the server lacks is marked dirty with base 0, so it is pushed again from revision 1. A mark on it
+    ///   is cleared first: the server holds no revision of it, so the mark would only hold that push back.
+    /// - A mark above the base is cleared when the server no longer holds a revision above the base (it lost the
+    ///   revision this device could not read). A mark the server still backs stays.
+    /// Entries the server holds at a lower revision were already marked by the pull rules (rollback rule).
+    /// `held` is the revision of each entry in the restored feed.
+    private static func markAfterRestore(held: [UUID: UInt64], store: isolated LocalStore) throws {
+        for id in store.ids() {
+            guard let record = store.record(id) else { continue }
+            guard let serverRevision = held[id] else {
+                if record.unreadableRevision != nil { try store.clearUnreadable(id: id) }
+                if !record.dirty || record.baseRevision != 0 { try store.markDirty(id: id, baseRevision: 0) }
+                continue
+            }
+            if let mark = record.unreadableRevision, mark > record.baseRevision,
+                serverRevision <= record.baseRevision
+            {
+                try store.clearUnreadable(id: id)
+            }
+        }
     }
 
     private enum Outcome: Sendable {
@@ -118,9 +177,9 @@ public actor SyncEngine {
         case rejected
     }
 
-    /// The pull rules for one change. Decides by revisions first and opens the incoming blob only when it
-    /// would be taken. Runs on the store's executor without suspending, so no local edit can land between
-    /// reading the record and writing the result.
+    /// The pull rules for one change. Decides by revisions first; opens the incoming blob only when it would be
+    /// taken or when the server is behind this device (see `keepBothIfServerIsLater`). Runs on the store's executor
+    /// without suspending, so no local edit can land between reading the record and writing the result.
     private static func apply(_ change: Change, key: JournalKey, store: isolated LocalStore) throws -> Outcome {
         let id = change.id
         let incoming = change.revision
@@ -136,8 +195,13 @@ public actor SyncEngine {
 
         if local.dirty {
             // Rule 4: a local edit waits to be pushed.
-            if incoming <= local.baseRevision { return .ignored }
             let localBlob = try store.blob(id)
+            if incoming <= local.baseRevision {
+                // The server is at or behind our base. Ours is pushed at base + 1, unless the incoming version
+                // is a later edit (for example, made on the restored version by another device).
+                return try keepBothIfServerIsLater(change, local: local, localBlob: localBlob, key: key, store: store)
+                    ?? .ignored
+            }
             if localBlob == change.blob {
                 try store.markClean(id: id, revision: incoming, pushedBlob: change.blob)
                 return .confirmed
@@ -155,17 +219,52 @@ public actor SyncEngine {
             try storeIncoming(change, store: store)
             return .stored
         }
+        let localBlob = try store.blob(id)
         if incoming < local.revision {
+            let kept = try keepBothIfServerIsLater(change, local: local, localBlob: localBlob, key: key, store: store)
+            if let kept { return kept }
             // Rollback rule: never go back to an older revision; push ours again.
             try store.markDirty(id: id, baseRevision: incoming)
             return .willRepush
         }
-        let localBlob = try store.blob(id)
         if localBlob == change.blob { return .ignored }
         // Same revision, other bytes: keep both, as in rule 4. This holds when the incoming blob does not open
         // too; keeping only the local version would let a local edit on base R (which clears the mark) be
         // pushed over the server's unreadable revision R.
         return try keepBoth(change, local: local, localBlob: localBlob, key: key, store: store)
+    }
+
+    /// The server is behind this device: it holds an older revision than our clean copy, or one at or below the
+    /// base of our local edit. Normally ours is pushed again. But a restored server may also hold another device's
+    /// edit, made after the restore on top of the older version; pushing ours would overwrite it silently.
+    /// So both are kept (`keepBoth`) when the incoming version was saved later than ours (`updatedAt`, or
+    /// `deletedAt` for a deletion), or when the incoming version does not open (they cannot be compared).
+    /// Returns nil when ours is to be pushed again.
+    ///
+    /// When our version does not open, it cannot be compared or copied. A clean one is marked and kept as it is
+    /// (`keepBoth`), so it is never pushed. A local edit keeps the push rules for a version that does not open
+    /// (sent as it is at base + 1, or rejected when it would need sealing again): a mark at or below its base
+    /// could not hold it back, and the incoming version is most often the one this edit builds on.
+    private static func keepBothIfServerIsLater(
+        _ change: Change, local: LocalRecord, localBlob: Data?, key: JournalKey, store: isolated LocalStore
+    ) throws -> Outcome? {
+        guard let localBlob else { throw LocalStoreError.unknownEntry(change.id) }
+        guard let ours = try? EntryCipher.open(localBlob, id: change.id, revision: local.revision, key: key) else {
+            return local.dirty ? nil : try keepBoth(change, local: local, localBlob: localBlob, key: key, store: store)
+        }
+        if let theirs = try? EntryCipher.open(change.blob, id: change.id, revision: change.revision, key: key),
+            savedAt(theirs) <= savedAt(ours)
+        {
+            return nil
+        }
+        return try keepBoth(change, local: local, localBlob: localBlob, key: key, store: store)
+    }
+
+    private static func savedAt(_ payload: EntryPayload) -> Date {
+        switch payload {
+        case .entry(let entry): entry.updatedAt
+        case .deleted(_, let deletedAt): deletedAt
+        }
     }
 
     private static func opens(_ change: Change, key: JournalKey) -> Bool {

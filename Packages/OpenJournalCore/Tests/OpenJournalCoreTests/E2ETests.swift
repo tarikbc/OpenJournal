@@ -5,7 +5,9 @@ import Testing
 
 private let e2eURL = ProcessInfo.processInfo.environment["OJ_E2E_URL"]
 
-@Suite(.enabled(if: e2eURL != nil)) struct E2ETests {
+/// Runs against the real Go server that scripts/e2e.sh starts. The tests here and in nested suites
+/// (`SyncE2ETests`) share that server, so they run one at a time and none counts on running first.
+@Suite(.enabled(if: e2eURL != nil), .serialized) struct E2ETests {
     @Test func fullRoundTrip() async throws {
         let env = ProcessInfo.processInfo.environment
         let urlText = try #require(env["OJ_E2E_URL"])
@@ -36,13 +38,14 @@ private let e2eURL = ProcessInfo.processInfo.environment["OJ_E2E_URL"]
         let put = try await client.putEntry(id: id, revision: 1, blob: blob)
         #expect(put.feedId.count == 32 && put.feedId.allSatisfy { "0123456789abcdef".contains($0) })
 
+        // Other E2E tests may have stored entries on this server before: find this one by id.
         let page = try await client.changes(since: 0)
-        #expect(page.changes.count == 1)
+        #expect(page.changes.filter { $0.id == id }.count == 1)
         #expect(page.more == false)
         #expect(page.cursor == put.seq)
         #expect(page.feedId == put.feedId)
         #expect(try await client.allChanges(since: 0).feedId == put.feedId)
-        let change = try #require(page.changes.first)
+        let change = try #require(page.changes.first { $0.id == id })
         #expect(change.id == id)
         #expect(change.revision == 1)
         #expect(try EntryCipher.open(change.blob, id: id, revision: change.revision, key: key) == payload)
