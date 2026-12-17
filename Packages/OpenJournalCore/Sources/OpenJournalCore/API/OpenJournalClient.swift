@@ -1,0 +1,126 @@
+import Foundation
+
+/// Client for the OpenJournal server API (spec/FORMAT.md section 3).
+public actor OpenJournalClient {
+    private let baseURL: URL
+    private let token: String?
+    private let session: URLSession
+
+    public init(baseURL: URL, token: String?, session: URLSession = .shared) {
+        self.baseURL = baseURL
+        self.token = token
+        self.session = session
+    }
+
+    // MARK: Public API
+
+    /// Returns the server version.
+    public func health() async throws -> String {
+        struct Health: Decodable { let version: String }
+        let (data, _) = try await send("GET", "/v1/health", auth: false)
+        return try JSONDecoder().decode(Health.self, from: data).version
+    }
+
+    public func pair(code: String, deviceName: String) async throws -> PairResult {
+        let body = try JSONEncoder().encode(["code": code, "deviceName": deviceName])
+        let (data, _) = try await send("POST", "/v1/pair", body: body, auth: false)
+        return try JSONDecoder().decode(PairResult.self, from: data)
+    }
+
+    /// Returns nil when the server has no keyring yet.
+    public func keyring() async throws -> Keyring? {
+        do {
+            let (data, _) = try await send("GET", "/v1/keyring")
+            return try JSONDecoder().decode(Keyring.self, from: data)
+        } catch OpenJournalAPIError.notFound {
+            return nil
+        }
+    }
+
+    public func createKeyring(_ keyring: Keyring) async throws {
+        _ = try await send("PUT", "/v1/keyring", body: try JSONEncoder().encode(keyring))
+    }
+
+    public func changes(since: Int64, limit: Int = 200) async throws -> ChangesPage {
+        let (data, _) = try await send("GET", "/v1/changes", query: "since=\(since)&limit=\(limit)")
+        return try JSONDecoder().decode(ChangesPage.self, from: data)
+    }
+
+    /// Follows `more` until the feed ends. Every version the server returns is kept, in `seq` order.
+    public func allChanges(since: Int64) async throws -> (changes: [Change], cursor: Int64) {
+        var all: [Change] = []
+        var cursor = since
+        while true {
+            let page = try await changes(since: cursor)
+            all += page.changes
+            guard page.more else { return (all, page.cursor) }
+            // A page with more rows to come must move the cursor, or the loop would never end.
+            guard page.cursor > cursor else { throw OpenJournalAPIError.invalidResponse }
+            cursor = page.cursor
+        }
+    }
+
+    /// Returns the new change sequence number.
+    public func putEntry(id: UUID, revision: UInt64, blob: Data) async throws -> Int64 {
+        struct Request: Encodable { let revision: UInt64; let blob: Data }
+        struct Response: Decodable { let seq: Int64 }
+        let body = try JSONEncoder().encode(Request(revision: revision, blob: blob))
+        let (data, _) = try await send("PUT", "/v1/entries/\(Self.wireID(id))", body: body)
+        return try JSONDecoder().decode(Response.self, from: data).seq
+    }
+
+    public func putAttachment(id: UUID, data: Data) async throws {
+        _ = try await send(
+            "PUT", "/v1/attachments/\(Self.wireID(id))", body: data, contentType: "application/octet-stream")
+    }
+
+    public func attachment(id: UUID) async throws -> Data {
+        try await send("GET", "/v1/attachments/\(Self.wireID(id))").0
+    }
+
+    // MARK: Transport
+
+    private static func wireID(_ id: UUID) -> String { id.uuidString.lowercased() }
+
+    private func send(
+        _ method: String, _ path: String, query: String? = nil, body: Data? = nil,
+        contentType: String = "application/json", auth: Bool = true
+    ) async throws -> (Data, HTTPURLResponse) {
+        guard var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else {
+            throw OpenJournalAPIError.badRequest
+        }
+        components.path = path
+        components.query = query
+        guard let url = components.url else { throw OpenJournalAPIError.badRequest }
+        var request = URLRequest(url: url)
+        request.httpMethod = method
+        if auth, let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+        if let body {
+            request.httpBody = body
+            request.setValue(contentType, forHTTPHeaderField: "Content-Type")
+        }
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw OpenJournalAPIError.invalidResponse }
+        guard (200..<300).contains(http.statusCode) else { throw Self.error(status: http.statusCode, body: data) }
+        return (data, http)
+    }
+
+    private static func error(status: Int, body: Data) -> OpenJournalAPIError {
+        struct Body: Decodable { let error: String; let currentRevision: UInt64? }
+        // Text/plain 404 and 405 from the router are not JSON, so they fall through to `.http`.
+        let code = (try? JSONDecoder().decode(Body.self, from: body))
+        switch (status, code?.error) {
+        case (400, _): return .badRequest
+        case (401, _): return .unauthorized
+        case (403, "invalid_invite"): return .invalidInvite
+        case (404, "not_found"): return .notFound
+        case (409, "exists"): return .exists
+        case (409, "conflict"):
+            guard let current = code?.currentRevision else { return .http(status) }
+            return .conflict(currentRevision: current)
+        case (413, _): return .tooLarge
+        case (429, _): return .pairingLocked
+        default: return .http(status)
+        }
+    }
+}

@@ -1,0 +1,57 @@
+import Foundation
+
+public struct PairResult: Codable, Equatable, Sendable {
+    /// 32 lowercase hex characters (not a UUID).
+    public let deviceId: String
+    public let token: String
+}
+
+public struct Change: Equatable, Sendable, Decodable {
+    public let id: UUID
+    public let revision: UInt64
+    public let seq: Int64
+    public let blob: Data
+
+    private enum CodingKeys: String, CodingKey { case id, revision, seq, blob }
+
+    public init(id: UUID, revision: UInt64, seq: Int64, blob: Data) {
+        self.id = id
+        self.revision = revision
+        self.seq = seq
+        self.blob = blob
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let text = try c.decode(String.self, forKey: .id)
+        // The wire format is a lowercase canonical UUID.
+        guard text == text.lowercased(), let id = UUID(uuidString: text) else {
+            throw DecodingError.dataCorruptedError(forKey: .id, in: c, debugDescription: "Malformed change id")
+        }
+        self.id = id
+        revision = try c.decode(UInt64.self, forKey: .revision)
+        seq = try c.decode(Int64.self, forKey: .seq)
+        blob = try c.decode(Data.self, forKey: .blob)
+    }
+}
+
+public struct ChangesPage: Equatable, Sendable, Decodable {
+    public let changes: [Change]
+    public let cursor: Int64
+    public let more: Bool
+}
+
+public enum OpenJournalAPIError: Error, Equatable, Sendable {
+    case unauthorized
+    case invalidInvite
+    case pairingLocked
+    case notFound
+    case exists
+    case tooLarge
+    case conflict(currentRevision: UInt64)
+    case badRequest
+    /// The server answered with a status this client does not map (including non-JSON 404 and 405).
+    case http(Int)
+    /// The response was not HTTP, or the change feed did not advance.
+    case invalidResponse
+}
