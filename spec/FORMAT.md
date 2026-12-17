@@ -20,6 +20,8 @@ AAD = the 7 header bytes | UTF-8 of `openjournal/v1/<kind>/<id>/<revision>`
 - `kind` is one of `entry`, `attachment`, `keyring`.
 - `id` is the lowercase UUID, or the literal `keyring` for the keyring.
 - `revision` is in decimal. Entries use the entry revision. Attachments use `0`. The keyring uses its key version.
+- The AAD covers the header bytes as written, so a reader takes the key version from the blob header, not from elsewhere.
+- A reader checks the header first: wrong magic, a format byte other than `0x01`, or fewer than 7 + 12 + 16 bytes are format errors, before any decryption.
 
 ### Recovery wrap key
 
@@ -29,6 +31,17 @@ HKDF-SHA256(IKM = 32 recovery bytes,
             info = UTF-8 "keyring-wrap",
             length = 32 bytes)
 ```
+
+### Keyring wrap
+
+The keyring blob holds the 32 journal-key bytes, sealed with the recovery wrap key (not the journal key).
+`kind` is `keyring`, `id` is the literal `keyring`, and `revision` is the journal key version being wrapped.
+The header key-version field is the same journal key version.
+
+### Test vectors
+
+`spec/vectors/gen` (Go, standard library only) writes `spec/vectors/vectors-v1.json`. The Swift tests check their output against it.
+Run `cd spec/vectors && go run ./gen > vectors-v1.json` to regenerate. Byte fields are standard base64.
 
 ## 2. Payload JSON
 
