@@ -58,9 +58,9 @@ func main() {
 	key := seq(0x00, 32)
 	nonce := seq(0xa0, 12)
 
-	blob := func(name, kind string, revision uint64, plaintext []byte) blobVector {
-		return blobVector{name, kind, entryID, revision, 1, b64(key), b64(nonce), b64(plaintext),
-			b64(sealBlob(key, nonce, plaintext, 1, kind, entryID, revision))}
+	blob := func(name, kind string, revision uint64, keyVersion uint32, nonce, plaintext []byte) blobVector {
+		return blobVector{name, kind, entryID, revision, keyVersion, b64(key), b64(nonce), b64(plaintext),
+			b64(sealBlob(key, nonce, plaintext, keyVersion, kind, entryID, revision))}
 	}
 	attachment := make([]byte, 1000)
 	for i := range attachment {
@@ -76,8 +76,10 @@ func main() {
 		Keyring keyringVector `json:"keyring"`
 	}{
 		Blobs: []blobVector{
-			blob("entry", "entry", 3, []byte(`{"hello":"world"}`)),
-			blob("attachment", "attachment", 0, attachment),
+			blob("entry", "entry", 3, 1, nonce, []byte(`{"hello":"world"}`)),
+			blob("attachment", "attachment", 0, 1, nonce, attachment),
+			// Multi-digit revision and a key version with four distinct bytes pin the number encodings.
+			blob("entry-large", "entry", 1234567890123, 0x01020304, seq(0xc0, 12), []byte(`{"n":1234567890123}`)),
 		},
 		Keyring: keyringVector{b64(recovery), b64(key), 1, b64(kn),
 			b64(sealBlob(wrapKey, kn, key, 1, "keyring", "keyring", 1))},

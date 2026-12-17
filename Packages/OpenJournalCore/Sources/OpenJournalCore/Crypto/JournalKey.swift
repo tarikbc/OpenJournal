@@ -15,8 +15,9 @@ public struct JournalKey: Sendable {
 
     public static func generate(keyVersion: UInt32 = 1) -> JournalKey {
         let raw = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
+        precondition(keyVersion >= 1, "JournalKey key version must be at least 1")
         // A fresh 32-byte key and a version of at least 1 cannot fail validation.
-        return try! JournalKey(rawRepresentation: raw, keyVersion: max(keyVersion, 1))
+        return try! JournalKey(rawRepresentation: raw, keyVersion: keyVersion)
     }
 
     public var symmetricKey: SymmetricKey { SymmetricKey(data: rawRepresentation) }

@@ -34,9 +34,9 @@ struct Vectors: Decodable {
     let blobs: [Blob]
     let keyring: Keyring
 
-    static func load(filePath: String = #filePath) throws -> Vectors {
+    static func load() throws -> Vectors {
         // Tests/OpenJournalCoreTests/Vectors.swift -> repository root is four levels up from the folder.
-        var url = URL(fileURLWithPath: filePath).deletingLastPathComponent()
+        var url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
         for _ in 0..<4 { url.deleteLastPathComponent() }
         let data = try Data(contentsOf: url.appendingPathComponent("spec/vectors/vectors-v1.json"))
         return try JSONDecoder().decode(Vectors.self, from: data)

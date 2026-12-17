@@ -11,6 +11,8 @@ public enum CryptoFormatError: Error, Equatable, Sendable {
     case truncated
     case authenticationFailed
     case payloadIDMismatch
+    case invalidKeySize
+    case invalidNonce
 }
 
 /// The sealed blob format of spec/FORMAT.md section 1:
@@ -21,21 +23,37 @@ public enum SealedBlob {
     private static let tagLength = 16
 
     public static func seal(
-        _ plaintext: Data, key: SymmetricKey, keyVersion: UInt32, kind: BlobKind, id: String, revision: UInt64,
-        nonce: AES.GCM.Nonce? = nil
+        _ plaintext: Data, key: SymmetricKey, keyVersion: UInt32, kind: BlobKind, id: String, revision: UInt64
     ) throws -> Data {
+        try seal(plaintext, key: key, keyVersion: keyVersion, kind: kind, id: id, revision: revision, nonce: nil)
+    }
+
+    /// A fixed nonce is for test vectors only, so it is not public.
+    static func seal(
+        _ plaintext: Data, key: SymmetricKey, keyVersion: UInt32, kind: BlobKind, id: String, revision: UInt64,
+        nonce: AES.GCM.Nonce?
+    ) throws -> Data {
+        guard key.bitCount == 256 else { throw CryptoFormatError.invalidKeySize }
+        if let nonce, nonce.withUnsafeBytes({ $0.count }) != nonceLength { throw CryptoFormatError.invalidNonce }
         var header = Data([0x4F, 0x4A, 0x01])
         withUnsafeBytes(of: keyVersion.bigEndian) { header.append(contentsOf: $0) }
-        let box = try AES.GCM.seal(
-            plaintext, using: key, nonce: nonce, authenticating: aad(header: header, kind: kind, id: id, revision: revision))
-        // `combined` is only nil for a non-12-byte nonce, which `AES.GCM.Nonce` cannot hold by default.
-        guard let combined = box.combined else { throw CryptoFormatError.truncated }
-        return header + combined
+        do {
+            let box = try AES.GCM.seal(
+                plaintext, using: key, nonce: nonce,
+                authenticating: aad(header: header, kind: kind, id: id, revision: revision))
+            // `combined` is nil only for a nonce that is not 12 bytes, which is rejected above.
+            guard let combined = box.combined else { throw CryptoFormatError.invalidNonce }
+            return header + combined
+        } catch let error as CryptoFormatError {
+            throw error
+        } catch {
+            throw CryptoFormatError.authenticationFailed
+        }
     }
 
     public static func open(_ blob: Data, key: SymmetricKey, kind: BlobKind, id: String, revision: UInt64) throws -> Data {
+        guard key.bitCount == 256 else { throw CryptoFormatError.invalidKeySize }
         let header = try checkedHeader(of: blob)
-        guard blob.count >= headerLength + nonceLength + tagLength else { throw CryptoFormatError.truncated }
         do {
             let box = try AES.GCM.SealedBox(combined: blob.dropFirst(headerLength))
             return try AES.GCM.open(box, using: key, authenticating: aad(header: header, kind: kind, id: id, revision: revision))
@@ -51,7 +69,7 @@ public enum SealedBlob {
     }
 
     private static func checkedHeader(of blob: Data) throws -> Data {
-        guard blob.count >= headerLength else { throw CryptoFormatError.truncated }
+        guard blob.count >= headerLength + nonceLength + tagLength else { throw CryptoFormatError.truncated }
         let header = Data(blob.prefix(headerLength))
         guard header[0] == 0x4F, header[1] == 0x4A else { throw CryptoFormatError.badMagic }
         guard header[2] == 0x01 else { throw CryptoFormatError.unsupportedVersion }
