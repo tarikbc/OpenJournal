@@ -18,6 +18,7 @@ var (
 	ErrExists        = errors.New("already exists")
 	ErrTooLarge      = errors.New("too large")
 	ErrEmpty         = errors.New("empty")
+	ErrNotEmpty      = errors.New("not empty")
 )
 
 // schema lists the CREATE TABLE statements run by Open. Later tasks append their tables.

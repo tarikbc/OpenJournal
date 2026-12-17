@@ -36,3 +36,51 @@ func TestKeyringCreateOnce(t *testing.T) {
 		t.Fatal("keyring was replaced")
 	}
 }
+
+func TestResetKeyringIfEmpty(t *testing.T) {
+	k := store.Keyring{KeyVersion: 1, Wrapped: []byte{1, 2, 3}}
+	now := time.Now()
+
+	st := openTemp(t)
+	if err := st.ResetKeyringIfEmpty(); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("no keyring: %v", err)
+	}
+	if err := st.CreateKeyring(k, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ResetKeyringIfEmpty(); err != nil {
+		t.Fatalf("empty server: %v", err)
+	}
+	if _, ok, err := st.GetKeyring(); err != nil || ok {
+		t.Fatalf("keyring still there: ok=%v err=%v", ok, err)
+	}
+	if err := st.CreateKeyring(k, now); err != nil {
+		t.Fatalf("create after reset: %v", err)
+	}
+
+	// An entry needs the current journal key: refuse.
+	if _, err := st.PutEntry("6f1c2c1e-6a7b-4c58-9a51-1f8f0a3b9d10", 1, []byte("x"), now); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ResetKeyringIfEmpty(); !errors.Is(err, store.ErrNotEmpty) {
+		t.Fatalf("with an entry: %v", err)
+	}
+	if _, ok, _ := st.GetKeyring(); !ok {
+		t.Fatal("keyring deleted although an entry exists")
+	}
+
+	// An attachment alone also refuses.
+	st2 := openTemp(t)
+	if err := st2.CreateKeyring(k, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := st2.PutAttachment("7c9e6679-7425-40de-944b-e07fc1f90ae7", bytes.NewReader([]byte("a")), 10, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := st2.ResetKeyringIfEmpty(); !errors.Is(err, store.ErrNotEmpty) {
+		t.Fatalf("with an attachment: %v", err)
+	}
+	if _, ok, _ := st2.GetKeyring(); !ok {
+		t.Fatal("keyring deleted although an attachment exists")
+	}
+}

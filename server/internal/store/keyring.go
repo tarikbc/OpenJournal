@@ -42,3 +42,32 @@ func (s *Store) CreateKeyring(k Keyring, now time.Time) error {
 	}
 	return nil
 }
+
+// ResetKeyringIfEmpty deletes the keyring, so a device can create a new one (for
+// example after the recovery key was lost during setup). It refuses with
+// ErrNotEmpty while any entry or attachment exists, because they need the
+// current journal key. It returns ErrNotFound if no keyring is stored.
+func (s *Store) ResetKeyringIfEmpty() error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var data bool
+	if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM entries) OR EXISTS (SELECT 1 FROM attachments)`).Scan(&data); err != nil {
+		return err
+	}
+	if data {
+		return ErrNotEmpty
+	}
+	res, err := tx.Exec(`DELETE FROM keyring WHERE id = 1`)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		return ErrNotFound
+	}
+	return tx.Commit()
+}

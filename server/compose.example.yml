@@ -4,7 +4,9 @@ services:
     restart: unless-stopped
     mem_limit: 128m
     ports:
-      - "8096:8096"
+      # The server speaks plain HTTP. It must sit behind a TLS proxy (for example Caddy or nginx):
+      # publish it on localhost only and never on a LAN or the internet without TLS in front.
+      - "127.0.0.1:8096:8096"
     volumes:
       # The image runs as the nonroot user (uid 65532). Before the first start:
       #   mkdir -p data && sudo chown 65532:65532 data

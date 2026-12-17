@@ -18,7 +18,8 @@ import (
 
 const version = "0.1.0"
 
-const usage = "usage: openjournal serve | invite | devices | revoke <id>"
+const usage = "usage: openjournal serve | invite | devices | revoke <id> | keyring-reset\n" +
+	"  keyring-reset deletes the keyring only while no entries and no attachments exist"
 
 func usageExit(msg string) {
 	fmt.Fprintln(os.Stderr, msg)
@@ -31,7 +32,7 @@ func main() {
 	}
 	cmd := os.Args[1]
 	switch cmd {
-	case "serve", "invite", "devices":
+	case "serve", "invite", "devices", "keyring-reset":
 	case "revoke":
 		if len(os.Args) != 3 {
 			usageExit("usage: openjournal revoke <id>")
@@ -83,6 +84,11 @@ func main() {
 			log.Fatal(err)
 		}
 		fmt.Println("revoked", os.Args[2])
+	case "keyring-reset":
+		if code := keyringReset(st, os.Stdout, os.Stderr); code != 0 {
+			st.Close()
+			os.Exit(code)
+		}
 	}
 }
 

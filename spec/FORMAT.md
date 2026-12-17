@@ -182,6 +182,8 @@ Revision rule: `revision` must be greater than the current revision. A new id ma
 Clients send base revision + 1 for normal edits. A higher revision is accepted so that a device can re-push its own
 revision after a restore (see "Feed id").
 Success: `200 {"feedId":"<32 hex>","revision":N,"seq":S}`. `seq` is the new change sequence number.
+This `seq` is not a cursor: rows with a lower `seq` can exist that the client has not pulled yet. Clients advance their
+cursor only from `GET /v1/changes`.
 Retry: if `revision` equals the current revision and `blob` is byte-identical to the stored blob, the request is a
 retry after a lost response. The server changes nothing and returns `200` with the stored `revision`, `seq` and `feedId`.
 A sealed blob has a random nonce, so only a retry sends the same blob again.
@@ -191,7 +193,9 @@ Blob over 1 MiB: `413 too_large`.
 ### GET /v1/changes?since=S&limit=L
 
 Change feed. It returns the latest version of each entry with `seq > since`, ordered by `seq`.
-`since` defaults to 0 and must be 0 or more. `limit` defaults to 200. The maximum is 1000 (a larger value is capped). `limit` below 1 gives `400 bad_request`.
+`since` defaults to 0. A value that is not a decimal integer, or is out of range (below 0 or above 2^63 - 1), gives `400 bad_request`.
+`limit` defaults to 200. A value above 1000 is capped to 1000. A value that is not a decimal integer, or is out of range
+(below 1 or above 2^63 - 1), gives `400 bad_request`.
 A page holds at most 8 MiB of blob bytes. A page always has at least one row when any row exists.
 Response: `200 {"changes":[{"id":"…","revision":N,"seq":S,"blob":"<base64>"}],"cursor":C,"feedId":"<32 hex>","more":bool}`.
 `cursor` is the `seq` of the last returned row, or `since` when the page is empty.

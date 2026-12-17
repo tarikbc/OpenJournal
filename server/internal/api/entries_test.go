@@ -161,7 +161,8 @@ func TestChangesLimitCapped(t *testing.T) {
 func TestChangesBadParams(t *testing.T) {
 	h, st := newAPI(t)
 	tok := pairedToken(t, st)
-	for _, q := range []string{"?limit=0", "?limit=-1", "?limit=x", "?since=-1", "?since=x"} {
+	for _, q := range []string{"?limit=0", "?limit=-1", "?limit=x", "?limit=1.5", "?limit=99999999999999999999",
+		"?since=-1", "?since=x", "?since=99999999999999999999"} {
 		if rec := do(h, "GET", "/v1/changes"+q, "", tok); rec.Code != 400 {
 			t.Fatalf("%s: %d", q, rec.Code)
 		}
