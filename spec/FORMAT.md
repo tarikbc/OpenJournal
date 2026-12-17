@@ -204,14 +204,14 @@ When `more` is true, the client requests again with `since=cursor`.
 ### Feed id
 
 `GET /v1/changes` and `PUT /v1/entries/{id}` return `feedId`: 32 lowercase hex characters that name this change feed.
-The server makes it once, for a new database. Every nightly snapshot gets a new random feed id, so a server that was
-restored from any snapshot (or reset) returns a feed id that no client has stored. After a restore the server's `seq`
+The server makes it once, for a new database. Every nightly snapshot has no feed id: when a server opens a restored snapshot it makes a new random one, every time, so a server that was
+restored from any snapshot (even the same one twice, or reset) returns a feed id that no client has stored. After a restore the server's `seq`
 values go back, so a stored cursor is no longer valid, and entries saved after the snapshot are missing on the server.
 
 Client rule: the client stores the feed id together with its cursor.
 If `feedId` differs from the one the client stored, the server was restored or reset: set the cursor to 0, pull everything, then re-push the stored sealed blob of every local entry that the server lacks or holds at a lower revision (at the entry's own revision). Clients send base revision + 1 for normal edits.
 The client stores the new feed id only after this re-push. If the feed id changes between two pages of one pull, the
-client starts the pull again from 0.
+client starts the pull again from 0 (the Swift client throws `OpenJournalAPIError.feedChanged` for this).
 
 ### PUT /v1/attachments/{id}
 

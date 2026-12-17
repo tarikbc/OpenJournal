@@ -9,8 +9,6 @@ import (
 	"sort"
 	"strings"
 	"time"
-
-	"github.com/tarikbc/openjournal/server/internal/codes"
 )
 
 var snapshotName = regexp.MustCompile(`^openjournal-\d{4}-\d{2}-\d{2}\.sqlite$`)
@@ -33,7 +31,7 @@ func (s *Store) Snapshot(dir string, now time.Time, keep int) (string, error) {
 		os.Remove(tmp)
 		return "", fmt.Errorf("snapshot: %w", err)
 	}
-	if err := newFeedID(tmp); err != nil {
+	if err := dropFeedID(tmp); err != nil {
 		os.Remove(tmp)
 		return "", fmt.Errorf("snapshot feed id: %w", err)
 	}
@@ -44,21 +42,18 @@ func (s *Store) Snapshot(dir string, now time.Time, keep int) (string, error) {
 	return final, pruneSnapshots(dir, keep)
 }
 
-// newFeedID gives the snapshot copy at path a new random feed id, so a server
-// restored from it reports a feed id that no client has seen. The copy uses a
-// rollback journal, so no -wal or -shm file stays next to it.
-func newFeedID(path string) error {
+// dropFeedID removes the feed id from the snapshot copy at path. Open makes a
+// new random id when it finds none, so every restore of a snapshot (even two
+// restores of the same file) reports a feed id that no client has seen. The copy
+// uses a rollback journal, so no -wal or -shm file stays next to it.
+func dropFeedID(path string) error {
 	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=journal_mode(DELETE)")
 	if err != nil {
 		return err
 	}
 	defer db.Close()
-	res, err := db.Exec(`UPDATE meta SET value = ? WHERE key = 'feed_id'`, codes.NewID())
-	if err != nil {
+	if _, err := db.Exec(`DELETE FROM meta WHERE key = 'feed_id'`); err != nil {
 		return err
-	}
-	if n, err := res.RowsAffected(); err != nil || n != 1 {
-		return fmt.Errorf("feed id row missing (%d rows, %v)", n, err)
 	}
 	return db.Close()
 }

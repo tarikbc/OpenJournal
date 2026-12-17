@@ -75,6 +75,8 @@ public enum OpenJournalAPIError: Error, Equatable, Sendable {
     case badRequest
     /// The server answered with a status this client does not map (including non-JSON 404 and 405).
     case http(Int)
-    /// The response was not HTTP, the change feed did not advance, or its feed id changed between pages.
+    /// The response was not HTTP, or the change feed did not advance.
     case invalidResponse
+    /// The feed id changed between pages: the server was restored or reset during the pull. Restart the pull.
+    case feedChanged
 }

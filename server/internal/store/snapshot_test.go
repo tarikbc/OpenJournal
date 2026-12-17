@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/tarikbc/openjournal/server/internal/store"
 )
 
 func countEntries(t *testing.T, path string) int {
@@ -86,15 +88,38 @@ func TestSnapshotGetsNewFeedID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
-	var snap string
-	if err := db.QueryRow(`SELECT value FROM meta WHERE key = 'feed_id'`).Scan(&snap); err != nil {
+	var n int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM meta WHERE key = 'feed_id'`).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
-	if !feedIDRe.MatchString(snap) || snap == live {
-		t.Fatalf("snapshot feed id %q, live %q: restoring it must change the feed id", snap, live)
+	db.Close()
+	if n != 0 {
+		t.Fatalf("snapshot keeps %d feed_id rows, want none", n)
 	}
 	if now, err := st.FeedID(); err != nil || now != live {
 		t.Fatalf("live feed id changed: %q -> %q (err=%v)", live, now, err)
+	}
+
+	// Every restore (Open on a copy) makes a new random id.
+	seen := map[string]bool{live: true}
+	for i := 0; i < 2; i++ {
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cp := filepath.Join(t.TempDir(), "restored.sqlite")
+		if err := os.WriteFile(cp, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		r, err := store.Open(cp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		id, err := r.FeedID()
+		r.Close()
+		if err != nil || !feedIDRe.MatchString(id) || seen[id] {
+			t.Fatalf("restore %d: feed id %q (err=%v), want a new id; seen %v", i, id, err, seen)
+		}
+		seen[id] = true
 	}
 }

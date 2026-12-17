@@ -160,7 +160,7 @@ extension StubbedNetworkTests {
         #expect(StubURLProtocol.requests.count == 1)
     }
 
-    @Test func allChangesStopsWhenFeedIDChanges() async throws {
+    @Test func allChangesFeedChangeIsDistinct() async throws {
         // A restore between two pages would mix two feeds: the sync must start again.
         let session = StubURLProtocol.install { req in
             let q = URLComponents(url: req.url, resolvingAgainstBaseURL: false)!.queryItems ?? []
@@ -171,7 +171,7 @@ extension StubbedNetworkTests {
             return StubResponse(status: 200, json: page)
         }
         let client = OpenJournalClient(baseURL: base, token: "t", session: session)
-        await #expect(throws: OpenJournalAPIError.invalidResponse) { _ = try await client.allChanges(since: 0) }
+        await #expect(throws: OpenJournalAPIError.feedChanged) { _ = try await client.allChanges(since: 0) }
         #expect(StubURLProtocol.requests.count == 2)
     }
 

@@ -85,7 +85,7 @@ func Open(path string) (*Store, error) {
 }
 
 // FeedID returns the id of this change feed: 32 lowercase hex characters. It is
-// made once per database, and every snapshot gets a new one, so a server that was
+// made once per database, and a snapshot carries none (Open makes a new one on restore), so a server that was
 // restored from a snapshot (or reset) reports a feed id its clients do not know.
 func (s *Store) FeedID() (string, error) {
 	var id string

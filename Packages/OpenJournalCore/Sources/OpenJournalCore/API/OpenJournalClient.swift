@@ -53,14 +53,14 @@ public actor OpenJournalClient {
     }
 
     /// Follows `more` until the feed ends. Every version the server returns is kept, in `seq` order.
-    /// Throws `invalidResponse` if the feed id changes between pages (a restore during the sync).
+    /// Throws `feedChanged` if the feed id changes between pages (a restore during the sync).
     public func allChanges(since: Int64) async throws -> (changes: [Change], cursor: Int64, feedId: String) {
         var all: [Change] = []
         var cursor = since
         var feedId: String?
         while true {
             let page = try await changes(since: cursor)
-            guard feedId == nil || feedId == page.feedId else { throw OpenJournalAPIError.invalidResponse }
+            guard feedId == nil || feedId == page.feedId else { throw OpenJournalAPIError.feedChanged }
             feedId = page.feedId
             all += page.changes
             guard page.more else { return (all, page.cursor, page.feedId) }
