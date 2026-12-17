@@ -68,6 +68,22 @@ func TestEntryRevisionMustGrow(t *testing.T) {
 	}
 }
 
+func TestEntryRetryIsIdempotent(t *testing.T) {
+	h, st := newAPI(t)
+	tok := pairedToken(t, st)
+	want := `{"feedId":"` + feedID(t, st) + `","revision":1,"seq":1}`
+	for i := 0; i < 2; i++ {
+		rec := do(h, "PUT", "/v1/entries/"+entryID, putBody(1, []byte("sealed")), tok)
+		if rec.Code != 200 || strings.TrimSpace(rec.Body.String()) != want {
+			t.Fatalf("put %d: %d %s", i, rec.Code, rec.Body)
+		}
+	}
+	rec := do(h, "PUT", "/v1/entries/"+entryID, putBody(1, []byte("sealed2")), tok)
+	if rec.Code != 409 || strings.TrimSpace(rec.Body.String()) != `{"currentRevision":1,"error":"conflict"}` {
+		t.Fatalf("other blob: %d %s", rec.Code, rec.Body)
+	}
+}
+
 func TestFeedIDStableAcrossResponses(t *testing.T) {
 	h, st := newAPI(t)
 	tok := pairedToken(t, st)

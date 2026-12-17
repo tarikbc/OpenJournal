@@ -24,9 +24,11 @@ type Change struct {
 
 // PutEntry stores blob as a new revision of entry id and returns its new change
 // sequence number. Only revision > current is accepted (current is 0 for a new
-// id), so a device can re-push its own newer revision after a restore. The
-// connection uses immediate write transactions, so the revision check and the
-// seq assignment cannot interleave with another writer.
+// id), so a device can re-push its own newer revision after a restore. A retry
+// of the stored revision with a byte-identical blob (a lost response) returns
+// the stored seq and changes nothing. The connection uses immediate write
+// transactions, so the revision check and the seq assignment cannot interleave
+// with another writer.
 func (s *Store) PutEntry(id string, revision uint64, blob []byte, now time.Time) (int64, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -35,9 +37,16 @@ func (s *Store) PutEntry(id string, revision uint64, blob []byte, now time.Time)
 	defer tx.Rollback()
 
 	var current uint64
-	err = tx.QueryRow(`SELECT revision FROM entries WHERE id = ?`, id).Scan(&current)
+	var currentSeq int64
+	var same bool
+	// The stored blob is compared only for a retry of the stored revision.
+	err = tx.QueryRow(`SELECT revision, seq, CASE WHEN revision = ? THEN blob = ? ELSE 0 END FROM entries WHERE id = ?`,
+		revision, blob, id).Scan(&current, &currentSeq, &same)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return 0, err
+	}
+	if revision == current && same {
+		return currentSeq, nil // sealed blobs have a random nonce, so only a retry repeats one
 	}
 	if revision <= current {
 		return 0, &ConflictError{Current: current}

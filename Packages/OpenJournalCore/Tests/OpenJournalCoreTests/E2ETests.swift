@@ -47,8 +47,12 @@ private let e2eURL = ProcessInfo.processInfo.environment["OJ_E2E_URL"]
         #expect(change.revision == 1)
         #expect(try EntryCipher.open(change.blob, id: id, revision: change.revision, key: key) == payload)
 
+        // A retry of the same request (a lost response) gets the same answer.
+        #expect(try await client.putEntry(id: id, revision: 1, blob: blob) == put)
+        // Another blob at the same revision is a conflict.
+        let other = try EntryCipher.seal(payload, id: id, revision: 1, key: key)
         await #expect(throws: OpenJournalAPIError.conflict(currentRevision: 1)) {
-            _ = try await client.putEntry(id: id, revision: 1, blob: blob)
+            _ = try await client.putEntry(id: id, revision: 1, blob: other)
         }
 
         let attachmentID = UUID()
@@ -57,6 +61,8 @@ private let e2eURL = ProcessInfo.processInfo.environment["OJ_E2E_URL"]
             data, key: key.symmetricKey, keyVersion: key.keyVersion, kind: .attachment,
             id: attachmentID.uuidString.lowercased(), revision: 0)
         try await client.putAttachment(id: attachmentID, data: sealed)
+        // A retry of an attachment upload: the attachment is already stored.
+        await #expect(throws: OpenJournalAPIError.exists) { try await client.putAttachment(id: attachmentID, data: sealed) }
         let back = try await client.attachment(id: attachmentID)
         #expect(back == sealed)
         #expect(

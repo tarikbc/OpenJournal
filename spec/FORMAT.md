@@ -181,7 +181,10 @@ Revision rule: `revision` must be greater than the current revision. A new id ma
 Clients send base revision + 1 for normal edits. A higher revision is accepted so that a device can re-push its own
 revision after a restore (see "Feed id").
 Success: `200 {"feedId":"<32 hex>","revision":N,"seq":S}`. `seq` is the new change sequence number.
-Wrong revision: `409 {"error":"conflict","currentRevision":M}` (M is 0 for an unknown id).
+Retry: if `revision` equals the current revision and `blob` is byte-identical to the stored blob, the request is a
+retry after a lost response. The server changes nothing and returns `200` with the stored `revision`, `seq` and `feedId`.
+A sealed blob has a random nonce, so only a retry sends the same blob again.
+Wrong revision (lower, or equal with a different blob): `409 {"error":"conflict","currentRevision":M}` (M is 0 for an unknown id).
 Blob over 1 MiB: `413 too_large`.
 
 ### GET /v1/changes?since=S&limit=L
@@ -209,6 +212,8 @@ client starts the pull again from 0.
 
 Body: the raw sealed attachment bytes (the content type is not checked). Create-once.
 Success: `201` with an empty body. Existing id: `409 exists`. Over 50 MiB: `413 too_large`. Empty body: `400 bad_request`.
+Retry: attachment ids are random UUIDs, and the server stores an attachment only when the whole body arrived.
+So `409 exists` on a retry of an upload with the same id means that the attachment is already stored.
 
 ### GET /v1/attachments/{id}
 

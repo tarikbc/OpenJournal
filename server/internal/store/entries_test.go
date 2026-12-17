@@ -51,6 +51,37 @@ func TestPutEntryRevisionRule(t *testing.T) {
 	}
 }
 
+func TestPutEntryIdempotentRetry(t *testing.T) {
+	st := openTemp(t)
+	id := "6f1c2c1e-6a7b-4c58-9a51-1f8f0a3b9d10"
+	now := time.Now()
+	s1, err := st.PutEntry(id, 1, []byte("sealed-1"), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The response was lost and the client sends the same request again.
+	if seq, err := st.PutEntry(id, 1, []byte("sealed-1"), now); err != nil || seq != s1 {
+		t.Fatalf("retry: seq %d (want %d) err %v", seq, s1, err)
+	}
+	if changes, _, _, _ := st.Changes(0, 10); len(changes) != 1 || changes[0].Seq != s1 {
+		t.Fatalf("retry changed the feed: %+v", changes)
+	}
+	if _, err := st.PutEntry(id, 1, []byte("sealed-other"), now); !isConflict(err, 1) {
+		t.Fatalf("other blob at the same revision: %v", err)
+	}
+	s2, err := st.PutEntry(id, 2, []byte("sealed-2"), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A retry of an older revision is a conflict, even with the old blob.
+	if _, err := st.PutEntry(id, 1, []byte("sealed-1"), now); !isConflict(err, 2) {
+		t.Fatalf("old retry: %v", err)
+	}
+	if seq, err := st.PutEntry(id, 2, []byte("sealed-2"), now); err != nil || seq != s2 {
+		t.Fatalf("retry 2: seq %d (want %d) err %v", seq, s2, err)
+	}
+}
+
 func TestPutEntryConcurrentSameRevision(t *testing.T) {
 	st := openTemp(t)
 	id := "6f1c2c1e-6a7b-4c58-9a51-1f8f0a3b9d10"
