@@ -86,6 +86,7 @@ func (s *Store) Changes(since int64, limit int) (changes []Change, cursor int64,
 	}
 	var total int64
 	var seen int
+	full := false // once set, the page is closed: it must stay a contiguous seq range
 	for rows.Next() {
 		var c Change
 		var size int64
@@ -94,9 +95,11 @@ func (s *Store) Changes(since int64, limit int) (changes []Change, cursor int64,
 			return nil, 0, false, err
 		}
 		seen++
-		if len(changes) < limit && (len(changes) == 0 || total+size <= maxChangesBytes) {
+		if !full && len(changes) < limit && (len(changes) == 0 || total+size <= maxChangesBytes) {
 			total += size
 			changes = append(changes, c)
+		} else {
+			full = true
 		}
 	}
 	err = rows.Err()

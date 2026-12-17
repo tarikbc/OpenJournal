@@ -194,3 +194,45 @@ func TestChangesRejectsBadLimit(t *testing.T) {
 		}
 	}
 }
+
+func TestChangesByteBudgetMixedSizes(t *testing.T) {
+	st := openTemp(t)
+	sizes := []int{5 << 20, 5 << 20, 1 << 20}
+	ids := make([]string, len(sizes))
+	for i, n := range sizes {
+		ids[i] = fmt.Sprintf("00000000-0000-4000-8000-%012d", i+1)
+		if _, err := st.PutEntry(ids[i], 1, make([]byte, n), time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Budget is 8 MiB: page 1 is row 1 only (row 2 does not fit). Page 2 is
+	// rows 2 and 3 (5 + 1 MiB fits). A smaller later row must never be taken
+	// while an earlier row is skipped.
+	want := [][]string{{ids[0]}, {ids[1], ids[2]}}
+	wantMore := []bool{true, false}
+	var cursor int64
+	for p := range want {
+		page, next, more, err := st.Changes(cursor, 200)
+		if err != nil {
+			t.Fatalf("page %d: %v", p, err)
+		}
+		if more != wantMore[p] || len(page) != len(want[p]) {
+			t.Fatalf("page %d: %d rows more=%v", p, len(page), more)
+		}
+		for i, c := range page {
+			if c.ID != want[p][i] || len(c.Blob) != sizes[indexOf(ids, c.ID)] {
+				t.Fatalf("page %d row %d: id %s blob %d", p, i, c.ID, len(c.Blob))
+			}
+		}
+		cursor = next
+	}
+}
+
+func indexOf(ids []string, id string) int {
+	for i, v := range ids {
+		if v == id {
+			return i
+		}
+	}
+	return -1
+}
