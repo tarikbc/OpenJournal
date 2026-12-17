@@ -65,7 +65,7 @@ The keyring JSON is `{"keyVersion":1,"wrapped":"<standard base64 of the blob>"}`
 Run `cd spec/vectors && go run ./gen > vectors-v1.json` to regenerate. Byte fields are standard base64.
 Vectors: `entry` (revision 3), `attachment` (revision 0, 1000 bytes of 0x42), `entry-large` (revision 1234567890123,
 key version 0x01020304, nonce 0xc0..0xcb, plaintext `{"n":1234567890123}`; it pins the decimal revision in the AAD
-and the big-endian key version in the header), and the keyring wraps (key versions 1 and 3), and the recovery key text.
+and the big-endian key version in the header), the keyring wraps (key versions 1 and 3), and the recovery key text.
 Blob vectors use key bytes 0x00..0x1f.
 
 ## 2. Payload JSON
