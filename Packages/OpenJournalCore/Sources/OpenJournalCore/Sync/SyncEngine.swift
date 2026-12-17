@@ -67,10 +67,10 @@ public actor SyncEngine {
 
         var report = SyncReport()
         try await pull(key: key, into: &report)
-        let conflicted = try await pushDirty(into: &report)
+        let conflicted = try await pushDirty(key: key, into: &report)
         if !conflicted.isEmpty {
             try await pull(key: key, into: &report)
-            for id in try await pushDirty(into: &report) { report.reject(id) }
+            for id in try await pushDirty(key: key, into: &report) { report.reject(id) }
         }
         return report
     }
@@ -210,20 +210,21 @@ public actor SyncEngine {
 
     // MARK: Push
 
-    /// Pushes every dirty entry once, in id order, at its own revision. Returns the ids refused with a conflict.
-    /// Entries that must not or cannot be sent go to `report.rejected` and the push goes on with the next id:
-    /// a record whose `unreadableRevision` is above its base (never pushed over a server version this app
-    /// cannot read), `.tooLarge` and `.badRequest`. Ids already rejected in this sync are skipped.
-    /// Transport and auth errors stop the push and are rethrown; entries not yet pushed stay dirty.
-    private func pushDirty(into report: inout SyncReport) async throws -> [UUID] {
+    /// Pushes every dirty entry once, in id order, at revision `baseRevision + 1`. Returns the ids refused with
+    /// a conflict. Entries that must not or cannot be sent go to `report.rejected` and the push goes on with the
+    /// next id: a record whose `unreadableRevision` is above its base (never pushed over a server version this
+    /// app cannot read), a local version that does not open, `.tooLarge` and `.badRequest`. Ids already
+    /// rejected in this sync are skipped. Transport and auth errors stop the push and are rethrown; entries
+    /// not yet pushed stay dirty.
+    private func pushDirty(key: JournalKey, into report: inout SyncReport) async throws -> [UUID] {
         var conflicted: [UUID] = []
         for id in await store.dirtyIDs().sorted(by: { $0.uuidString < $1.uuidString })
         where !report.rejected.contains(id) {
             let pending: Pending
-            switch try await Self.pending(id, store: store) {
+            switch try await Self.pending(id, key: key, store: store) {
             case nil:
                 continue
-            case .blocked?:
+            case .blocked?, .unopenable?:
                 report.reject(id)
                 continue
             case .ready(let ready)?:
@@ -253,14 +254,36 @@ public actor SyncEngine {
         case ready(Pending)
         /// The server holds a newer revision this app cannot read; this edit does not build on it.
         case blocked
+        /// The local version does not open, so it cannot be sealed again at `baseRevision + 1`.
+        case unopenable
     }
 
-    /// Reads revision and blob in one step, so they always belong together.
-    private static func pending(_ id: UUID, store: isolated LocalStore) throws -> PushState? {
-        guard let record = store.record(id), record.dirty else { return nil }
+    /// Picks what to push, in one store step. The revision is always `baseRevision + 1` (spec/FORMAT.md:
+    /// clients send base + 1): the server only checks "greater than current", so a higher local revision
+    /// would be accepted over another device's edit pushed after our pull, and that edit would be lost.
+    /// A record edited more than once (revision above base + 1) is sealed again at base + 1 and stored
+    /// (still dirty, base unchanged) before it is sent, so a retry sends the same bytes. Local revisions stay
+    /// unique: a revision above base + 1 was never sent, because every push goes out at base + 1.
+    private static func pending(_ id: UUID, key: JournalKey, store: isolated LocalStore) throws -> PushState? {
+        guard let record = store.record(id), record.dirty, let blob = try store.blob(id) else { return nil }
         if let unreadable = record.unreadableRevision, unreadable > record.baseRevision { return .blocked }
-        guard let blob = try store.blob(id) else { return nil }
-        return .ready(Pending(revision: record.revision, blob: blob))
+        let revision = record.baseRevision + 1
+        if record.revision == revision { return .ready(Pending(revision: revision, blob: blob)) }
+        guard let resealed = try? reseal(blob, id: id, from: record.revision, to: revision, key: key) else {
+            return .unopenable
+        }
+        try store.put(id: id, revision: revision, baseRevision: record.baseRevision, blob: resealed, dirty: true)
+        return .ready(Pending(revision: revision, blob: resealed))
+    }
+
+    /// Seals the same payload bytes again at another revision (the revision is part of the blob's AAD).
+    /// The plaintext is not decoded, so nothing in it can change.
+    private static func reseal(_ blob: Data, id: UUID, from: UInt64, to: UInt64, key: JournalKey) throws -> Data {
+        try checkKeyVersion(of: blob, key: key)
+        let aadID = id.uuidString.lowercased()
+        let payload = try SealedBlob.open(blob, key: key.symmetricKey, kind: .entry, id: aadID, revision: from)
+        return try SealedBlob.seal(
+            payload, key: key.symmetricKey, keyVersion: key.keyVersion, kind: .entry, id: aadID, revision: to)
     }
 
     /// Marks the entry clean if it still holds the pushed revision and blob. If a local edit landed during
