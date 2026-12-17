@@ -71,14 +71,18 @@ public actor OpenJournalClient {
     }
 
     /// Returns the new change sequence number and the feed id.
+    /// Throws `tooLarge` without sending if `blob` is over `OpenJournalLimits.maxEntryBlobBytes`.
     public func putEntry(id: UUID, revision: UInt64, blob: Data) async throws -> PutResult {
+        guard blob.count <= OpenJournalLimits.maxEntryBlobBytes else { throw OpenJournalAPIError.tooLarge }
         struct Request: Encodable { let revision: UInt64; let blob: Data }
         let body = try JSONEncoder().encode(Request(revision: revision, blob: blob))
         let (data, _) = try await send("PUT", "/v1/entries/\(Self.wireID(id))", body: body)
         return try JSONDecoder().decode(PutResult.self, from: data)
     }
 
+    /// Throws `tooLarge` without sending if `data` is over `OpenJournalLimits.maxAttachmentBytes`.
     public func putAttachment(id: UUID, data: Data) async throws {
+        guard data.count <= OpenJournalLimits.maxAttachmentBytes else { throw OpenJournalAPIError.tooLarge }
         _ = try await send(
             "PUT", "/v1/attachments/\(Self.wireID(id))", body: data, contentType: "application/octet-stream")
     }

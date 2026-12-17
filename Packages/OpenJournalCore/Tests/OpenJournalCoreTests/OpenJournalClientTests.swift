@@ -67,6 +67,29 @@ extension StubbedNetworkTests {
         #expect(StubURLProtocol.requests[0].url.absoluteString == "https://h/openjournal/v1/changes?since=3&limit=200")
     }
 
+    @Test func limitsMatchTheServer() {
+        #expect(OpenJournalLimits.maxEntryBlobBytes == 1 << 20)
+        #expect(OpenJournalLimits.maxAttachmentBytes == 50 << 20)
+        #expect(OpenJournalLimits.maxJSONBodyBytes == 2 << 20)
+    }
+
+    @Test func oversizedUploadsFailBeforeSending() async throws {
+        let session = StubURLProtocol.install { _ in
+            StubResponse(status: 200, json: #"{"feedId":"0123456789abcdef0123456789abcdef","revision":1,"seq":1}"#)
+        }
+        let client = OpenJournalClient(baseURL: base, token: "t", session: session)
+        await #expect(throws: OpenJournalAPIError.tooLarge) {
+            _ = try await client.putEntry(id: UUID(), revision: 1, blob: Data(count: OpenJournalLimits.maxEntryBlobBytes + 1))
+        }
+        await #expect(throws: OpenJournalAPIError.tooLarge) {
+            try await client.putAttachment(id: UUID(), data: Data(count: OpenJournalLimits.maxAttachmentBytes + 1))
+        }
+        #expect(StubURLProtocol.requests.isEmpty)
+        // A blob of exactly the limit is sent.
+        _ = try await client.putEntry(id: UUID(), revision: 1, blob: Data(count: OpenJournalLimits.maxEntryBlobBytes))
+        #expect(StubURLProtocol.requests.count == 1)
+    }
+
     @Test func keyringNotFoundIsNil() async throws {
         let session = StubURLProtocol.install { _ in StubResponse(status: 404, json: #"{"error":"not_found"}"#) }
         let client = OpenJournalClient(baseURL: base, token: "t", session: session)

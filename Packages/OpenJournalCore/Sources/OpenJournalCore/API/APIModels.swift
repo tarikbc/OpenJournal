@@ -54,6 +54,16 @@ public struct PutResult: Equatable, Sendable, Decodable {
     }
 }
 
+/// The server's size limits (spec/FORMAT.md section 3). Larger requests get `413 too_large`.
+public enum OpenJournalLimits {
+    /// The largest sealed entry blob.
+    public static let maxEntryBlobBytes = 1 << 20
+    /// The largest sealed attachment.
+    public static let maxAttachmentBytes = 50 << 20
+    /// The largest JSON request body.
+    public static let maxJSONBodyBytes = 2 << 20
+}
+
 public enum OpenJournalAPIError: Error, Equatable, Sendable {
     case unauthorized
     case invalidInvite
