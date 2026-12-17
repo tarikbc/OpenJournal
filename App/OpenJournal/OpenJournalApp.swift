@@ -6,7 +6,6 @@ struct OpenJournalApp: App {
         WindowGroup {
             Text("OpenJournal")
                 .font(.largeTitle)
-                .tint(Color.accentColor)
         }
     }
 }
