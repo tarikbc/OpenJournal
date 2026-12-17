@@ -43,20 +43,22 @@ func TestPutEntryConcurrentSameRevision(t *testing.T) {
 	id := "6f1c2c1e-6a7b-4c58-9a51-1f8f0a3b9d10"
 	const n = 20
 	errs := make([]error, n)
+	seqs := make([]int64, n)
 	var wg sync.WaitGroup
 	for i := 0; i < n; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_, errs[i] = st.PutEntry(id, 1, []byte(fmt.Sprintf("blob-%d", i)), time.Now())
+			seqs[i], errs[i] = st.PutEntry(id, 1, []byte(fmt.Sprintf("blob-%d", i)), time.Now())
 		}()
 	}
 	wg.Wait()
-	ok := 0
-	for _, err := range errs {
+	ok, winner := 0, -1
+	for i, err := range errs {
 		switch {
 		case err == nil:
 			ok++
+			winner = i
 		case isConflict(err, 1):
 		default:
 			t.Fatalf("unexpected error: %v", err)
@@ -68,6 +70,12 @@ func TestPutEntryConcurrentSameRevision(t *testing.T) {
 	changes, _, more, err := st.Changes(0, 100)
 	if err != nil || more || len(changes) != 1 || changes[0].Revision != 1 {
 		t.Fatalf("changes: %+v more=%v err=%v", changes, more, err)
+	}
+	if want := fmt.Sprintf("blob-%d", winner); string(changes[0].Blob) != want {
+		t.Fatalf("stored blob %q, want winner's %q", changes[0].Blob, want)
+	}
+	if changes[0].Seq != seqs[winner] {
+		t.Fatalf("seq %d, want %d", changes[0].Seq, seqs[winner])
 	}
 }
 
@@ -136,5 +144,53 @@ func TestChangesEmptyKeepsCursor(t *testing.T) {
 	changes, cursor, more, err := st.Changes(7, 10)
 	if err != nil || len(changes) != 0 || cursor != 7 || more {
 		t.Fatalf("%v %d %v %v", changes, cursor, more, err)
+	}
+}
+
+func TestChangesByteBudget(t *testing.T) {
+	st := openTemp(t)
+	big := make([]byte, 3<<20)
+	for i := 1; i <= 5; i++ {
+		if _, err := st.PutEntry(fmt.Sprintf("00000000-0000-4000-8000-%012d", i), 1, big, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	page, cursor, more, err := st.Changes(0, 200)
+	if err != nil || len(page) != 2 || !more {
+		t.Fatalf("first page: %d more=%v err=%v", len(page), more, err)
+	}
+	seen := map[string]bool{page[0].ID: true, page[1].ID: true}
+	for more {
+		page, cursor, more, err = st.Changes(cursor, 200)
+		if err != nil || len(page) == 0 {
+			t.Fatalf("page: %d err=%v", len(page), err)
+		}
+		for _, c := range page {
+			if seen[c.ID] {
+				t.Fatalf("%s returned twice", c.ID)
+			}
+			seen[c.ID] = true
+		}
+	}
+	if len(seen) != 5 {
+		t.Fatalf("saw %d entries, want 5", len(seen))
+	}
+
+	st2 := openTemp(t)
+	if _, err := st2.PutEntry("00000000-0000-4000-8000-000000000001", 1, make([]byte, 1<<20), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	page, _, more, err = st2.Changes(0, 200)
+	if err != nil || len(page) != 1 || more {
+		t.Fatalf("1 MiB page: %d more=%v err=%v", len(page), more, err)
+	}
+}
+
+func TestChangesRejectsBadLimit(t *testing.T) {
+	st := openTemp(t)
+	for _, limit := range []int{0, -1} {
+		if _, _, _, err := st.Changes(0, limit); err == nil {
+			t.Fatalf("limit %d accepted", limit)
+		}
 	}
 }

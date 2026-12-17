@@ -59,32 +59,79 @@ func (s *Store) PutEntry(id string, revision uint64, blob []byte, now time.Time)
 	return seq, nil
 }
 
-// Changes returns up to limit entry versions with seq > since, ordered by seq.
+// maxChangesBytes is the blob-byte budget of one Changes page. A page always
+// holds at least one row, so a single large blob still gets through.
+const maxChangesBytes = 8 << 20
+
+// Changes returns up to limit entry versions with seq > since, ordered by seq,
+// and at most maxChangesBytes of blob data (but always at least one row).
 // cursor is the last returned seq, or since when nothing is returned. more is
 // true when further rows exist beyond the returned page.
 func (s *Store) Changes(since int64, limit int) (changes []Change, cursor int64, more bool, err error) {
-	rows, err := s.db.Query(
-		`SELECT id, revision, seq, blob FROM entries WHERE seq > ? ORDER BY seq LIMIT ?`, since, limit+1)
+	if limit < 1 {
+		return nil, 0, false, errors.New("limit must be at least 1")
+	}
+	// One transaction keeps the metadata pass and the blob pass consistent.
+	tx, err := s.db.Begin()
 	if err != nil {
 		return nil, 0, false, err
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var c Change
-		if err := rows.Scan(&c.ID, &c.Revision, &c.Seq, &c.Blob); err != nil {
-			return nil, 0, false, err
-		}
-		changes = append(changes, c)
-	}
-	if err := rows.Err(); err != nil {
+	defer tx.Rollback()
+
+	// Pass 1: metadata only (no blobs), one row past limit to detect more.
+	rows, err := tx.Query(
+		`SELECT id, revision, seq, length(blob) FROM entries WHERE seq > ? ORDER BY seq LIMIT ?`, since, limit+1)
+	if err != nil {
 		return nil, 0, false, err
 	}
-	if len(changes) > limit {
-		changes, more = changes[:limit], true
+	var total int64
+	var seen int
+	for rows.Next() {
+		var c Change
+		var size int64
+		if err := rows.Scan(&c.ID, &c.Revision, &c.Seq, &size); err != nil {
+			rows.Close()
+			return nil, 0, false, err
+		}
+		seen++
+		if len(changes) < limit && (len(changes) == 0 || total+size <= maxChangesBytes) {
+			total += size
+			changes = append(changes, c)
+		}
 	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return nil, 0, false, err
+	}
+	more = seen > len(changes)
 	cursor = since
-	if len(changes) > 0 {
-		cursor = changes[len(changes)-1].Seq
+	if len(changes) == 0 {
+		return nil, cursor, false, nil
+	}
+	cursor = changes[len(changes)-1].Seq
+
+	// Pass 2: blobs for the chosen page only.
+	brows, err := tx.Query(`SELECT blob FROM entries WHERE seq > ? AND seq <= ? ORDER BY seq`, since, cursor)
+	if err != nil {
+		return nil, 0, false, err
+	}
+	defer brows.Close()
+	i := 0
+	for brows.Next() {
+		if i >= len(changes) {
+			return nil, 0, false, errors.New("change feed changed during read")
+		}
+		if err := brows.Scan(&changes[i].Blob); err != nil {
+			return nil, 0, false, err
+		}
+		i++
+	}
+	if err := brows.Err(); err != nil {
+		return nil, 0, false, err
+	}
+	if i != len(changes) {
+		return nil, 0, false, errors.New("change feed changed during read")
 	}
 	return changes, cursor, more, nil
 }
