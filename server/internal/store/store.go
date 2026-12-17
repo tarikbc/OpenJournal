@@ -1,5 +1,58 @@
 // Package store holds the persistent state of the OpenJournal server.
 package store
 
-// Store is the server database handle. It is filled in by a later task.
-type Store struct{}
+import (
+	"database/sql"
+	"errors"
+	"fmt"
+
+	_ "modernc.org/sqlite" // CGO-free SQLite driver, registers "sqlite"
+)
+
+var (
+	ErrInviteInvalid = errors.New("invite invalid")
+	ErrUnauthorized  = errors.New("unauthorized")
+	ErrNotFound      = errors.New("not found")
+)
+
+// schema lists the CREATE TABLE statements run by Open. Later tasks append their tables.
+var schema = []string{
+	`CREATE TABLE IF NOT EXISTS devices (
+		id TEXT PRIMARY KEY,
+		name TEXT NOT NULL,
+		token_hash BLOB UNIQUE NOT NULL,
+		created_at INTEGER,
+		last_seen_at INTEGER,
+		revoked_at INTEGER)`,
+	`CREATE TABLE IF NOT EXISTS invites (
+		code_hash BLOB PRIMARY KEY,
+		created_at INTEGER,
+		expires_at INTEGER,
+		used_at INTEGER)`,
+	`CREATE TABLE IF NOT EXISTS pair_failures (at INTEGER)`,
+}
+
+// Store is the server database handle.
+type Store struct {
+	db *sql.DB
+}
+
+// Open opens (and creates, if needed) the SQLite database at path.
+func Open(path string) (*Store, error) {
+	dsn := "file:" + path + "?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)"
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	for _, stmt := range schema {
+		if _, err := db.Exec(stmt); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("create schema: %w", err)
+		}
+	}
+	return &Store{db: db}, nil
+}
+
+// Close closes the database.
+func (s *Store) Close() error { return s.db.Close() }

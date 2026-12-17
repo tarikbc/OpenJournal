@@ -18,7 +18,8 @@ func New(st *store.Store, version string) http.Handler {
 	s := &server{store: st, version: version}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/health", s.health)
-	return mux
+	mux.HandleFunc("POST /v1/pair", s.pair)
+	return s.auth(mux)
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
