@@ -31,8 +31,14 @@ struct Vectors: Decodable {
         let expected: Data
     }
 
+    struct Recovery: Decodable {
+        let bytes: Data
+        let text: String
+    }
+
     let blobs: [Blob]
-    let keyring: Keyring
+    let recovery: Recovery
+    let keyrings: [Keyring]
 
     static func load() throws -> Vectors {
         // Tests/OpenJournalCoreTests/Vectors.swift -> repository root is four levels up from the folder.

@@ -24,7 +24,9 @@ private let testKey = SymmetricKey(data: Data((0..<32).map { UInt8($0) }))
 
 @Test func keyringVectorHeaderIsReadable() throws {
     let v = try Vectors.load()
-    #expect(try SealedBlob.keyVersion(of: v.keyring.expected) == v.keyring.keyVersion)
+    for keyring in v.keyrings {
+        #expect(try SealedBlob.keyVersion(of: keyring.expected) == keyring.keyVersion)
+    }
 }
 
 @Test func wrongRevisionFails() throws {

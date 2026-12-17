@@ -36,14 +36,21 @@ HKDF-SHA256(IKM = 32 recovery bytes,
 
 The owner writes down 32 random recovery bytes as text.
 
-- Bytes: the 32 key bytes, then the first 2 bytes of SHA-256 of the key bytes. That is 34 bytes (272 bits).
-- Alphabet: Crockford Base32, `0123456789ABCDEFGHJKMNPQRSTVWXYZ`, no `=` padding. This gives 55 symbols (275 bits).
+- Bytes: the 32 key bytes, then a 2-byte checksum (big-endian). That is 34 bytes (272 bits).
+- Checksum: CRC-16/CCITT-FALSE over the 32 key bytes. Polynomial 0x1021, init 0xFFFF, no input or output reflection, xorout 0x0000.
+  Check value: the CRC of ASCII `123456789` is 0x29B1.
+- Alphabet: Crockford Base32, `0123456789ABCDEFGHJKMNPQRSTVWXYZ`, no `=` padding.
+  Bit order is most significant bit first, as in RFC 4648 base32, but with this alphabet. This gives 55 symbols (275 bits).
 - The last symbol holds 2 data bits and 3 padding bits. The padding bits must be zero.
 - Display: groups of 5 symbols joined by `-` (11 groups).
-- Parsing: uppercase the text. Drop spaces, dashes and line breaks. Read `O` as `0`, and `I` and `L` as `1`.
-  Any other character outside the alphabet (for example `U`) is an invalid character.
+- Parsing: uppercase the text. Ignore whitespace (any Unicode whitespace, including `\r\n` and no-break space) and dashes.
+  Read `O` as `0`, and `I` and `L` as `1`. Any other character outside the alphabet (for example `U`) is an invalid character.
   A length other than 55 is an invalid length. Non-zero padding bits or a wrong checksum is a checksum mismatch,
   which the app reports as a typo, never as a wrong key.
+- Guarantee: a CRC-16 detects every burst error of 16 bits or fewer. So every single-symbol change (5 bits)
+  and every adjacent transposition (10 bits) is reported as a checksum mismatch.
+- Vectors: `recovery` in `vectors-v1.json` holds the bytes 0x20..0x3f and their text. `keyrings` holds the keyring wraps
+  for key versions 1 and 3.
 
 ### Keyring wrap
 
@@ -58,7 +65,7 @@ The keyring JSON is `{"keyVersion":1,"wrapped":"<standard base64 of the blob>"}`
 Run `cd spec/vectors && go run ./gen > vectors-v1.json` to regenerate. Byte fields are standard base64.
 Vectors: `entry` (revision 3), `attachment` (revision 0, 1000 bytes of 0x42), `entry-large` (revision 1234567890123,
 key version 0x01020304, nonce 0xc0..0xcb, plaintext `{"n":1234567890123}`; it pins the decimal revision in the AAD
-and the big-endian key version in the header), and the keyring wrap.
+and the big-endian key version in the header), and the keyring wraps (key versions 1 and 3), and the recovery key text.
 Blob vectors use key bytes 0x00..0x1f.
 
 ## 2. Payload JSON

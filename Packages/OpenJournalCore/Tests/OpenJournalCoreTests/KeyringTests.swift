@@ -4,8 +4,13 @@ import Testing
 
 @testable import OpenJournalCore
 
-@Test func keyringMatchesGoVector() throws {
-    let v = try Vectors.load().keyring
+@Test func keyringMatchesGoVectors() throws {
+    let vectors = try Vectors.load().keyrings
+    #expect(vectors.map(\.keyVersion) == [1, 3])
+    for v in vectors { try checkKeyringVector(v) }
+}
+
+private func checkKeyringVector(_ v: Vectors.Keyring) throws {
     let recovery = try RecoveryKey(rawRepresentation: v.recovery)
     let journalKey = try JournalKey(rawRepresentation: v.journalKey, keyVersion: v.keyVersion)
     let keyring = try Keyring.wrap(journalKey, with: recovery, nonce: try AES.GCM.Nonce(data: v.nonce))

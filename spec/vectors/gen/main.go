@@ -54,6 +54,55 @@ type keyringVector struct {
 	Expected   string `json:"expected"`
 }
 
+type recoveryVector struct {
+	Bytes string `json:"bytes"`
+	Text  string `json:"text"`
+}
+
+// crc16 is CRC-16/CCITT-FALSE: poly 0x1021, init 0xFFFF, no reflection, xorout 0.
+func crc16(data []byte) uint16 {
+	crc := uint16(0xFFFF)
+	for _, b := range data {
+		crc ^= uint16(b) << 8
+		for i := 0; i < 8; i++ {
+			if crc&0x8000 != 0 {
+				crc = crc<<1 ^ 0x1021
+			} else {
+				crc <<= 1
+			}
+		}
+	}
+	return crc
+}
+
+// recoveryText is key | CRC (BE) as Crockford Base32, MSB first, zero padded, groups of 5.
+func recoveryText(key []byte) string {
+	const alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+	crc := crc16(key)
+	data := append(append([]byte{}, key...), byte(crc>>8), byte(crc))
+	var bits []byte
+	for _, b := range data {
+		for i := 7; i >= 0; i-- {
+			bits = append(bits, (b>>uint(i))&1)
+		}
+	}
+	for len(bits)%5 != 0 {
+		bits = append(bits, 0)
+	}
+	text := ""
+	for i := 0; i < len(bits); i += 5 {
+		if i > 0 && i%25 == 0 {
+			text += "-"
+		}
+		v := 0
+		for _, bit := range bits[i : i+5] {
+			v = v<<1 | int(bit)
+		}
+		text += string(alphabet[v])
+	}
+	return text
+}
+
 func main() {
 	key := seq(0x00, 32)
 	nonce := seq(0xa0, 12)
@@ -71,9 +120,14 @@ func main() {
 	wrapKey, err := hkdf.Key(sha256.New, recovery, []byte("openjournal-recovery-v1"), "keyring-wrap", 32)
 	check(err)
 	kn := seq(0xb0, 12)
+	kn3 := seq(0xd0, 12)
+	if crc16([]byte("123456789")) != 0x29B1 {
+		panic("CRC-16/CCITT-FALSE check value mismatch")
+	}
 	out := struct {
-		Blobs   []blobVector  `json:"blobs"`
-		Keyring keyringVector `json:"keyring"`
+		Blobs    []blobVector    `json:"blobs"`
+		Recovery recoveryVector  `json:"recovery"`
+		Keyrings []keyringVector `json:"keyrings"`
 	}{
 		Blobs: []blobVector{
 			blob("entry", "entry", 3, 1, nonce, []byte(`{"hello":"world"}`)),
@@ -81,8 +135,12 @@ func main() {
 			// Multi-digit revision and a key version with four distinct bytes pin the number encodings.
 			blob("entry-large", "entry", 1234567890123, 0x01020304, seq(0xc0, 12), []byte(`{"n":1234567890123}`)),
 		},
-		Keyring: keyringVector{b64(recovery), b64(key), 1, b64(kn),
-			b64(sealBlob(wrapKey, kn, key, 1, "keyring", "keyring", 1))},
+		Recovery: recoveryVector{b64(recovery), recoveryText(recovery)},
+		Keyrings: []keyringVector{
+			{b64(recovery), b64(key), 1, b64(kn), b64(sealBlob(wrapKey, kn, key, 1, "keyring", "keyring", 1))},
+			// Key version 3 pins revision = header key version = keyVersion.
+			{b64(recovery), b64(key), 3, b64(kn3), b64(sealBlob(wrapKey, kn3, key, 3, "keyring", "keyring", 3))},
+		},
 	}
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")

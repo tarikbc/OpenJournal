@@ -21,37 +21,63 @@ private let alphabet = Array("0123456789ABCDEFGHJKMNPQRSTVWXYZ")
     #expect(try RecoveryKey(parsing: key.displayText).rawRepresentation == key.rawRepresentation)
 }
 
-@Test func parsesHandTypedVariants() throws {
-    // Bytes chosen so the text contains 0 and 1 symbols; all-zero bytes give many '0' symbols.
-    let key = RecoveryKey.generate()
-    let text = key.displayText
-    let expected = key.rawRepresentation
-    #expect(try RecoveryKey(parsing: text.lowercased()).rawRepresentation == expected)
-    #expect(try RecoveryKey(parsing: text.replacingOccurrences(of: "-", with: " ")).rawRepresentation == expected)
-    #expect(try RecoveryKey(parsing: text.replacingOccurrences(of: "-", with: "")).rawRepresentation == expected)
-    #expect(try RecoveryKey(parsing: text.replacingOccurrences(of: "-", with: "\n")).rawRepresentation == expected)
-    let confusable = text.replacingOccurrences(of: "0", with: "O").replacingOccurrences(of: "1", with: "I")
-    #expect(try RecoveryKey(parsing: confusable).rawRepresentation == expected)
-    let confusableL = text.replacingOccurrences(of: "1", with: "l")
-    #expect(try RecoveryKey(parsing: confusableL).rawRepresentation == expected)
+@Test func crc16CheckValue() {
+    #expect(RecoveryKey.crc16(Data("123456789".utf8)) == 0x29B1)
 }
 
-@Test func parsesConfusablesForKnownText() throws {
-    // All-zero key: 34 bytes = 32 zero bytes + SHA-256 prefix, so the text starts with many zeros.
-    let key = try RecoveryKey(rawRepresentation: Data(repeating: 0, count: 32))
-    let text = key.displayText
-    #expect(text.hasPrefix("00000-00000-00000-00000-00000-00000-00000-00000-00000-00000"))
-    let typed = text.replacingOccurrences(of: "0", with: "O")
-    #expect(try RecoveryKey(parsing: typed).rawRepresentation == key.rawRepresentation)
+@Test func matchesGoVector() throws {
+    let v = try Vectors.load().recovery
+    let key = try RecoveryKey(rawRepresentation: v.bytes)
+    #expect(key.displayText == v.text)
+    #expect(try RecoveryKey(parsing: v.text).rawRepresentation == v.bytes)
+}
+
+@Test func parsesHandTypedVariants() throws {
+    let v = try Vectors.load().recovery
+    let text = v.text
+    #expect(text.contains("1") && text.contains("0"))  // the I/L/O substitutions below must change something
+    func parses(_ typed: String) throws -> Bool { try RecoveryKey(parsing: typed).rawRepresentation == v.bytes }
+    #expect(try parses(text.lowercased()))
+    #expect(try parses(text.replacingOccurrences(of: "-", with: " ")))
+    #expect(try parses(text.replacingOccurrences(of: "-", with: "")))
+    #expect(try parses(text.replacingOccurrences(of: "-", with: "\n")))
+    #expect(try parses(text.replacingOccurrences(of: "-", with: "\r\n")))
+    #expect(try parses(text.replacingOccurrences(of: "-", with: "\u{00A0}")))
+    #expect(try parses(text.replacingOccurrences(of: "-", with: "\u{2028}")))
+    #expect(try parses("  " + text + "\r\n"))
+    #expect(try parses(text.replacingOccurrences(of: "0", with: "O")))
+    #expect(try parses(text.replacingOccurrences(of: "0", with: "o")))
+    #expect(try parses(text.replacingOccurrences(of: "1", with: "I")))
+    #expect(try parses(text.replacingOccurrences(of: "1", with: "l")))
+    #expect(try parses(text.replacingOccurrences(of: "1", with: "L")))
 }
 
 @Test func reportsTypoAsChecksumMismatch() throws {
-    let text = RecoveryKey.generate().displayText
-    var chars = Array(text)
-    let index = 3
-    let current = alphabet.firstIndex(of: chars[index])!
-    chars[index] = alphabet[(current + 1) % 32]
+    var chars = Array(try Vectors.load().recovery.text)
+    chars[3] = chars[3] == "A" ? "B" : "A"
     #expect(throws: RecoveryKeyError.checksumMismatch) { try RecoveryKey(parsing: String(chars)) }
+}
+
+@Test func everySingleSubstitutionIsATypo() throws {
+    let text = try Vectors.load().recovery.text
+    let symbols = Array(text.filter { $0 != "-" })
+    #expect(symbols.count == 55)
+    for position in symbols.indices {
+        for replacement in alphabet where replacement != symbols[position] {
+            var changed = symbols
+            changed[position] = replacement
+            #expect(throws: RecoveryKeyError.checksumMismatch) { try RecoveryKey(parsing: String(changed)) }
+        }
+    }
+}
+
+@Test func everyAdjacentTranspositionIsATypo() throws {
+    let symbols = Array(try Vectors.load().recovery.text.filter { $0 != "-" })
+    for i in 0..<(symbols.count - 1) where symbols[i] != symbols[i + 1] {
+        var changed = symbols
+        changed.swapAt(i, i + 1)
+        #expect(throws: RecoveryKeyError.checksumMismatch) { try RecoveryKey(parsing: String(changed)) }
+    }
 }
 
 @Test func rejectsWrongLength() {
@@ -73,6 +99,17 @@ private let alphabet = Array("0123456789ABCDEFGHJKMNPQRSTVWXYZ")
     let last = alphabet.firstIndex(of: chars[chars.count - 1])!
     chars[chars.count - 1] = alphabet[(last & ~7) | 1]
     #expect(throws: RecoveryKeyError.checksumMismatch) { try RecoveryKey(parsing: String(chars)) }
+}
+
+@Test func dumpDoesNotShowSecret() throws {
+    let v = try Vectors.load().recovery
+    let key = try RecoveryKey(rawRepresentation: v.bytes)
+    var output = ""
+    dump(key, to: &output)
+    #expect(Mirror(reflecting: key).children.isEmpty)
+    #expect(!output.contains("rawRepresentation"))
+    #expect(!output.contains("bytes"))
+    for group in v.text.split(separator: "-") { #expect(!output.contains(group)) }
 }
 
 @Test func doesNotPrintSecret() {

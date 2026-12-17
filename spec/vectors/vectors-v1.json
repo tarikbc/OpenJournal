@@ -34,11 +34,24 @@
       "expected": "T0oBAQIDBMDBwsPExcbHyMnKy3tqSUVNSaRtrOzLlQqV2Gd+QJ5KRqPOn52FPuSmPAwnDQql"
     }
   ],
-  "keyring": {
-    "recovery": "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8=",
-    "journalKey": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
-    "keyVersion": 1,
-    "nonce": "sLGys7S1tre4ubq7",
-    "expected": "T0oBAAAAAbCxsrO0tba3uLm6u9Qu6Di8osFJ/PaI6Jo3ogczz00s+Cdje6i8duFw3AWuGFej550xnZ1ajwNipmTQuA=="
-  }
+  "recovery": {
+    "bytes": "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8=",
+    "text": "40GJ4-8S44M-K2EA1-958NJ-RB9E5-WR32C-HK6GT-KCDSR-74X3P-F1X7R-ZQ8MR"
+  },
+  "keyrings": [
+    {
+      "recovery": "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8=",
+      "journalKey": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+      "keyVersion": 1,
+      "nonce": "sLGys7S1tre4ubq7",
+      "expected": "T0oBAAAAAbCxsrO0tba3uLm6u9Qu6Di8osFJ/PaI6Jo3ogczz00s+Cdje6i8duFw3AWuGFej550xnZ1ajwNipmTQuA=="
+    },
+    {
+      "recovery": "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8=",
+      "journalKey": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+      "keyVersion": 3,
+      "nonce": "0NHS09TV1tfY2drb",
+      "expected": "T0oBAAAAA9DR0tPU1dbX2Nna2wSunGZRhj2kAYfpbqlHBVYz+tEZcCx76SJuq3IWHSSRbDUCpRZ1cyYWcD7Hp4ZIdQ=="
+    }
+  ]
 }

@@ -9,7 +9,7 @@ public enum RecoveryKeyError: Error, Equatable, Sendable {
 
 /// The 32-byte recovery secret the owner writes down (see spec/FORMAT.md, "Recovery key text").
 /// It never prints its secret: `displayText` is the only way to get the text.
-public struct RecoveryKey: Sendable, CustomStringConvertible, CustomDebugStringConvertible {
+public struct RecoveryKey: Sendable, CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
     public let rawRepresentation: Data
 
     private static let alphabet = Array("0123456789ABCDEFGHJKMNPQRSTVWXYZ")
@@ -32,7 +32,7 @@ public struct RecoveryKey: Sendable, CustomStringConvertible, CustomDebugStringC
     public init(parsing text: String) throws {
         var values: [UInt8] = []
         for character in text.uppercased() {
-            if character == " " || character == "-" || character == "\n" || character == "\r" || character == "\t" { continue }
+            if character.isWhitespace || character == "-" { continue }
             let mapped: Character
             switch character {
             case "O": mapped = "0"
@@ -96,10 +96,23 @@ public struct RecoveryKey: Sendable, CustomStringConvertible, CustomDebugStringC
             outputByteCount: 32)
     }
 
+    public var customMirror: Mirror { Mirror(self, children: []) }
     public var description: String { "RecoveryKey(redacted)" }
     public var debugDescription: String { "RecoveryKey(redacted)" }
 
+    /// CRC-16/CCITT-FALSE (poly 0x1021, init 0xFFFF, no reflection, xorout 0). Any CRC-16 detects every
+    /// burst error of 16 bits or fewer, so a single changed symbol or a swap of two neighbours is always caught.
+    static func crc16(_ data: Data) -> UInt16 {
+        var crc: UInt16 = 0xFFFF
+        for byte in data {
+            crc ^= UInt16(byte) << 8
+            for _ in 0..<8 { crc = crc & 0x8000 != 0 ? (crc << 1) ^ 0x1021 : crc << 1 }
+        }
+        return crc
+    }
+
     private static func checksum(of key: Data) -> Data {
-        Data(SHA256.hash(data: key).prefix(checksumLength))
+        let crc = crc16(key)
+        return Data([UInt8(crc >> 8), UInt8(crc & 0xFF)])
     }
 }
