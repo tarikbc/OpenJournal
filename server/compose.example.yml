@@ -1,0 +1,13 @@
+services:
+  openjournal:
+    image: ghcr.io/tarikbc/openjournal-server:0.1.0
+    restart: unless-stopped
+    mem_limit: 128m
+    ports:
+      - "8096:8096"
+    volumes:
+      # The image runs as the nonroot user (uid 65532). Before the first start:
+      #   mkdir -p data && sudo chown 65532:65532 data
+      - ./data:/data
+    environment:
+      TZ: America/Sao_Paulo # snapshots run at OPENJOURNAL_SNAPSHOT_HOUR (default 3) in this zone

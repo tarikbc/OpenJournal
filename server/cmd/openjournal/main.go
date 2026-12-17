@@ -2,11 +2,14 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"syscall"
 	"time"
 
 	"github.com/tarikbc/openjournal/server/internal/api"
@@ -17,22 +20,36 @@ const version = "0.1.0"
 
 const usage = "usage: openjournal serve | invite | devices | revoke <id>"
 
+func usageExit(msg string) {
+	fmt.Fprintln(os.Stderr, msg)
+	os.Exit(2)
+}
+
 func main() {
 	if len(os.Args) < 2 {
-		log.Fatal(usage)
+		usageExit(usage)
 	}
 	cmd := os.Args[1]
 	switch cmd {
 	case "serve", "invite", "devices":
 	case "revoke":
 		if len(os.Args) != 3 {
-			log.Fatal("usage: openjournal revoke <id>")
+			usageExit("usage: openjournal revoke <id>")
 		}
 	default:
-		log.Fatal(usage)
+		usageExit(usage)
 	}
 
-	st, err := openStore()
+	hour := 0
+	if cmd == "serve" {
+		var err error
+		if hour, err = snapshotHour(); err != nil {
+			log.Fatal(err)
+		}
+	}
+
+	dataDir := dataDirectory()
+	st, err := openStore(dataDir)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -44,8 +61,7 @@ func main() {
 		if addr == "" {
 			addr = ":8096"
 		}
-		log.Printf("openjournal %s listening on %s", version, addr)
-		log.Fatal(http.ListenAndServe(addr, api.New(st, version)))
+		serve(st, addr, dataDir, hour)
 	case "invite":
 		code, err := st.CreateInvite(time.Now())
 		if err != nil {
@@ -70,13 +86,60 @@ func main() {
 	}
 }
 
-func openStore() (*store.Store, error) {
-	dir := os.Getenv("OPENJOURNAL_DATA")
-	if dir == "" {
-		dir = "/data"
+func dataDirectory() string {
+	if dir := os.Getenv("OPENJOURNAL_DATA"); dir != "" {
+		return dir
 	}
+	return "/data"
+}
+
+func openStore(dir string) (*store.Store, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
 	return store.Open(filepath.Join(dir, "openjournal.sqlite"))
+}
+
+// serve runs the HTTP server and the snapshot loop until SIGINT or SIGTERM,
+// then shuts down gracefully. The caller closes the store afterwards.
+func serve(st *store.Store, addr, dataDir string, hour int) {
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	// No Read/WriteTimeout: 50 MiB uploads over a slow link must not be cut.
+	srv := &http.Server{
+		Addr:              addr,
+		Handler:           requestLog(os.Stdout, api.New(st, version)),
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
+	errc := make(chan error, 1)
+	go func() { errc <- srv.ListenAndServe() }()
+	log.Printf("openjournal %s listening on %s", version, addr)
+
+	snapDone := make(chan struct{})
+	go func() {
+		defer close(snapDone)
+		runSnapshots(ctx, st, dataDir, hour)
+	}()
+
+	exit := 0
+	select {
+	case err := <-errc:
+		log.Printf("server error: %v", err)
+		exit = 1
+		stop()
+	case <-ctx.Done():
+		log.Print("shutting down")
+	}
+	shutCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	if err := srv.Shutdown(shutCtx); err != nil {
+		log.Printf("shutdown: %v", err)
+	}
+	<-snapDone
+	if err := st.Close(); err != nil {
+		log.Printf("close: %v", err)
+	}
+	os.Exit(exit)
 }
