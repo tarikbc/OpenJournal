@@ -1,0 +1,654 @@
+import Foundation
+import Testing
+
+@testable import OpenJournalCore
+
+/// Two or more `SyncEngine`s, each with its own `LocalStore` in a temp folder, against one
+/// `FakeJournalServer`, simulate devices of one journal.
+struct SyncEngineTests {
+    // MARK: Brief tests
+
+    @Test func pushesNewEntry() async throws {
+        try await withLab { lab in
+            let a = try lab.device()
+            let id = UUID()
+            try await lab.write(id, "first", on: a)
+
+            let report = try await a.engine.sync(key: lab.key)
+
+            #expect(report.pushed == 1)
+            #expect(report.pulled == 0)
+            #expect(report.conflictCopies.isEmpty)
+            let server = try #require(await lab.server.current(id))
+            #expect(server.revision == 1)
+            #expect(server.blob == (try await a.store.blob(id)))
+            #expect(await a.store.record(id) == LocalRecord(revision: 1, baseRevision: 1, dirty: false))
+        }
+    }
+
+    @Test func pullsOtherDevicesEntry() async throws {
+        try await withLab { lab in
+            let a = try lab.device()
+            let b = try lab.device()
+            let id = UUID()
+            try await lab.write(id, "from A", on: a)
+            _ = try await a.engine.sync(key: lab.key)
+
+            let report = try await b.engine.sync(key: lab.key)
+
+            #expect(report.pulled == 1)
+            #expect(report.pushed == 0)
+            #expect(await b.store.record(id) == LocalRecord(revision: 1, baseRevision: 1, dirty: false))
+            #expect(try await lab.text(id, on: b) == "from A")
+            #expect(await b.store.cursor == 1)
+            #expect(await b.store.feedId == lab.server.feedId)
+        }
+    }
+
+    @Test func concurrentEditsKeepBoth() async throws {
+        try await withLab { lab in
+            let a = try lab.device()
+            let b = try lab.device()
+            let id = UUID()
+            try await lab.write(id, "original", on: a)
+            _ = try await a.engine.sync(key: lab.key)
+            _ = try await b.engine.sync(key: lab.key)
+
+            // Both edit offline; A syncs first.
+            try await lab.write(id, "A's text", on: a)
+            try await lab.write(id, "B's text", on: b)
+            _ = try await a.engine.sync(key: lab.key)
+            let report = try await b.engine.sync(key: lab.key)
+
+            #expect(report.conflictCopies.count == 1)
+            let copy = try #require(report.conflictCopies.first)
+            #expect(report.pulled == 1)
+            #expect(report.pushed == 1)
+            #expect(Set(await b.store.ids()) == [id, copy])
+            #expect(try await lab.text(id, on: b) == "A's text")
+            #expect(await b.store.record(id) == LocalRecord(revision: 2, baseRevision: 2, dirty: false))
+            let copied = try #require(try await lab.entry(copy, on: b))
+            #expect(copied.body == "B's text")
+            #expect(copied.conflictOf == id)
+            #expect(await b.store.record(copy) == LocalRecord(revision: 1, baseRevision: 1, dirty: false))
+            #expect(await lab.server.current(copy)?.revision == 1)
+
+            _ = try await a.engine.sync(key: lab.key)
+            #expect(Set(await a.store.ids()) == [id, copy])
+            #expect(try await lab.text(id, on: a) == "A's text")
+            #expect(try await lab.entry(copy, on: a)?.body == "B's text")
+            #expect(try await lab.entry(copy, on: a)?.conflictOf == id)
+        }
+    }
+
+    @Test func unopenableBlobKeepsLocal() async throws {
+        try await withLab { lab in
+            let a = try lab.device()
+            let b = try lab.device()
+            let x = UUID()
+            try await lab.write(x, "readable", on: a)
+            _ = try await a.engine.sync(key: lab.key)
+            let before = try await a.store.blob(x)
+
+            // The server gets a newer revision of x sealed with another key.
+            let foreign = try EntryCipher.seal(
+                .entry(makeEntry(x, "other key")), id: x, revision: 2, key: JournalKey.generate())
+            _ = try await lab.server.putEntry(id: x, revision: 2, blob: foreign)
+            // Other entries still sync both ways.
+            let y = UUID()
+            try await lab.write(y, "from B", on: b)
+            _ = try await b.engine.sync(key: lab.key)
+            let z = UUID()
+            try await lab.write(z, "mine", on: a)
+
+            let report = try await a.engine.sync(key: lab.key)
+
+            #expect(report.unreadable == [x])
+            #expect(
+                await a.store.record(x)
+                    == LocalRecord(revision: 1, baseRevision: 1, dirty: false, unreadableRevision: 2))
+            #expect(try await a.store.blob(x) == before)
+            #expect(try await lab.text(x, on: a) == "readable")
+            #expect(try await lab.text(y, on: a) == "from B")
+            #expect(report.pulled == 1)
+            #expect(report.pushed == 1)
+            #expect(await lab.server.current(z)?.revision == 1)
+            #expect(await lab.server.current(x)?.blob == foreign)
+        }
+    }
+
+    @Test func olderRevisionIsIgnored() async throws {
+        try await withLab { lab in
+            let a = try lab.device()
+            let x = UUID()
+            for text in ["v1", "v2", "v3"] {
+                try await lab.write(x, text, on: a)
+                _ = try await a.engine.sync(key: lab.key)
+            }
+            let v3 = try await a.store.blob(x)
+            #expect(await lab.server.current(x)?.revision == 3)
+
+            // The server goes back to revision 2; the pull starts again from 0 (Task 5 does this on a restore).
+            await lab.server.restore(toSeq: 2)
+            #expect(await lab.server.current(x)?.revision == 2)
+            try await a.store.resetCursor()
+            let seenDuringPush = Box<LocalRecord>()
+            await lab.server.setPutHook { id in await seenDuringPush.set(await a.store.record(id)) }
+
+            let report = try await a.engine.sync(key: lab.key)
+
+            // Revision 2 was ignored and revision 3 was re-marked dirty, then pushed again.
+            #expect(await seenDuringPush.value == LocalRecord(revision: 3, baseRevision: 2, dirty: true))
+            #expect(report.pulled == 0)
+            #expect(report.pushed == 1)
+            #expect(report.conflictCopies.isEmpty)
+            #expect(try await a.store.blob(x) == v3)
+            #expect(try await lab.text(x, on: a) == "v3")
+            #expect(await lab.server.current(x)?.revision == 3)
+            #expect(await lab.server.current(x)?.blob == v3)
+            #expect(await a.store.record(x) == LocalRecord(revision: 3, baseRevision: 3, dirty: false))
+        }
+    }
+
+    @Test func deletionSyncs() async throws {
+        try await withLab { lab in
+            let a = try lab.device()
+            let b = try lab.device()
+            let x = UUID()
+            try await lab.write(x, "to delete", on: a)
+            _ = try await a.engine.sync(key: lab.key)
+            _ = try await b.engine.sync(key: lab.key)
+            #expect(try await lab.entries(on: b).map(\.id) == [x])
+
+            try await lab.delete(x, on: a)
+            _ = try await a.engine.sync(key: lab.key)
+            let report = try await b.engine.sync(key: lab.key)
+
+            #expect(report.pulled == 1)
+            #expect(await b.store.record(x) == LocalRecord(revision: 2, baseRevision: 2, dirty: false))
+            #expect(try await lab.payload(x, on: b) == .deleted(id: x, deletedAt: deletedAt))
+            #expect(try await lab.entries(on: b).isEmpty)
+            // The tombstone blob stays stored.
+            #expect(try await b.store.blob(x) == (await lab.server.current(x)?.blob))
+        }
+    }
+
+    @Test func offlineKeepsDirty() async throws {
+        try await withLab { lab in
+            let a = try lab.device()
+            let x = UUID()
+            try await lab.write(x, "offline", on: a)
+            await lab.server.setOffline(true)
+
+            await #expect(throws: URLError.self) { try await a.engine.sync(key: lab.key) }
+            #expect(await a.store.record(x) == LocalRecord(revision: 1, baseRevision: 0, dirty: true))
+            #expect(await lab.server.current(x) == nil)
+
+            await lab.server.setOffline(false)
+            let report = try await a.engine.sync(key: lab.key)
+            #expect(report.pushed == 1)
+            #expect(await a.store.record(x) == LocalRecord(revision: 1, baseRevision: 1, dirty: false))
+            #expect(await lab.server.current(x)?.revision == 1)
+        }
+    }
+
+    @Test func failedPullKeepsCursor() async throws {
+        try await withLab { lab in
+            let a = try lab.device()
+            let b = try lab.device()
+            try await lab.write(UUID(), "first", on: a)
+            _ = try await a.engine.sync(key: lab.key)
+            _ = try await b.engine.sync(key: lab.key)
+            let mine = UUID()
+            try await lab.write(mine, "mine", on: b)
+            for i in 0..<5 { try await lab.write(UUID(), "new \(i)", on: a) }
+            _ = try await a.engine.sync(key: lab.key)
+            await lab.server.setPageSize(2)
+            await lab.server.failOnPage(2)
+            let cursorBefore = await b.store.cursor
+            let recordsBefore = await records(of: b)
+            #expect(cursorBefore == 1)
+
+            await #expect(throws: URLError.self) { try await b.engine.sync(key: lab.key) }
+
+            #expect(await b.store.cursor == cursorBefore)
+            #expect(await records(of: b) == recordsBefore)
+            #expect(await lab.server.current(mine) == nil)
+
+            await lab.server.failOnPage(nil)
+            let report = try await b.engine.sync(key: lab.key)
+            #expect(report.pulled == 5)
+            #expect(report.pushed == 1)
+            #expect(await b.store.ids().count == 7)
+            #expect(await b.store.cursor == 6)
+        }
+    }
+
+    @Test func retryAfterLostResponse() async throws {
+        try await withLab { lab in
+            let a = try lab.device()
+            let x = UUID()
+            try await lab.write(x, "once", on: a)
+            await lab.server.loseNextPutResponse()
+
+            await #expect(throws: URLError.self) { try await a.engine.sync(key: lab.key) }
+            #expect(await lab.server.current(x)?.revision == 1)
+            #expect(await a.store.record(x)?.dirty == true)
+
+            let report = try await a.engine.sync(key: lab.key)
+
+            #expect(report.conflictCopies.isEmpty)
+            #expect(report.pushed == 0)
+            #expect(await a.store.record(x) == LocalRecord(revision: 1, baseRevision: 1, dirty: false))
+            #expect(await a.store.ids() == [x])
+            #expect(try await lab.text(x, on: a) == "once")
+        }
+    }
+
+    @Test func staleBaseMakesConflict() async throws {
+        try await withLab { lab in
+            let a = try lab.device()
+            let b = try lab.device()
+            let x = UUID()
+            try await lab.write(x, "v1", on: a)
+            _ = try await a.engine.sync(key: lab.key)
+            _ = try await b.engine.sync(key: lab.key)
+
+            try await lab.write(x, "A edit 1", on: a)
+            try await lab.write(x, "A edit 2", on: a)
+            #expect(await a.store.record(x) == LocalRecord(revision: 3, baseRevision: 1, dirty: true))
+            try await lab.write(x, "B edit", on: b)
+            _ = try await b.engine.sync(key: lab.key)
+            let bBlob = try #require(await lab.server.current(x)).blob
+
+            let report = try await a.engine.sync(key: lab.key)
+
+            #expect(report.conflictCopies.count == 1)
+            let copy = try #require(report.conflictCopies.first)
+            // The server keeps B's revision 2; A's revision 3 did not overwrite it.
+            #expect(await lab.server.current(x)?.revision == 2)
+            #expect(await lab.server.current(x)?.blob == bBlob)
+            #expect(try await lab.text(x, on: a) == "B edit")
+            #expect(try await lab.entry(copy, on: a)?.body == "A edit 2")
+            #expect(try await lab.entry(copy, on: a)?.conflictOf == x)
+            #expect(await lab.server.current(copy)?.revision == 1)
+        }
+    }
+
+    @Test func editDuringPushStaysDirty() async throws {
+        try await withLab { lab in
+            let a = try lab.device()
+            let x = UUID()
+            try await lab.write(x, "first", on: a)
+            // The hook runs while putEntry is suspended: a local save lands mid-push.
+            await lab.server.setPutHook { _ in try? await lab.write(x, "second", on: a) }
+
+            let report = try await a.engine.sync(key: lab.key)
+            await lab.server.setPutHook(nil)
+
+            #expect(report.pushed == 1)
+            #expect(await lab.server.current(x)?.revision == 1)
+            // Still dirty. It now builds on revision 1, which the server holds.
+            #expect(await a.store.record(x) == LocalRecord(revision: 2, baseRevision: 1, dirty: true))
+            #expect(try await lab.text(x, on: a) == "second")
+
+            let next = try await a.engine.sync(key: lab.key)
+
+            #expect(next.pushed == 1)
+            #expect(next.conflictCopies.isEmpty)
+            #expect(await lab.server.current(x)?.revision == 2)
+            #expect(await lab.server.current(x)?.blob == (try await a.store.blob(x)))
+            #expect(await a.store.record(x) == LocalRecord(revision: 2, baseRevision: 2, dirty: false))
+            #expect(await a.store.ids() == [x])
+        }
+    }
+
+    // MARK: Controller decisions
+
+    @Test func concurrentSyncsDoNotInterleave() async throws {
+        try await withLab { lab in
+            let log = CallLog(lab.server)
+            let a = try lab.device(api: log)
+            let x = UUID()
+            try await lab.write(x, "first", on: a)
+            let entered = Gate()
+            let release = Gate()
+            await lab.server.setPutHook { _ in
+                await entered.open()
+                await release.wait()
+            }
+
+            let first = Task { try await a.engine.sync(key: lab.key) }
+            guard await entered.wait(seconds: 5) else {
+                await release.open()
+                Issue.record("the first sync never reached putEntry")
+                return
+            }
+            // The first sync is suspended inside putEntry. A second sync now must wait for it.
+            try await lab.write(x, "second", on: a)
+            let second = Task { try await a.engine.sync(key: lab.key) }
+            try await Task.sleep(for: .milliseconds(150))
+            #expect(await log.calls == ["pull", "put"])
+            await release.open()
+            let firstReport = try await first.value
+            let secondReport = try await second.value
+
+            #expect(await log.maxInFlight == 1)
+            #expect(await log.calls == ["pull", "put", "pull", "put"])
+            #expect(firstReport.pushed == 1)
+            #expect(secondReport.pushed == 1)
+            #expect(secondReport.conflictCopies.isEmpty)
+            #expect(await lab.server.current(x)?.revision == 2)
+            #expect(await a.store.record(x) == LocalRecord(revision: 2, baseRevision: 2, dirty: false))
+        }
+    }
+
+    @Test func unopenableNewEntryIsKept() async throws {
+        try await withLab { lab in
+            let a = try lab.device()
+            let y = UUID()
+            let foreign = try EntryCipher.seal(
+                .entry(makeEntry(y, "other key")), id: y, revision: 3, key: JournalKey.generate())
+            _ = try await lab.server.putEntry(id: y, revision: 3, blob: foreign)
+
+            let report = try await a.engine.sync(key: lab.key)
+
+            #expect(report.unreadable == [y])
+            #expect(report.pulled == 0)
+            #expect(report.pushed == 0)
+            #expect(
+                await a.store.record(y)
+                    == LocalRecord(revision: 3, baseRevision: 3, dirty: false, unreadableRevision: 3))
+            #expect(try await a.store.blob(y) == foreign)
+            #expect(await a.store.cursor == 1)
+
+            // Kept clean: it is never pushed back over the server's copy.
+            let again = try await a.engine.sync(key: lab.key)
+            #expect(again.pushed == 0)
+            #expect(await lab.server.current(y)?.blob == foreign)
+        }
+    }
+
+    @Test func storeFailureKeepsCursor() async throws {
+        try await withLab { lab in
+            let a = try lab.device()
+            let b = try lab.device()
+            try await lab.write(UUID(), "one", on: b)
+            try await lab.write(UUID(), "two", on: b)
+            _ = try await b.engine.sync(key: lab.key)
+            let entries = a.dir.appendingPathComponent("entries")
+            try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: entries.path)
+            defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: entries.path) }
+
+            await #expect(throws: (any Error).self) { try await a.engine.sync(key: lab.key) }
+            #expect(await a.store.cursor == 0)
+            #expect(await a.store.ids().isEmpty)
+
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: entries.path)
+            let report = try await a.engine.sync(key: lab.key)
+            #expect(report.pulled == 2)
+            #expect(await a.store.cursor == 2)
+        }
+    }
+
+    // MARK: Other rules
+
+    @Test func sameRevisionDifferentBlobKeepsBoth() async throws {
+        try await withLab { lab in
+            let a = try lab.device()
+            let x = UUID()
+            let mine = try EntryCipher.seal(.entry(makeEntry(x, "mine")), id: x, revision: 2, key: lab.key)
+            let theirs = try EntryCipher.seal(.entry(makeEntry(x, "theirs")), id: x, revision: 2, key: lab.key)
+            try await a.store.put(id: x, revision: 2, baseRevision: 2, blob: mine, dirty: false)
+            _ = try await lab.server.putEntry(id: x, revision: 2, blob: theirs)
+
+            let report = try await a.engine.sync(key: lab.key)
+
+            let copy = try #require(report.conflictCopies.first)
+            #expect(report.conflictCopies.count == 1)
+            #expect(report.pulled == 1)
+            #expect(report.pushed == 1)
+            #expect(try await lab.text(x, on: a) == "theirs")
+            #expect(await a.store.record(x) == LocalRecord(revision: 2, baseRevision: 2, dirty: false))
+            #expect(try await lab.entry(copy, on: a)?.body == "mine")
+            #expect(try await lab.entry(copy, on: a)?.conflictOf == x)
+            #expect(await lab.server.current(x)?.blob == theirs)
+        }
+    }
+
+    @Test func localDeletionLosesConflict() async throws {
+        try await withLab { lab in
+            let a = try lab.device()
+            let b = try lab.device()
+            let x = UUID()
+            try await lab.write(x, "v1", on: a)
+            _ = try await a.engine.sync(key: lab.key)
+            _ = try await b.engine.sync(key: lab.key)
+            try await lab.write(x, "edited", on: a)
+            _ = try await a.engine.sync(key: lab.key)
+            let edited = try #require(await lab.server.current(x)).blob
+            try await lab.delete(x, on: b)
+
+            let report = try await b.engine.sync(key: lab.key)
+
+            // The deletion is dropped; the incoming edit wins; no copy is made.
+            #expect(report.conflictCopies.isEmpty)
+            #expect(report.pushed == 0)
+            #expect(await b.store.ids() == [x])
+            #expect(try await lab.text(x, on: b) == "edited")
+            #expect(await b.store.record(x) == LocalRecord(revision: 2, baseRevision: 2, dirty: false))
+            #expect(await lab.server.current(x)?.blob == edited)
+        }
+    }
+
+    @Test func pushConflictMakesCopy() async throws {
+        try await withLab { lab in
+            let log = CallLog(lab.server)
+            let a = try lab.device(api: log)
+            let b = try lab.device()
+            let x = UUID()
+            try await lab.write(x, "v1", on: a)
+            _ = try await a.engine.sync(key: lab.key)
+            _ = try await b.engine.sync(key: lab.key)
+            try await lab.write(x, "A edit", on: a)
+            try await lab.write(x, "B edit", on: b)
+            // B pushes after A's pull but before A's push, so only the server sees the conflict.
+            await log.beforeFirstPut { _ = try? await b.engine.sync(key: lab.key) }
+            let callsBefore = await log.calls.count
+
+            let report = try await a.engine.sync(key: lab.key)
+
+            #expect(Array(await log.calls.dropFirst(callsBefore)) == ["pull", "put", "pull", "put"])
+            #expect(report.rejected.isEmpty)
+            #expect(report.conflictCopies.count == 1)
+            let copy = try #require(report.conflictCopies.first)
+            #expect(report.pushed == 1)
+            #expect(try await lab.text(x, on: a) == "B edit")
+            #expect(await a.store.record(x) == LocalRecord(revision: 2, baseRevision: 2, dirty: false))
+            #expect(try await lab.entry(copy, on: a)?.body == "A edit")
+            #expect(try await lab.entry(copy, on: a)?.conflictOf == x)
+            #expect(await lab.server.current(x)?.blob == (try await b.store.blob(x)))
+            #expect(await lab.server.current(copy)?.revision == 1)
+        }
+    }
+
+    @Test func secondConflictStaysDirty() async throws {
+        try await withLab { lab in
+            let log = CallLog(lab.server)
+            let a = try lab.device(api: log)
+            let x = UUID()
+            try await lab.write(x, "v1", on: a)
+            _ = try await a.engine.sync(key: lab.key)
+            // The server's revision 2 cannot be opened here, so the extra pull cannot resolve the conflict.
+            let foreign = try EntryCipher.seal(
+                .entry(makeEntry(x, "other key")), id: x, revision: 2, key: JournalKey.generate())
+            _ = try await lab.server.putEntry(id: x, revision: 2, blob: foreign)
+            #expect(try await a.engine.sync(key: lab.key).unreadable == [x])
+            try await lab.write(x, "v2", on: a)
+            #expect(await a.store.record(x) == LocalRecord(revision: 2, baseRevision: 1, dirty: true))
+            let callsBefore = await log.calls.count
+
+            let report = try await a.engine.sync(key: lab.key)
+
+            #expect(report.rejected == [x])
+            #expect(report.pushed == 0)
+            #expect(report.conflictCopies.isEmpty)
+            #expect(Array(await log.calls.dropFirst(callsBefore)) == ["pull", "put", "pull", "put"])
+            #expect(await a.store.record(x) == LocalRecord(revision: 2, baseRevision: 1, dirty: true))
+            #expect(try await lab.text(x, on: a) == "v2")
+            #expect(await lab.server.current(x)?.blob == foreign)
+        }
+    }
+}
+
+// MARK: - Helpers
+
+private let deletedAt = Date(timeIntervalSince1970: 1_797_520_000.5)
+
+private func makeEntry(_ id: UUID, _ body: String) -> Entry {
+    Entry(
+        id: id, day: "2026-12-17", timeZone: "Europe/London",
+        createdAt: Date(timeIntervalSince1970: 1_797_516_309.125),
+        updatedAt: Date(timeIntervalSince1970: 1_797_516_360.5), body: body)
+}
+
+private struct Device: Sendable {
+    let dir: URL
+    let store: LocalStore
+    let engine: SyncEngine
+}
+
+private struct Lab: Sendable {
+    let root: URL
+    let server = FakeJournalServer()
+    let key = JournalKey.generate()
+
+    func device(api: (any JournalAPI)? = nil) throws -> Device {
+        let dir = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let store = try LocalStore(directory: dir)
+        return Device(dir: dir, store: store, engine: SyncEngine(api: api ?? server, store: store))
+    }
+
+    /// A local save with the local-edit revision rule (Task 6 implements it in `JournalRepository`):
+    /// a new entry gets revision 1 and base 0; an edit or delete of an existing entry gets
+    /// revision + 1 and base = dirty ? base : revision.
+    func save(_ payload: EntryPayload, id: UUID, on device: Device) async throws {
+        let record = await device.store.record(id)
+        let revision = (record?.revision ?? 0) + 1
+        let base = record.map { $0.dirty ? $0.baseRevision : $0.revision } ?? 0
+        let blob = try EntryCipher.seal(payload, id: id, revision: revision, key: key)
+        try await device.store.put(id: id, revision: revision, baseRevision: base, blob: blob, dirty: true)
+    }
+
+    func write(_ id: UUID, _ body: String, on device: Device) async throws {
+        try await save(.entry(makeEntry(id, body)), id: id, on: device)
+    }
+
+    func delete(_ id: UUID, on device: Device) async throws {
+        try await save(.deleted(id: id, deletedAt: deletedAt), id: id, on: device)
+    }
+
+    func payload(_ id: UUID, on device: Device) async throws -> EntryPayload? {
+        guard let record = await device.store.record(id), let blob = try await device.store.blob(id) else {
+            return nil
+        }
+        return try EntryCipher.open(blob, id: id, revision: record.revision, key: key)
+    }
+
+    func entry(_ id: UUID, on device: Device) async throws -> Entry? {
+        guard case .entry(let entry) = try await payload(id, on: device) else { return nil }
+        return entry
+    }
+
+    func text(_ id: UUID, on device: Device) async throws -> String? {
+        try await entry(id, on: device)?.body
+    }
+
+    /// Every stored entry that opens and is not deleted.
+    func entries(on device: Device) async throws -> [Entry] {
+        var result: [Entry] = []
+        for id in await device.store.ids() {
+            if let entry = try? await entry(id, on: device) { result.append(entry) }
+        }
+        return result
+    }
+}
+
+private func withLab(_ body: (Lab) async throws -> Void) async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(
+        "SyncEngineTests-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    try await body(Lab(root: root))
+}
+
+private func records(of device: Device) async -> [UUID: LocalRecord] {
+    var result: [UUID: LocalRecord] = [:]
+    for id in await device.store.ids() { result[id] = await device.store.record(id) }
+    return result
+}
+
+/// Wraps the fake server and records every call; `maxInFlight > 1` means two calls overlapped.
+private actor CallLog: JournalAPI {
+    private let inner: FakeJournalServer
+    private(set) var calls: [String] = []
+    private(set) var maxInFlight = 0
+    private var inFlight = 0
+    private var firstPutAction: (@Sendable () async -> Void)?
+
+    init(_ inner: FakeJournalServer) { self.inner = inner }
+
+    /// Runs `action` once, just before the next put reaches the server.
+    func beforeFirstPut(_ action: @escaping @Sendable () async -> Void) { firstPutAction = action }
+
+    func allChanges(since: Int64) async throws -> (changes: [Change], cursor: Int64, feedId: String) {
+        begin("pull")
+        defer { inFlight -= 1 }
+        return try await inner.allChanges(since: since)
+    }
+
+    func putEntry(id: UUID, revision: UInt64, blob: Data) async throws -> PutResult {
+        begin("put")
+        defer { inFlight -= 1 }
+        if let action = firstPutAction {
+            firstPutAction = nil
+            await action()
+        }
+        return try await inner.putEntry(id: id, revision: revision, blob: blob)
+    }
+
+    private func begin(_ call: String) {
+        calls.append(call)
+        inFlight += 1
+        maxInFlight = max(maxInFlight, inFlight)
+    }
+}
+
+/// Suspends callers of `wait()` until `open()`.
+private actor Gate {
+    private var isOpen = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func wait() async {
+        if isOpen { return }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+
+    /// Polls instead of suspending, so a broken engine fails the test instead of hanging it.
+    func wait(seconds: Int) async -> Bool {
+        for _ in 0..<(seconds * 100) where !isOpen {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        return isOpen
+    }
+
+    func open() {
+        isOpen = true
+        for waiter in waiters { waiter.resume() }
+        waiters = []
+    }
+}
+
+private actor Box<Value: Sendable> {
+    private(set) var value: Value?
+    func set(_ value: Value?) { self.value = value }
+}
