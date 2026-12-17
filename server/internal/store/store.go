@@ -31,6 +31,12 @@ var schema = []string{
 		expires_at INTEGER,
 		used_at INTEGER)`,
 	`CREATE TABLE IF NOT EXISTS pair_failures (at INTEGER)`,
+	`CREATE TABLE IF NOT EXISTS entries (
+		id TEXT PRIMARY KEY,
+		revision INTEGER NOT NULL,
+		seq INTEGER NOT NULL UNIQUE,
+		blob BLOB NOT NULL,
+		updated_at INTEGER)`,
 	`CREATE TABLE IF NOT EXISTS keyring (
 		id INTEGER PRIMARY KEY CHECK (id = 1),
 		key_version INTEGER NOT NULL,
@@ -45,7 +51,7 @@ type Store struct {
 
 // Open opens (and creates, if needed) the SQLite database at path.
 func Open(path string) (*Store, error) {
-	dsn := "file:" + path + "?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)"
+	dsn := "file:" + path + "?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_txlock=immediate"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err

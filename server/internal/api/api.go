@@ -12,6 +12,9 @@ import (
 	"github.com/tarikbc/openjournal/server/internal/store"
 )
 
+// maxJSONBody is the largest JSON request body the API accepts.
+const maxJSONBody = 2 << 20
+
 type server struct {
 	pairMu  sync.Mutex // serializes pair attempts so the lockout cannot be raced
 	store   *store.Store
@@ -26,6 +29,8 @@ func New(st *store.Store, version string) http.Handler {
 	mux.HandleFunc("POST /v1/pair", s.pair)
 	mux.HandleFunc("GET /v1/keyring", s.getKeyring)
 	mux.HandleFunc("PUT /v1/keyring", s.putKeyring)
+	mux.HandleFunc("PUT /v1/entries/{id}", s.putEntry)
+	mux.HandleFunc("GET /v1/changes", s.getChanges)
 	return s.auth(mux)
 }
 
@@ -37,6 +42,21 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 
 func writeError(w http.ResponseWriter, status int, code string) {
 	writeJSON(w, status, map[string]string{"error": code})
+}
+
+// decodeJSON reads the request body into v, limited to maxJSONBody. On failure it
+// writes 413 too_large or 400 bad_request and returns false.
+func decodeJSON(w http.ResponseWriter, r *http.Request, v any) bool {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxJSONBody)).Decode(v); err != nil {
+		var tooBig *http.MaxBytesError
+		if errors.As(err, &tooBig) {
+			writeError(w, http.StatusRequestEntityTooLarge, "too_large")
+		} else {
+			writeError(w, http.StatusBadRequest, "bad_request")
+		}
+		return false
+	}
+	return true
 }
 
 // auth requires a valid device token on every /v1/ path except health and pair.
