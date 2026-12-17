@@ -3,6 +3,7 @@ import OpenJournalCore
 import Testing
 @testable import OpenJournal
 
+@Suite(.serialized)
 struct KeychainVaultTests {
     @Test func keychainSecretsRoundTrip() throws {
         let vault = KeychainVault()

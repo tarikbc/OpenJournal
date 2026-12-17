@@ -20,7 +20,9 @@ protocol KeyVault: Sendable {
 /// A Keychain failure. It carries only the OSStatus, never a secret value.
 enum KeyVaultError: Error, Equatable {
     case keychain(OSStatus)
-    case journalKeyMissing
+    /// The journal key is missing, or Face ID changed and the Keychain invalidated it.
+    case notFound
+    case accessControlFailed(domain: String, code: Int)
     case malformedValue
 }
 
@@ -35,9 +37,13 @@ final class KeychainVault: KeyVault {
     func storeJournalKey(_ key: JournalKey) throws {
         var error: Unmanaged<CFError>?
         guard let access = SecAccessControlCreateWithFlags(
-            nil, kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly, .biometryAny, &error
+            nil, kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly, .biometryCurrentSet, &error
         ) else {
-            throw KeyVaultError.keychain(errSecParam)
+            let cfError = error?.takeRetainedValue()
+            throw KeyVaultError.accessControlFailed(
+                domain: cfError.map { CFErrorGetDomain($0) as String } ?? "unknown",
+                code: cfError.map { CFErrorGetCode($0) } ?? Int(errSecParam)
+            )
         }
         try Self.replace(account: Self.journalKeyAccount, value: Self.encodeJournalKey(key)) { attributes in
             attributes[kSecAttrAccessControl as String] = access
@@ -55,7 +61,7 @@ final class KeychainVault: KeyVault {
             query[kSecUseAuthenticationContext as String] = context
             var result: CFTypeRef?
             let status = SecItemCopyMatching(query as CFDictionary, &result)
-            if status == errSecItemNotFound { throw KeyVaultError.journalKeyMissing }
+            if status == errSecItemNotFound { throw KeyVaultError.notFound }
             guard status == errSecSuccess, let data = result as? Data else { throw KeyVaultError.keychain(status) }
             return try Self.decodeJournalKey(data)
         }.value
@@ -156,6 +162,9 @@ final class MemoryVault: KeyVault, @unchecked Sendable {
     private var secrets: [SecretName: String] = [:]
     private var _failure: Error?
     private var _lastReason: String?
+    private var holding = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private var _readsStarted = 0
 
     init() {}
 
@@ -167,13 +176,35 @@ final class MemoryVault: KeyVault, @unchecked Sendable {
 
     var lastReason: String? { lock.withLock { _lastReason } }
 
+    var readsStarted: Int { lock.withLock { _readsStarted } }
+
+    /// Makes `journalKey(reason:)` suspend until `releaseReads()` runs.
+    func holdReads() { lock.withLock { holding = true } }
+
+    func releaseReads() {
+        let pending: [CheckedContinuation<Void, Never>] = lock.withLock {
+            holding = false
+            defer { waiters = [] }
+            return waiters
+        }
+        pending.forEach { $0.resume() }
+    }
+
     func storeJournalKey(_ key: JournalKey) throws { lock.withLock { self.key = key } }
 
     func journalKey(reason: String) async throws -> JournalKey {
-        try lock.withLock {
+        lock.withLock { _readsStarted += 1 }
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let resumeNow: Bool = lock.withLock {
+                if holding { waiters.append(continuation); return false }
+                return true
+            }
+            if resumeNow { continuation.resume() }
+        }
+        return try lock.withLock {
             _lastReason = reason
             if let _failure { throw _failure }
-            guard let key else { throw KeyVaultError.journalKeyMissing }
+            guard let key else { throw KeyVaultError.notFound }
             return key
         }
     }

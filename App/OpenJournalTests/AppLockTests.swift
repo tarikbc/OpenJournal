@@ -7,11 +7,12 @@ import OpenJournalCore
 @MainActor
 struct AppLockTests {
     private final class Clock: @unchecked Sendable {
-        var date = Date(timeIntervalSince1970: 1_000)
+        var instant = ContinuousClock.now
+        func advance(_ seconds: Int) { instant = instant.advanced(by: .seconds(seconds)) }
     }
 
     private func makeLock(_ vault: MemoryVault, clock: Clock = Clock()) -> AppLock {
-        AppLock(vault: vault, now: { clock.date })
+        AppLock(vault: vault, now: { clock.instant })
     }
 
     @Test func unlockReadsKey() async throws {
@@ -53,7 +54,8 @@ struct AppLockTests {
         let vault = MemoryVault()
         try vault.storeJournalKey(.generate())
         let lock = makeLock(vault)
-        _ = await lock.unlock()
+        #expect(await lock.unlock())
+        #expect(lock.key != nil)
         lock.lock()
         #expect(lock.state == .locked)
         #expect(lock.key == nil)
@@ -68,12 +70,12 @@ struct AppLockTests {
 
         _ = await lock.unlock()
         lock.didEnterBackground()
-        clock.date = clock.date.addingTimeInterval(59)
+        clock.advance(59)
         lock.willEnterForeground()
         #expect(lock.state == .unlocked)
 
         lock.didEnterBackground()
-        clock.date = clock.date.addingTimeInterval(60)
+        clock.advance(60)
         lock.willEnterForeground()
         #expect(lock.state == .locked)
         #expect(lock.key == nil)
@@ -86,5 +88,75 @@ struct AppLockTests {
         _ = await lock.unlock()
         lock.willEnterForeground()
         #expect(lock.state == .unlocked)
+    }
+
+    @Test func repeatedBackgroundKeepsFirstTime() async throws {
+        let vault = MemoryVault()
+        try vault.storeJournalKey(.generate())
+        let clock = Clock()
+        let lock = makeLock(vault, clock: clock)
+        _ = await lock.unlock()
+        lock.didEnterBackground()
+        clock.advance(40)
+        lock.didEnterBackground()
+        clock.advance(20)
+        lock.willEnterForeground()
+        #expect(lock.state == .locked)
+    }
+
+    @Test func negativeElapsedLocks() async throws {
+        let vault = MemoryVault()
+        try vault.storeJournalKey(.generate())
+        let clock = Clock()
+        let lock = makeLock(vault, clock: clock)
+        _ = await lock.unlock()
+        clock.advance(100)
+        lock.didEnterBackground()
+        clock.advance(-50)
+        lock.willEnterForeground()
+        #expect(lock.state == .locked)
+        #expect(lock.key == nil)
+    }
+
+    @Test func lockDuringUnlockWins() async throws {
+        let vault = MemoryVault()
+        try vault.storeJournalKey(.generate())
+        vault.holdReads()
+        let lock = makeLock(vault)
+        let pending = Task { await lock.unlock() }
+        while vault.readsStarted == 0 { await Task.yield() }
+        lock.lock()
+        vault.releaseReads()
+        #expect(await pending.value == false)
+        #expect(lock.state == .locked)
+        #expect(lock.key == nil)
+    }
+
+    @Test func concurrentUnlocksShareOneRead() async throws {
+        let vault = MemoryVault()
+        try vault.storeJournalKey(.generate())
+        vault.holdReads()
+        let lock = makeLock(vault)
+        let first = Task { await lock.unlock() }
+        while vault.readsStarted == 0 { await Task.yield() }
+        let second = Task { await lock.unlock() }
+        await Task.yield()
+        vault.releaseReads()
+        #expect(await first.value)
+        #expect(await second.value)
+        #expect(vault.readsStarted == 1)
+        #expect(lock.state == .unlocked)
+    }
+
+    @Test func missingKeyNeedsRecovery() async throws {
+        let vault = MemoryVault()
+        let lock = makeLock(vault)
+        #expect(await lock.unlock() == false)
+        #expect(lock.state == .locked)
+        #expect(lock.needsRecoveryKey)
+
+        try vault.storeJournalKey(.generate())
+        #expect(await lock.unlock())
+        #expect(lock.needsRecoveryKey == false)
     }
 }
