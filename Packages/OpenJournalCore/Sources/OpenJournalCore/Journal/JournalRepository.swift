@@ -6,6 +6,9 @@ public enum JournalRepositoryError: Error, Equatable, Sendable {
     case entryAlreadyExists(UUID)
     /// `save(_:original:)` got an `original` with another id than the entry.
     case originalMismatch
+    /// `delete(_:)` was refused: the stored entry is no longer the one shown (or the server holds a version this
+    /// app cannot read). Nothing was changed.
+    case changedSinceShown
 }
 
 /// The decrypted journal the screens use: lists entries, saves and deletes them as local edits, and runs sync.
@@ -56,26 +59,29 @@ public final class JournalRepository {
         return saved
     }
 
-    /// Stores a `.deleted` payload for `id` as a local edit. Throws `LocalStoreError.unknownEntry` if there is none.
-    public func delete(id: UUID) async throws {
-        try await Self.commitDelete(id, now: now(), key: key, store: store)
+    /// Stores a `.deleted` payload for `shown.id` as a local edit. Throws `JournalRepositoryError.changedSinceShown`
+    /// and changes nothing when the stored payload is no longer exactly `.entry(shown)` (another device's edit was
+    /// pulled, it does not open, it was deleted) or the record has an `unreadableRevision`.
+    public func delete(_ shown: Entry) async throws {
+        try await Self.commitDelete(shown, now: now(), key: key, store: store)
         try await load()
     }
 
-    /// Runs the sync engine, then reloads. Returns the error instead of throwing, so the UI can show "offline";
+    /// Runs the sync engine, then always reloads (after an error too: the engine keeps what it applied before it). Returns the error instead of throwing, so the UI can show "offline";
     /// nothing is lost then.
     public func sync() async -> Error? {
+        var failure: Error?
         do {
             lastSync = try await engine.sync(key: key)
         } catch {
-            return error
+            failure = error
         }
         do {
             try await load()
         } catch {
-            return error
+            failure = failure ?? error
         }
-        return nil
+        return failure
     }
 
     // MARK: Store steps (one isolated step each)
@@ -128,10 +134,15 @@ public final class JournalRepository {
     }
 
     private static func commitDelete(
-        _ id: UUID, now: Date, key: JournalKey, store: isolated LocalStore
+        _ shown: Entry, now: Date, key: JournalKey, store: isolated LocalStore
     ) throws {
-        guard store.record(id) != nil else { throw LocalStoreError.unknownEntry(id) }
-        _ = try write(.deleted(id: id, deletedAt: now), id: id, key: key, store: store)
+        guard let record = store.record(shown.id), record.unreadableRevision == nil,
+            let blob = try store.blob(shown.id),
+            case .entry(let stored)? = try? EntryCipher.open(
+                blob, id: shown.id, revision: record.revision, key: key),
+            stored == shown
+        else { throw JournalRepositoryError.changedSinceShown }
+        _ = try write(.deleted(id: shown.id, deletedAt: now), id: shown.id, key: key, store: store)
     }
 
     private static func writeEntry(_ entry: Entry, key: JournalKey, store: isolated LocalStore) throws -> Entry {

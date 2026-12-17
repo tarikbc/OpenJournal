@@ -67,14 +67,66 @@ struct JournalRepositoryTests {
             let r = repo(lab, a)
             let e = try await r.save(draft("gone"), original: nil)
             _ = await r.sync()
-            try await r.delete(id: e.id)
+            try await r.delete(e)
 
             #expect(r.entries.isEmpty)
             #expect(r.unreadableCount == 0)
             #expect(await a.store.record(e.id) == LocalRecord(revision: 2, baseRevision: 1, dirty: true))
-            await #expect(throws: LocalStoreError.unknownEntry(UUID(uuidString: "00000000-0000-0000-0000-000000000001")!)) {
-                try await r.delete(id: UUID(uuidString: "00000000-0000-0000-0000-000000000001")!)
+            await #expect(throws: JournalRepositoryError.changedSinceShown) {
+                try await r.delete(self.draft("never stored"))
             }
+        }
+    }
+
+    @Test func staleDeleteIsRefused() async throws {
+        try await withMainLab { lab in
+            let a = try lab.device()
+            let b = try lab.device()
+            let r = repo(lab, a)
+            let v1 = try await r.save(draft("v1"), original: nil)
+            _ = await r.sync()
+            _ = try await b.engine.sync(key: lab.key)
+            try await lab.write(v1.id, "v2", on: b)
+            _ = try await b.engine.sync(key: lab.key)
+            #expect(await r.sync() == nil)
+            let before = await a.store.record(v1.id)
+
+            await #expect(throws: JournalRepositoryError.changedSinceShown) { try await r.delete(v1) }
+
+            #expect(await a.store.record(v1.id) == before)
+            #expect(r.entries.map(\.body) == ["v2"])
+        }
+    }
+
+    @Test func syncShowsPulledEdit() async throws {
+        try await withMainLab { lab in
+            let a = try lab.device()
+            let b = try lab.device()
+            let r = repo(lab, a)
+            try await lab.write(UUID(), "from B", on: b)
+            _ = try await b.engine.sync(key: lab.key)
+            #expect(r.entries.isEmpty)
+
+            #expect(await r.sync() == nil)
+
+            #expect(r.entries.map(\.body) == ["from B"])
+        }
+    }
+
+    @Test func failedSyncStillReloads() async throws {
+        try await withMainLab { lab in
+            let a = try lab.device(api: FailingPutAPI(inner: lab.server))
+            let b = try lab.device()
+            let r = repo(lab, a)
+            try await lab.write(UUID(), "from B", on: b)
+            _ = try await b.engine.sync(key: lab.key)
+            _ = try await r.save(draft("mine"), original: nil)
+
+            // The pull applies B's entry, then the push fails.
+            let error = await r.sync()
+
+            #expect(error is URLError)
+            #expect(Set(r.entries.map(\.body)) == ["from B", "mine"])
         }
     }
 
@@ -201,7 +253,7 @@ struct JournalRepositoryTests {
             let known = await a.store.knownContent(first.id)
             #expect(known == [try EntryPayload.entry(first).contentHash(), try EntryPayload.entry(second).contentHash()])
 
-            try await r.delete(id: first.id)
+            try await r.delete(second)
             let withDelete = await a.store.knownContent(first.id)
             #expect(withDelete.count == 3)
         }
@@ -216,5 +268,16 @@ struct JournalRepositoryTests {
                 try await r.save(first, original: nil)
             }
         }
+    }
+}
+
+/// Pulls work; every push fails like a dropped connection.
+private struct FailingPutAPI: JournalAPI {
+    let inner: FakeJournalServer
+    func allChanges(since: Int64) async throws -> (changes: [Change], cursor: Int64, feedId: String) {
+        try await inner.allChanges(since: since)
+    }
+    func putEntry(id: UUID, revision: UInt64, blob: Data) async throws -> PutResult {
+        throw URLError(.notConnectedToInternet)
     }
 }
