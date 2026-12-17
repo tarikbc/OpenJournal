@@ -178,8 +178,9 @@ public actor SyncEngine {
     }
 
     /// The pull rules for one change. Decides by revisions first; opens the incoming blob only when it would be
-    /// taken or when the server is behind this device (see `keepBothIfServerIsLater`). Runs on the store's executor
-    /// without suspending, so no local edit can land between reading the record and writing the result.
+    /// taken or when the server is behind this device (see `cleanServerBehind` and `dirtyServerBehind`). Runs on
+    /// the store's executor without suspending, so no local edit can land between reading the record and writing
+    /// the result.
     private static func apply(_ change: Change, key: JournalKey, store: isolated LocalStore) throws -> Outcome {
         let id = change.id
         let incoming = change.revision
@@ -197,9 +198,7 @@ public actor SyncEngine {
             // Rule 4: a local edit waits to be pushed.
             let localBlob = try store.blob(id)
             if incoming <= local.baseRevision {
-                // The server is at or behind our base. Ours is pushed at base + 1, unless the incoming version
-                // is a later edit (for example, made on the restored version by another device).
-                return try keepBothIfServerIsLater(change, local: local, localBlob: localBlob, key: key, store: store)
+                return try dirtyServerBehind(change, local: local, localBlob: localBlob, key: key, store: store)
                     ?? .ignored
             }
             if localBlob == change.blob {
@@ -221,7 +220,7 @@ public actor SyncEngine {
         }
         let localBlob = try store.blob(id)
         if incoming < local.revision {
-            let kept = try keepBothIfServerIsLater(change, local: local, localBlob: localBlob, key: key, store: store)
+            let kept = try cleanServerBehind(change, local: local, localBlob: localBlob, key: key, store: store)
             if let kept { return kept }
             // Rollback rule: never go back to an older revision; push ours again.
             try store.markDirty(id: id, baseRevision: incoming)
@@ -234,26 +233,64 @@ public actor SyncEngine {
         return try keepBoth(change, local: local, localBlob: localBlob, key: key, store: store)
     }
 
-    /// The server is behind this device: it holds an older revision than our clean copy, or one at or below the
-    /// base of our local edit. Normally ours is pushed again. But a restored server may also hold another device's
-    /// edit, made after the restore on top of the older version; pushing ours would overwrite it silently.
-    /// So both are kept (`keepBoth`) when the incoming version was saved later than ours (`updatedAt`, or
-    /// `deletedAt` for a deletion), or when the incoming version does not open (they cannot be compared).
-    /// Returns nil when ours is to be pushed again.
-    ///
-    /// When our version does not open, it cannot be compared or copied. A clean one is marked and kept as it is
-    /// (`keepBoth`), so it is never pushed. A local edit keeps the push rules for a version that does not open
-    /// (sent as it is at base + 1, or rejected when it would need sealing again): a mark at or below its base
-    /// could not hold it back, and the incoming version is most often the one this edit builds on.
-    private static func keepBothIfServerIsLater(
+    // MARK: The server is behind this device
+
+    // A restored server holds older versions than this device. Normally ours is pushed again (base + 1). But it may
+    // also hold another device's edit, made after the restore on top of an older version; pushing ours would
+    // overwrite that edit silently. Each helper returns nil when ours is to be pushed again, or the outcome of
+    // keeping both (`keepBoth`).
+
+    /// Clean copy, server at a lower revision. Both are kept when the incoming version was saved later than ours
+    /// (`updatedAt`, or `deletedAt` for a deletion), or when it does not open (they cannot be compared).
+    /// Our version that does not open cannot be compared or copied: it is marked and kept as it is (`keepBoth`),
+    /// so it is never pushed.
+    private static func cleanServerBehind(
         _ change: Change, local: LocalRecord, localBlob: Data?, key: JournalKey, store: isolated LocalStore
     ) throws -> Outcome? {
         guard let localBlob else { throw LocalStoreError.unknownEntry(change.id) }
         guard let ours = try? EntryCipher.open(localBlob, id: change.id, revision: local.revision, key: key) else {
-            return local.dirty ? nil : try keepBoth(change, local: local, localBlob: localBlob, key: key, store: store)
+            return try keepBoth(change, local: local, localBlob: localBlob, key: key, store: store)
         }
+        return try keepBothIfLater(change, than: ours, local: local, localBlob: localBlob, key: key, store: store)
+    }
+
+    /// Local edit, server at or below its base. The edit is judged against the version it builds on (the base
+    /// blob), not against itself: an edit made offline after a restore is later than another device's
+    /// post-restore edit, yet it was built on the old version.
+    /// - The incoming bytes are the base blob: this is our base. Ours is pushed.
+    /// - The same revision as the base, other bytes: another version at our base revision. Both are kept.
+    /// - A lower revision than the base: both are kept when the incoming version was saved later than the base
+    ///   version, or does not open. Otherwise it is an older version that our base replaced, and ours is pushed.
+    /// - No base blob (a new local entry, or one that sync marked dirty), or a base that does not open: the
+    ///   incoming version is compared with the local edit instead.
+    /// A local edit that does not open keeps the push rules (sent as it is at base + 1, or rejected when it would
+    /// need sealing again): it cannot be copied, and a mark at or below its base could not hold it back.
+    private static func dirtyServerBehind(
+        _ change: Change, local: LocalRecord, localBlob: Data?, key: JournalKey, store: isolated LocalStore
+    ) throws -> Outcome? {
+        guard let localBlob else { throw LocalStoreError.unknownEntry(change.id) }
+        let baseBlob = try store.baseBlob(change.id)
+        if baseBlob == change.blob { return nil }
+        guard let ours = try? EntryCipher.open(localBlob, id: change.id, revision: local.revision, key: key) else {
+            return nil
+        }
+        if baseBlob != nil, change.revision == local.baseRevision {
+            return try keepBoth(change, local: local, localBlob: localBlob, key: key, store: store)
+        }
+        let base = baseBlob.flatMap {
+            try? EntryCipher.open($0, id: change.id, revision: local.baseRevision, key: key)
+        }
+        return try keepBothIfLater(
+            change, than: base ?? ours, local: local, localBlob: localBlob, key: key, store: store)
+    }
+
+    /// Keeps both when the incoming version was saved later than `reference`, or does not open.
+    private static func keepBothIfLater(
+        _ change: Change, than reference: EntryPayload, local: LocalRecord, localBlob: Data, key: JournalKey,
+        store: isolated LocalStore
+    ) throws -> Outcome? {
         if let theirs = try? EntryCipher.open(change.blob, id: change.id, revision: change.revision, key: key),
-            savedAt(theirs) <= savedAt(ours)
+            savedAt(theirs) <= savedAt(reference)
         {
             return nil
         }

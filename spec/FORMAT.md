@@ -179,8 +179,8 @@ Create-once. Success: `201` with the same body. If a keyring exists: `409 exists
 
 Request: `{"revision":N,"blob":"<base64 sealed blob>"}`. `revision` must be at least 1 and `blob` must not be empty, else `400 bad_request`.
 Revision rule: `revision` must be greater than the current revision. A new id may start at any revision of 1 or more.
-Clients send base revision + 1 for normal edits. A higher revision is accepted so that a device can re-push its own
-revision after a restore (see "Feed id").
+Clients send base revision + 1, for normal edits and for the re-push after a restore (see "Feed id"). The server also
+accepts a higher revision: it checks only "greater than the current revision".
 Success: `200 {"feedId":"<32 hex>","revision":N,"seq":S}`. `seq` is the new change sequence number.
 This `seq` is not a cursor: rows with a lower `seq` can exist that the client has not pulled yet. Clients advance their
 cursor only from `GET /v1/changes`.
@@ -209,9 +209,18 @@ restored from any snapshot (even the same one twice, or reset) returns a feed id
 values go back, so a stored cursor is no longer valid, and entries saved after the snapshot are missing on the server.
 
 Client rule: the client stores the feed id together with its cursor.
-If `feedId` differs from the one the client stored, the server was restored or reset: set the cursor to 0, pull everything, then re-push the stored sealed blob of every local entry that the server lacks or holds at a lower revision (at the entry's own revision). Clients send base revision + 1 for normal edits.
-The client stores the new feed id only after this re-push. If the feed id changes between two pages of one pull, the
-client starts the pull again from 0 (the Swift client throws `OpenJournalAPIError.feedChanged` for this).
+If `feedId` differs from the one the client stored, the server was restored or reset (a client that has stored no feed
+id yet is on its first sync, not a restore). The client sets the cursor to 0 and pulls everything. Then it marks every
+local entry that the server lacks (base revision 0) or holds at a lower revision (base revision = the server's revision)
+to be pushed, and pushes them by the normal rule: base revision + 1. So a version that another device saved after the
+restore makes the push fail with a conflict, and is not overwritten. When the server holds an older version than a
+local one, the client keeps both (the local version becomes a conflict copy) instead of pushing again if that older
+version was saved after the version the local one builds on: it is another device's edit made after the restore.
+The client stores the new feed id once this re-push is recorded (the marked entries are saved as waiting to be pushed),
+so a push that fails is sent by a later sync. If the feed id changes between two pages of one pull, the client starts
+the pull again from 0 (the Swift client throws `OpenJournalAPIError.feedChanged` for this).
+Accepted duplicate: a device that holds an older copy of an entry the server lost can get the re-pushed version at a
+revision that is not above its own copy's. It then keeps both, and its older copy becomes a conflict copy.
 
 ### PUT /v1/attachments/{id}
 

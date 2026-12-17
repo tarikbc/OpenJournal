@@ -181,6 +181,63 @@ struct SyncRestoreTests {
         }
     }
 
+    @Test func offlineEditAfterRestoreKeepsOtherDeviceEdit() async throws {
+        try await withLab { lab in
+            let a = try lab.device()
+            let c = try lab.device()
+            let x = UUID()  // C's edit is at A's base revision, with other bytes
+            let y = UUID()  // C's edit is below A's base revision, and later than A's base version
+            let z = UUID()  // nobody edits it after the restore: A's edit is pushed again, no copy
+            for id in [x, y, z] { try await lab.write(id, "v1", on: a) }
+            _ = try await a.engine.sync(key: lab.key)
+            _ = try await c.engine.sync(key: lab.key)
+            let snapshot = await lab.server.lastSeq
+
+            // Before the restore, A pushes revision 2 of x, and revision 3 of y and z.
+            for id in [x, y, z] { try await lab.write(id, "A v2", at: minute(1), on: a) }
+            _ = try await a.engine.sync(key: lab.key)
+            for id in [y, z] { try await lab.write(id, "A v3", at: minute(2), on: a) }
+            _ = try await a.engine.sync(key: lab.key)
+
+            // The server goes back to revision 1. C edits x and y on it and pushes revision 2.
+            await lab.server.restore(toSeq: snapshot)
+            try await lab.write(x, "C edit", at: minute(3), on: c)
+            try await lab.write(y, "C edit", at: minute(3), on: c)
+            let cReport = try await c.engine.sync(key: lab.key)
+            #expect(cReport.pushed == 2)
+            #expect(cReport.conflictCopies.isEmpty)
+            #expect(await lab.server.current(x)?.revision == 2)
+            #expect(await lab.server.current(y)?.revision == 2)
+
+            // A is still offline and edits all three later than C did.
+            for id in [x, y, z] { try await lab.write(id, "A offline", at: minute(5), on: a) }
+            #expect(await a.store.record(x) == LocalRecord(revision: 3, baseRevision: 2, dirty: true))
+            #expect(await a.store.record(y) == LocalRecord(revision: 4, baseRevision: 3, dirty: true))
+
+            let report = try await a.engine.sync(key: lab.key)
+            _ = try await c.engine.sync(key: lab.key)
+
+            // C's edits stay on the server; A's offline texts of x and y become conflict copies.
+            #expect(report.restored)
+            #expect(report.conflictCopies.count == 2)
+            #expect(report.pushed == 3)
+            #expect(report.rejected.isEmpty)
+            #expect(await lab.server.current(z)?.revision == 4)
+            #expect(try await serverTexts(lab)[x] == "C edit")
+            #expect(try await serverTexts(lab)[y] == "C edit")
+            #expect(try await serverTexts(lab)[z] == "A offline")
+            for device in [a, c] {
+                #expect(try await lab.text(x, on: device) == "C edit")
+                #expect(try await lab.text(y, on: device) == "C edit")
+                #expect(try await lab.text(z, on: device) == "A offline")
+                let copies = try await lab.entries(on: device).filter { $0.conflictOf != nil }
+                #expect(copies.count == 2)
+                #expect(Set(copies.compactMap(\.conflictOf)) == [x, y])
+                #expect(copies.allSatisfy { $0.body == "A offline" })
+            }
+        }
+    }
+
     @Test func feedChangedMidPullRestarts() async throws {
         try await withLab { lab in
             let a = try lab.device()

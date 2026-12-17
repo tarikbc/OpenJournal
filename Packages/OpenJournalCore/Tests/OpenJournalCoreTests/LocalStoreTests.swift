@@ -167,6 +167,67 @@ private func blobFiles(_ dir: URL) throws -> [String] {
     }
 }
 
+@Test func dirtyEditKeepsBaseBlob() async throws {
+    try await withTempDirectory { dir in
+        let store = try LocalStore(directory: dir)
+        let id = UUID()
+        try await store.put(id: id, revision: 2, baseRevision: 2, blob: Data([2]), dirty: false)
+        #expect(try await store.baseBlob(id) == nil)
+        // A local edit of the clean revision 2: that blob becomes the base blob.
+        try await store.put(id: id, revision: 3, baseRevision: 2, blob: Data([3]), dirty: true)
+        #expect(try await store.baseBlob(id) == Data([2]))
+        // A second edit on the same base keeps it; the first edit's file goes.
+        try await store.put(id: id, revision: 4, baseRevision: 2, blob: Data([4]), dirty: true)
+        #expect(try await store.blob(id) == Data([4]))
+        #expect(try await store.baseBlob(id) == Data([2]))
+        #expect(try blobFiles(dir).count == 2)
+        // Reopening keeps the base file.
+        let reopened = try LocalStore(directory: dir)
+        #expect(try await reopened.baseBlob(id) == Data([2]))
+        #expect(await reopened.record(id) == LocalRecord(revision: 4, baseRevision: 2, dirty: true))
+        #expect(try blobFiles(dir).count == 2)
+        // A clean version (for example, a pulled one) drops it.
+        try await reopened.put(id: id, revision: 5, baseRevision: 5, blob: Data([5]), dirty: false)
+        #expect(try await reopened.baseBlob(id) == nil)
+        #expect(try blobFiles(dir).count == 1)
+
+        // A new entry and a dirty version on another base have none.
+        let new = UUID()
+        try await reopened.put(id: new, revision: 1, baseRevision: 0, blob: Data([1]), dirty: true)
+        #expect(try await reopened.baseBlob(new) == nil)
+        try await reopened.put(id: id, revision: 7, baseRevision: 6, blob: Data([7]), dirty: true)
+        #expect(try await reopened.baseBlob(id) == nil)
+        #expect(try await reopened.baseBlob(UUID()) == nil)
+        #expect(try blobFiles(dir).count == 2)
+    }
+}
+
+@Test func markCleanDropsBaseBlob() async throws {
+    try await withTempDirectory { dir in
+        let store = try LocalStore(directory: dir)
+        let id = UUID()
+        try await store.put(id: id, revision: 1, baseRevision: 1, blob: Data([1]), dirty: false)
+        try await store.put(id: id, revision: 2, baseRevision: 1, blob: Data([2]), dirty: true)
+        // A push of other bytes changes nothing.
+        try await store.markClean(id: id, revision: 2, pushedBlob: Data([9]))
+        #expect(try await store.baseBlob(id) == Data([1]))
+        try await store.markClean(id: id, revision: 2, pushedBlob: Data([2]))
+        #expect(await store.record(id) == LocalRecord(revision: 2, baseRevision: 2, dirty: false))
+        #expect(try await store.baseBlob(id) == nil)
+        #expect(try await store.blob(id) == Data([2]))
+        #expect(try blobFiles(dir).count == 1)
+
+        // A sync re-push mark (`markDirty`) leaves no base blob either.
+        try await store.put(id: id, revision: 3, baseRevision: 2, blob: Data([3]), dirty: true)
+        #expect(try await store.baseBlob(id) == Data([2]))
+        try await store.markDirty(id: id, baseRevision: 0)
+        #expect(await store.record(id) == LocalRecord(revision: 3, baseRevision: 0, dirty: true))
+        #expect(try await store.baseBlob(id) == nil)
+        #expect(try await store.blob(id) == Data([3]))
+        #expect(try blobFiles(dir).count == 1)
+    }
+}
+
 @Test func clearUnreadableKeepsBlobAndState() async throws {
     try await withTempDirectory { dir in
         let store = try LocalStore(directory: dir)
