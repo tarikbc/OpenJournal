@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
-/// Screen 6: shows the recovery key once, with Copy, Save to Passwords and a confirmation toggle.
+/// Screen 6: shows the recovery key once, with Copy and a confirmation toggle (no share sheet).
 struct RecoveryKeyView: View {
     let recoveryText: String
     var errorMessage: String?

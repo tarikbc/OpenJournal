@@ -60,7 +60,6 @@ final class SetupFlow {
         let journalKey: JournalKey
         let recovery: RecoveryKey
         let keyring: Keyring
-        var uploaded = false
     }
 
     private struct VaultFailure: Error {}
@@ -120,10 +119,18 @@ final class SetupFlow {
             let server = try authenticatedServer()
             hasKeyring = try await server.keyring() != nil
             step = .immich
+        } catch OpenJournalAPIError.unauthorized {
+            // The server does not know this token (device revoked, or a new database). Pair again.
+            pairedServerURL = nil
+            try? vault.store("", for: .deviceToken)
+            fail("This iPhone is no longer paired. Enter a new invite code.")
         } catch {
             fail(message(for: error, pairing: true))
         }
     }
+
+    /// The server address stored by an earlier pairing.
+    var storedServerURL: URL? { config.serverURL }
 
     /// The address was empty or not a URL.
     func rejectAddress() {
@@ -188,7 +195,6 @@ final class SetupFlow {
                     return nil
                 }
             }
-            pending?.uploaded = true
             step = .showRecoveryKey
             return current.recovery
         } catch {
@@ -215,6 +221,7 @@ final class SetupFlow {
         guard case .choose = step else { return }
         errorMessage = nil
         offersNewJournal = false
+        pending = nil
         step = .restore
     }
 
@@ -259,6 +266,7 @@ final class SetupFlow {
                 return fail("This recovery key does not open this journal.")
             }
             try vaultOp { try vault.storeJournalKey(journalKey) }
+            pending = nil
             step = .done
         } catch {
             fail(message(for: error))

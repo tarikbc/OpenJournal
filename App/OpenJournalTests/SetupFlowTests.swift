@@ -13,6 +13,11 @@ struct SetupFlowTests {
         private var _createError: Error?
         private var _lastToken: String?
         private var _loseResponse = false
+        private var _keyringError: Error?
+        var keyringError: Error? {
+            get { lock.withLock { _keyringError } }
+            set { lock.withLock { _keyringError = newValue } }
+        }
         var loseResponse: Bool {
             get { lock.withLock { _loseResponse } }
             set { lock.withLock { _loseResponse = newValue } }
@@ -39,7 +44,10 @@ struct SetupFlowTests {
             return try JSONDecoder().decode(
                 PairResult.self, from: Data(#"{"deviceId":"device-1","token":"token-1"}"#.utf8))
         }
-        func keyring() async throws -> Keyring? { keyringOnServer }
+        func keyring() async throws -> Keyring? {
+            if let error = keyringError { throw error }
+            return keyringOnServer
+        }
         func createKeyring(_ keyring: Keyring) async throws {
             if let error = createError { throw error }
             let lost: Bool = try lock.withLock {
@@ -306,6 +314,38 @@ struct SetupFlowTests {
         await h.flow.connectServer(url: serverURL, inviteCode: "USED", deviceName: "d")
         #expect(h.flow.step == .immich)
         #expect(h.flow.errorMessage == nil)
+    }
+
+    @Test func revokedTokenPairsAgain() async throws {
+        let h = make { server, vault, config in
+            config.serverURL = URL(string: "https://journal.example.com")
+            try? vault.store("revoked-token", for: .deviceToken)
+            server.keyringError = OpenJournalAPIError.unauthorized
+        }
+        defer { h.cleanUp() }
+        await h.flow.connectServer(url: serverURL, inviteCode: "OLD", deviceName: "d")
+        #expect(h.flow.step == .server)
+        #expect(h.flow.errorMessage == "This iPhone is no longer paired. Enter a new invite code.")
+        #expect(try h.vault.secret(.deviceToken) != "revoked-token")
+        h.server.keyringError = nil
+        await h.flow.connectServer(url: serverURL, inviteCode: "NEW", deviceName: "d")
+        #expect(h.flow.step == .immich)
+        #expect(try h.vault.secret(.deviceToken) == "token-1")
+    }
+
+    @Test func restoreClearsPendingSecrets() async throws {
+        let h = make()
+        defer { h.cleanUp() }
+        await reachChoose(h)
+        h.server.loseResponse = true
+        _ = await h.flow.createNewJournal()
+        h.flow.chooseRestore()
+        #expect(h.flow.pendingRecoveryKey == nil)
+        let (keyring, recovery, _) = try existingKeyring()
+        h.server.keyringOnServer = keyring
+        await h.flow.restore(recoveryText: recovery.displayText)
+        #expect(h.flow.step == .done)
+        #expect(h.flow.pendingRecoveryKey == nil)
     }
 
     @Test func urlWithCredentialsRefused() async throws {

@@ -11,6 +11,13 @@ struct SetupView: View {
     @State private var recoveryText = ""
 
     var body: some View {
+        content
+            .onAppear {
+                if serverURL.isEmpty, let stored = flow.storedServerURL { serverURL = stored.absoluteString }
+            }
+    }
+
+    @ViewBuilder private var content: some View {
         switch flow.step {
         case .server: serverScreen
         case .immich: immichScreen
@@ -117,12 +124,20 @@ struct SetupView: View {
             flow: flow,
             extras: {
                 if flow.offersNewJournal {
-                    Button("Create a new journal") { flow.startNewJournalInstead() }
-                        .buttonStyle(.glass)
+                    Button("Create a new journal") {
+                        recoveryText = ""
+                        flow.startNewJournalInstead()
+                    }
+                    .buttonStyle(.glass)
+                    .disabled(flow.isWorking)
                 }
                 if flow.canGoBack {
-                    Button("Back") { flow.back() }
-                        .buttonStyle(.glass)
+                    Button("Back") {
+                        recoveryText = ""
+                        flow.back()
+                    }
+                    .buttonStyle(.glass)
+                    .disabled(flow.isWorking)
                 }
             }
         ) {
