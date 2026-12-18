@@ -44,8 +44,8 @@ struct JournalListView: View {
 
     private func list(_ repository: JournalRepository) -> some View {
         List {
-            if model.lastSyncError != nil {
-                Label("Offline", systemImage: "wifi.slash")
+            if let note = model.syncNote {
+                Label(note.text, systemImage: note.systemImage)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }

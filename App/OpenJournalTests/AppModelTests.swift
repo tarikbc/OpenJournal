@@ -1,6 +1,7 @@
 import Foundation
 import SwiftUI
 import Testing
+import UIKit
 import OpenJournalCore
 @testable import OpenJournal
 
@@ -30,12 +31,16 @@ struct AppModelTests {
             }
         }
 
-        @MainActor func model(directory: URL? = nil) -> AppModel {
+        /// Each model gets its own notification center unless one is given, so a test that posts never
+        /// reaches another test's model.
+        @MainActor func model(directory: URL? = nil, notificationCenter: NotificationCenter = NotificationCenter())
+            -> AppModel
+        {
             let api = api
             let clock = clock
             return AppModel(
                 vault: vault, config: config, storeDirectory: directory ?? self.directory,
-                makeAPI: { _, _ in api }, now: { clock.instant })
+                makeAPI: { _, _ in api }, now: { clock.instant }, notificationCenter: notificationCenter)
         }
     }
 
@@ -104,7 +109,93 @@ struct AppModelTests {
         await model.unlock()
         await model.syncTask?.value
         #expect(model.lastSyncError != nil)
+        #expect(model.syncNote == .offline)
         #expect(model.repository != nil)
+    }
+
+    @Test func unauthorizedSyncShowsPairingMessage() async throws {
+        let rig = try Rig()
+        // The server does not know this iPhone's token (revoked, or restored from an older snapshot).
+        let model = AppModel(
+            vault: rig.vault, config: rig.config, storeDirectory: rig.directory,
+            makeAPI: { _, _ in UnauthorizedAPI() }, notificationCenter: NotificationCenter())
+        await model.unlock()
+        _ = try await #require(model.repository).save(draft("kept"), original: nil)
+        await model.refresh()
+        #expect(model.syncNote == .unpaired)
+        #expect(
+            model.syncNote?.text
+                == "This iPhone is no longer paired with the server. Your entries are safe on this iPhone.")
+        // The entries stay open on this iPhone.
+        #expect(model.repository?.entries.map(\.body) == ["kept"])
+        // Transport errors keep the short note.
+        #expect(AppModel.SyncNote.offline.text == "Offline")
+    }
+
+    @Test func deviceLockLocksJournal() async throws {
+        let rig = try Rig()
+        let center = NotificationCenter()
+        let model = rig.model(notificationCenter: center)
+        await model.unlock()
+        await model.syncTask?.value
+        weak let weakRepository = model.repository
+        #expect(weakRepository != nil)
+        #expect(model.screen == .journal)
+
+        // The iPhone locks: the app goes to the background, then protected data becomes unavailable, well before
+        // the lockAfter time.
+        model.scenePhase(.background)
+        center.post(name: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil)
+        #expect(model.lock.state == .locked)
+        #expect(model.lock.key == nil)
+        #expect(model.repository == nil)
+        #expect(weakRepository == nil)
+        #expect(model.screen == .locked)
+
+        // Back after a few seconds: still locked, and Face ID is asked again.
+        let request = model.unlockRequest
+        rig.clock.advance(5)
+        model.scenePhase(.active)
+        #expect(model.screen == .locked)
+        #expect(model.unlockRequest == request + 1)
+        await model.unlock()
+        #expect(model.screen == .journal)
+    }
+
+    @Test func restoreRouteWithLocalEntriesNeverCreatesJournal() async throws {
+        let rig = try Rig()
+        // Paired and Immich set, but no journal key (Face ID changed): the restore step.
+        let keyless = MemoryVault()
+        try keyless.store("token", for: .deviceToken)
+        try keyless.store("immich", for: .immichAPIKey)
+        func routed() throws -> SetupFlow {
+            let model = AppModel(
+                vault: keyless, config: rig.config, storeDirectory: rig.directory,
+                makeAPI: { _, _ in OfflineAPI() }, notificationCenter: NotificationCenter())
+            #expect(model.screen == .setup)
+            return try #require(model.setupFlow)
+        }
+        // While this iPhone holds nothing, a new journal is allowed.
+        let empty = try routed()
+        #expect(empty.step == .restore)
+        #expect(empty.allowsNewJournal)
+
+        // This iPhone holds an entry (written while it still had the key).
+        let model = rig.model()
+        await model.unlock()
+        _ = try await #require(model.repository).save(draft("kept"), original: nil)
+        model.lockNow()
+
+        let flow = try routed()
+        #expect(flow.step == .restore)
+        #expect(!flow.allowsNewJournal)
+        flow.startNewJournalInstead()
+        #expect(flow.step == .restore)
+        // Pairing again from the start never offers a new journal over these entries either.
+        try keyless.store("", for: .deviceToken)
+        let again = try routed()
+        #expect(again.step == .server)
+        #expect(!again.allowsNewJournal)
     }
 
     @Test func routesByStoredState() throws {
@@ -155,7 +246,7 @@ struct AppModelTests {
             makeAPI: { _, _ in gate }, now: { rig.clock.instant })
         await model.unlock()
         // Only a weak reference to the repository is kept here.
-        weak var weakRepository = model.repository
+        weak let weakRepository = model.repository
         #expect(weakRepository != nil)
         let first = try #require(model.syncTask)
         // Wait until the first sync is inside the API call.
@@ -312,6 +403,15 @@ struct AppModelTests {
         #expect(AppModel.clampedLockAfter(0) == 0)
         #expect(AppModel.clampedLockAfter(120) == 120)
         #expect(AppModel.clampedLockAfter(99_999) == 3600)
+    }
+}
+
+private struct UnauthorizedAPI: JournalAPI {
+    func allChanges(since: Int64) async throws -> (changes: [Change], cursor: Int64, feedId: String) {
+        throw OpenJournalAPIError.unauthorized
+    }
+    func putEntry(id: UUID, revision: UInt64, blob: Data) async throws -> PutResult {
+        throw OpenJournalAPIError.unauthorized
     }
 }
 

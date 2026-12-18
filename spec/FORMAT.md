@@ -166,6 +166,10 @@ Wrong, used or expired code: `403 invalid_invite`.
 After 10 failed attempts in one hour: `429 pairing_locked`. A new CLI invite clears the lock.
 An invite is single-use and valid for 24 hours.
 
+Pairings live in the server database. A server restored from a snapshot drops every pairing made after that snapshot:
+those devices get `401 unauthorized` and must pair again with a new invite. The device keeps its local entries; the
+re-pair flow in the app that keeps them comes in a later plan.
+
 ### GET /v1/keyring
 
 `200 {"keyVersion":N,"wrapped":"<base64 sealed blob>"}`, or `404 not_found` if no keyring exists.

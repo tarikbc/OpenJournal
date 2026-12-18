@@ -2,12 +2,14 @@ import Foundation
 import Observation
 import OpenJournalCore
 import SwiftUI
+import UIKit
 
 /// The app's top-level state: which screen shows, the lock, and the journal repository.
 ///
 /// One `LocalStore` and one `SyncEngine` live for the whole process (the store deletes unreferenced files when it
 /// opens, so a second instance on the same directory is a bug). Only the `JournalRepository`, which holds the
-/// key, is made on unlock and dropped on lock. Nothing here logs entry text, keys or tokens.
+/// key, is made on unlock and dropped on lock. The journal locks when the iPhone locks (protected data becomes
+/// unavailable), and after `lockAfter` in the background. Nothing here logs entry text, keys or tokens.
 @MainActor @Observable
 final class AppModel {
     enum Screen: Equatable { case setup, locked, journal }
@@ -21,7 +23,7 @@ final class AppModel {
     private(set) var repository: JournalRepository?
     /// True whenever the app is not active: the root view hides everything for the app switcher snapshot.
     private(set) var isCovered = true
-    /// The last `sync()` error, or `nil` after a good sync. Drives the "Offline" note.
+    /// The last `sync()` error, or `nil` after a good sync. Drives `syncNote`.
     private(set) var lastSyncError: Error?
     /// Bumped when the lock screen should start a Face ID prompt again.
     private(set) var unlockRequest = 0
@@ -40,13 +42,15 @@ final class AppModel {
     @ObservationIgnored private var isOpening = false
     /// Every sync task that is still running (unlock, after a save, pull to refresh). `lockNow()` cancels all.
     @ObservationIgnored private var syncTasks: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored private var deviceLockObservation: NotificationObservation?
 
     init(
         vault: KeyVault,
         config: AppConfig,
         storeDirectory: URL = AppModel.defaultStoreDirectory,
         makeAPI: @escaping @Sendable (URL, String) -> any JournalAPI = { OpenJournalClient(baseURL: $0, token: $1) },
-        now: @escaping () -> ContinuousClock.Instant = { ContinuousClock.now }
+        now: @escaping () -> ContinuousClock.Instant = { ContinuousClock.now },
+        notificationCenter: NotificationCenter = .default
     ) {
         self.vault = vault
         self.config = config
@@ -55,6 +59,12 @@ final class AppModel {
         self.lock = AppLock(vault: vault, now: now)
         lock.lockAfter = Self.clampedLockAfter(config.lockAfter)
         route()
+        // The iPhone locks: drop the key and the decrypted entries now, not at the next foreground.
+        deviceLockObservation = NotificationObservation(
+            center: notificationCenter, name: UIApplication.protectedDataWillBecomeUnavailableNotification
+        ) { [weak self] in
+            self?.lockNow()
+        }
     }
 
     static var defaultStoreDirectory: URL {
@@ -70,7 +80,8 @@ final class AppModel {
 
     // MARK: Routing
 
-    /// Picks the screen from what is stored. A half-finished setup resumes where it stopped.
+    /// Picks the screen from what is stored. A half-finished setup resumes where it stopped. Setup never offers a
+    /// new journal while the store folder holds data: a new key would never open those entries.
     func route() {
         let hasToken = ((try? vault.secret(.deviceToken)) ?? nil).map { !$0.isEmpty } ?? false
         let hasImmichKey = ((try? vault.secret(.immichAPIKey)) ?? nil).map { !$0.isEmpty } ?? false
@@ -85,7 +96,8 @@ final class AppModel {
             start = nil
         }
         if let start {
-            setupFlow = SetupFlow(start: start, vault: vault, config: config)
+            setupFlow = SetupFlow(
+                start: start, allowsNewJournal: !LocalStore.holdsData(in: storeDirectory), vault: vault, config: config)
             screen = .setup
         } else {
             setupFlow = nil
@@ -179,6 +191,33 @@ final class AppModel {
 
     // MARK: Sync
 
+    /// The note above the list after a failed sync.
+    enum SyncNote: Equatable {
+        /// The server could not be reached.
+        case offline
+        /// The server refused this iPhone's token (revoked, or restored from a snapshot taken before it paired).
+        case unpaired
+
+        var text: String {
+            switch self {
+            case .offline: "Offline"
+            case .unpaired: SetupFlow.unpairedMessage
+            }
+        }
+
+        var systemImage: String {
+            switch self {
+            case .offline: "wifi.slash"
+            case .unpaired: "exclamationmark.triangle"
+            }
+        }
+    }
+
+    var syncNote: SyncNote? {
+        guard let lastSyncError else { return nil }
+        return (lastSyncError as? OpenJournalAPIError) == .unauthorized ? .unpaired : .offline
+    }
+
     /// Starts a tracked sync in the background. `lockNow()` cancels every tracked sync.
     @discardableResult
     func startSync() -> Task<Void, Never> {
@@ -218,4 +257,19 @@ final class AppModel {
         self.engine = engine
         return engine
     }
+}
+
+/// A main-queue block observer that is removed when this object goes away.
+private final class NotificationObservation {
+    private let center: NotificationCenter
+    private let token: NSObjectProtocol
+
+    init(center: NotificationCenter, name: Notification.Name, action: @escaping @MainActor @Sendable () -> Void) {
+        self.center = center
+        token = center.addObserver(forName: name, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { action() }
+        }
+    }
+
+    deinit { center.removeObserver(token) }
 }
