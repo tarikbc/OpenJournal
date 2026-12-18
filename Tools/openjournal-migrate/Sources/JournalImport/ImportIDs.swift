@@ -5,11 +5,13 @@ import OpenJournalCore
 /// The ids of imported entries and attachments, derived from the journal key (plan Decision 4).
 ///
 /// The id key is HKDF-SHA256 of the journal key bytes (no salt, info `openjournal-import-id`,
-/// 32 bytes). An id is the first 16 bytes of HMAC-SHA256 with that key over `entry|<entry file>`
-/// or `attachment|<entry file>|<asset id>` (UTF-8), with the UUID version nibble set to 8 and the
-/// variant bits to `10` (RFC 9562). So the same export always gives the same ids in the same
-/// journal: a lost state file or a crash can never make a duplicate, and the server cannot guess
-/// an id from a date or a file name.
+/// 32 bytes). An id is the first 16 bytes of HMAC-SHA256 with that key over the UTF-8 of the NFC
+/// form of `entry|<entry file>` or `attachment|<entry file>|<asset id>`, with the UUID version
+/// nibble set to 8 and the variant bits to `10` (RFC 9562). So the same export always gives the
+/// same ids in the same journal: a lost state file or a crash can never make a duplicate, and the
+/// server cannot guess an id from a date or a file name. NFC: a copy or a new extraction of the
+/// export can write a file name in another Unicode normal form (the real export has NFD names);
+/// the id must not change with it.
 ///
 /// It never prints its key: `description`, `debugDescription` and `dump` show only
 /// "ImportIDs(redacted)".
@@ -33,7 +35,8 @@ public struct ImportIDs: Sendable, CustomStringConvertible, CustomDebugStringCon
     }
 
     private func id(for text: String) -> UUID {
-        var bytes = Array(HMAC<SHA256>.authenticationCode(for: Data(text.utf8), using: idKey).prefix(16))
+        let input = Data(ImportIDs.nfc(text).utf8)
+        var bytes = Array(HMAC<SHA256>.authenticationCode(for: input, using: idKey).prefix(16))
         bytes[6] = (bytes[6] & 0x0F) | 0x80
         bytes[8] = (bytes[8] & 0x3F) | 0x80
         return UUID(
@@ -42,6 +45,10 @@ public struct ImportIDs: Sendable, CustomStringConvertible, CustomDebugStringCon
                 bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]
             ))
     }
+
+    /// The NFC form (canonical composition) of `text`: the form of every name the import writes
+    /// into an entry or hashes into an id.
+    public static func nfc(_ text: String) -> String { text.precomposedStringWithCanonicalMapping }
 
     public var description: String { "ImportIDs(redacted)" }
     public var debugDescription: String { description }

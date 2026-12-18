@@ -130,6 +130,59 @@ private func map(_ id: String, _ visits: [Visit]) -> ExportAsset {
         #expect(!dumped.contains("SymmetricKey"))
     }
 
+    /// The real export has NFD file names; a copy or a new extraction can write them as NFC. Swift
+    /// says the two spellings are equal (==), but their UTF-8 differs: ids, `source` and the hash
+    /// must use one form (NFC), or a rerun would make duplicates.
+    @Test func idsSourceAndHashIgnoreTheUnicodeForm() async throws {
+        let s = try await Setup.make()
+        defer { s.f.remove() }
+        let nfcFile = "Entries/2026-03-07_Caf\u{E9}_A\u{E7}\u{E3}o.html"
+        let nfdFile = "Entries/2026-03-07_Cafe\u{301}_Ac\u{327}a\u{303}o.html"
+        let nfcAudio = "Resources/\u{C1}udio.m4a"
+        let nfdAudio = "Resources/A\u{301}udio.m4a"
+        let nfcId = "\u{C1}1"
+        let nfdId = "A\u{301}1"
+        #expect(nfcFile == nfdFile)
+        #expect(Array(nfcFile.utf8) != Array(nfdFile.utf8))
+        #expect(nfdFile.precomposedStringWithCanonicalMapping.utf8.elementsEqual(nfcFile.utf8))
+
+        #expect(s.ids.entryID(sourceFile: nfdFile) == s.ids.entryID(sourceFile: nfcFile))
+        #expect(
+            s.ids.attachmentID(entryFile: nfdFile, assetId: nfdId)
+                == s.ids.attachmentID(entryFile: nfcFile, assetId: nfcId))
+        #expect(
+            s.ids.attachmentID(entryFile: nfdFile, assetId: nfcId)
+                == s.ids.attachmentID(entryFile: nfcFile, assetId: nfdId))
+        // ASCII names are their own NFC form: the vectors do not change.
+        #expect(
+            s.ids.entryID(sourceFile: "Entries/2026-03-02_River_walk.html").uuidString.lowercased()
+                == "afe12003-a4be-8b53-a81e-9407d30310d9")
+
+        // The same entry, once with NFD names and once with NFC names (the files hold the same bytes,
+        // under either name: the file system may or may not tell the two forms apart).
+        let html = try Data(contentsOf: s.root.appendingPathComponent(e3))
+        let audio = try Data(contentsOf: s.root.appendingPathComponent("Resources/AUDIO-0001.m4a"))
+        for name in [nfcFile, nfdFile] { try html.write(to: s.root.appendingPathComponent(name)) }
+        for name in [nfcAudio, nfdAudio] { try audio.write(to: s.root.appendingPathComponent(name)) }
+        func built(_ file: String, _ id: String, _ audioFile: String) throws -> Entry {
+            let asset = ExportAsset(id: id, kind: .audio, file: audioFile, sidecar: nil)
+            let entry = ExportEntry(sourceFile: file, day: "2026-03-07", title: "Notes", assets: [asset])
+            let resolved = ResolvedEntry(
+                entry: entry, day: "2026-03-07", assets: [ResolvedAsset(asset: asset, action: .attachment)])
+            return try s.builder.build(resolved, uploaded: [:]).entry
+        }
+        let fromNFD = try built(nfdFile, nfdId, nfdAudio)
+        let fromNFC = try built(nfcFile, nfcId, nfcAudio)
+        #expect(fromNFD.id == fromNFC.id)
+        #expect(fromNFD.attachments.map(\.id) == fromNFC.attachments.map(\.id))
+        #expect(fromNFD.attachments.count == 1)
+        #expect(try ImportHash.of(fromNFD) == ImportHash.of(fromNFC))
+        for entry in [fromNFD, fromNFC] {
+            #expect(entry.source.map { Array($0.utf8) } == Array(("apple-journal:" + nfcFile).utf8))
+            #expect(entry.attachments.map { Array($0.fileName.utf8) } == [Array("\u{C1}udio.m4a".utf8)])
+        }
+    }
+
     // MARK: Entry fields and times
 
     @Test func buildsEntryFields() async throws {

@@ -128,17 +128,22 @@ Fields:
 The Apple Journal import (`openjournal-migrate import`) writes ordinary version 1 entries:
 
 - `source` is `apple-journal:<entry file>`, for example `apple-journal:Entries/2026-03-02_River_walk.html`.
+  The entry file is in its NFC form (Unicode canonical composition), as for the ids below.
 - The entry id and the ids of its attachments are derived, not random, so a rerun or a lost import state never makes a duplicate:
 
   ```
   id key = HKDF-SHA256(IKM = the 32 journal-key bytes, no salt, info = UTF-8 "openjournal-import-id", length = 32 bytes)
-  id     = HMAC-SHA256(id key, UTF-8 "entry|<entry file>" or "attachment|<entry file>|<asset id>"), first 16 bytes,
-           version nibble set to 8 and variant bits to 10 (a version 8 UUID, RFC 9562)
+  id     = HMAC-SHA256(id key, UTF-8 of the NFC form of "entry|<entry file>" or "attachment|<entry file>|<asset id>"),
+           first 16 bytes, version nibble set to 8 and variant bits to 10 (a version 8 UUID, RFC 9562)
   ```
+
+  NFC, because a copy or a new extraction of the export can spell a file name in another Unicode normal form
+  (the Apple Journal export has NFD names): the two spellings must give one id.
 
   Vectors (journal-key bytes 0x00..0x1f): `entry|Entries/2026-03-02_River_walk.html` gives
   `afe12003-a4be-8b53-a81e-9407d30310d9`; `attachment|Entries/2026-03-03_Quarta.html|AUDIO-0001` gives
   `1a101c33-7ab4-8288-b01c-ebe156b1b69e`.
+- An attachment's `fileName` is the export file name in its NFC form.
 - Places from maps have `source` `migration`. Workouts, activities, music, contacts and states of mind become `extras`
   of kind `workout`, `activity`, `music`, `contact` and `mood`, with a one-line `text`. Audio becomes attachments of kind `audio`.
 

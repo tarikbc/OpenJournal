@@ -35,6 +35,10 @@ import Testing
         var tooLarge = 0
         var largestBlob = 0
         var usableVisits = 0
+        var nonASCIINames = 0
+        var notNFCNames = 0
+        var sameUnderOtherForm = 0
+        var nfcSources = 0
         for resolved in plan.entries {
             let result: BuiltEntry
             do {
@@ -47,6 +51,20 @@ import Testing
                 continue
             }
             built.append(result)
+            // Unicode forms: the id and the source of the NFC and the NFD spelling must be the same.
+            let name = resolved.entry.sourceFile
+            let nfc = name.precomposedStringWithCanonicalMapping
+            let nfd = name.decomposedStringWithCanonicalMapping
+            if !name.utf8.allSatisfy({ $0 < 0x80 }) { nonASCIINames += 1 }
+            if !name.utf8.elementsEqual(nfc.utf8) { notNFCNames += 1 }
+            if builder.ids.entryID(sourceFile: nfc) == result.entry.id,
+                builder.ids.entryID(sourceFile: nfd) == result.entry.id
+            {
+                sameUnderOtherForm += 1
+            }
+            if let source = result.entry.source, source.utf8.elementsEqual(("apple-journal:" + nfc).utf8) {
+                nfcSources += 1
+            }
             if let again = try? other.build(resolved, uploaded: [:]),
                 let a = try? ImportHash.of(result.entry), let b = try? ImportHash.of(again.entry)
             {
@@ -101,11 +119,15 @@ import Testing
         print("REAL build items=\(items.count) \(reasons)")
         print("REAL build titles=\(titled) emptyBodies=\(emptyBodies) createdAtFallback=\(fallbackTimes)")
         print("REAL build uniqueEntryIds=\(ids.count) sameHashUnderOtherKey=\(sameHash) hashFailures=\(hashFailures)")
+        print("REAL build names nonASCII=\(nonASCIINames) notNFC=\(notNFCNames) nfcSources=\(nfcSources)")
+        print("REAL build sameIdForNFCAndNFD=\(sameUnderOtherForm)")
         print("REAL build sealFailures=\(sealFailures) blobsOverLimit=\(tooLarge) largestBlobKiB=\(largestBlob / 1024)")
 
         #expect(built.count == plan.entries.count)
         #expect(ids.count == built.count)
         #expect(sameHash == built.count)
+        #expect(sameUnderOtherForm == built.count)
+        #expect(nfcSources == built.count)
         #expect(sealFailures == 0)
     }
 }

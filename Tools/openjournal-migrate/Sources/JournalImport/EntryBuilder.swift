@@ -43,7 +43,8 @@ public enum EntryBuildError: Error, Equatable, Sendable {
 ///
 /// - `id` = `ids.entryID(sourceFile:)`; `day` = the plan's day; `timeZone` = this builder's zone;
 ///   `title` = the export title, trimmed (nil when empty); `body` = `BodyMarkdown` of the entry
-///   page; `source` = `apple-journal:<entry file>`; `updatedAt` = `createdAt`; `schemaVersion` 1.
+///   page; `source` = `apple-journal:<entry file>` (the NFC form, as the ids use it); `updatedAt` =
+///   `createdAt`; `schemaVersion` 1.
 /// - `createdAt` = the earliest sidecar date of the assets whose action is link, upload,
 ///   attachment or undecided; else 21:00 of the day in the time zone.
 /// - Media in asset order (`link`, and `upload` when `uploaded` has its id); an Immich id is linked
@@ -127,7 +128,7 @@ public struct EntryBuilder: Sendable {
             id: ids.entryID(sourceFile: file), day: resolved.day, timeZone: timeZone.identifier,
             createdAt: createdAt, updatedAt: createdAt, title: title?.isEmpty == false ? title : nil, body: body,
             media: parts.media, places: parts.places, attachments: parts.attachments.map(\.ref),
-            extras: parts.extras, source: "apple-journal:" + file, conflictOf: nil, schemaVersion: 1)
+            extras: parts.extras, source: "apple-journal:" + ImportIDs.nfc(file), conflictOf: nil, schemaVersion: 1)
         return BuiltEntry(entry: entry, attachments: parts.attachments, items: parts.items)
     }
 
@@ -211,7 +212,7 @@ public struct EntryBuilder: Sendable {
         }
         let ref = AttachmentRef(
             id: ids.attachmentID(entryFile: parts.entryFile, assetId: asset.id), kind: "audio",
-            fileName: url.lastPathComponent, byteCount: size)
+            fileName: ImportIDs.nfc(url.lastPathComponent), byteCount: size)
         parts.attachments.append(PendingAttachment(ref: ref, file: url))
     }
 
