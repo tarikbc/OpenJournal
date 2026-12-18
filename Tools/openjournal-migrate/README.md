@@ -204,7 +204,9 @@ nothing and shows what would happen, and a **commit run** (`--commit`), which st
    `IMMICH_API_KEY` is needed only when you picked photos with "Show more from Immich": the
    import checks that each one is still in Immich (`GET /api/assets/<id>`, read only).
 3. **Set up the journal in the app first** (the app makes the journal key and shows the recovery
-   key). Then make an invite on the server: `openjournal invite` (in the server container).
+   key). Then, **make the invite right before the commit run**: `openjournal invite` (in the
+   server container). An invite works once and for 24 hours, and the command line with it goes
+   to your shell history.
 4. **Commit.** The same command, plus `--commit`, the server address and the invite:
 
    ```sh
@@ -215,14 +217,23 @@ nothing and shows what would happen, and a **commit run** (`--commit`), which st
 
    Run it in Terminal: it asks for the **recovery key at a hidden prompt** (what you type does
    not show). It tries again after a typo, at most 3 times. The first commit run pairs this Mac
-   with the server as the device **"Mac import"** and keeps the device token in the Keychain
-   (service `OpenJournal import device`), so a rerun needs no invite.
+   with the server as the device **"Mac import"** and keeps the device token in the login
+   Keychain (service `OpenJournal import device`), so a rerun needs no invite. It prints a
+   count-only line every 50 entries (`Imported 150 of 845`) and every 10 uploads.
 5. **Check the journal in the app.**
-6. **Clean up.** Revoke the device on the server (`openjournal devices`, then `openjournal revoke
-   <id>`; the commit run prints the id), delete the Keychain item
-   (`security delete-generic-password -s "OpenJournal import device"`), and **delete the export
-   folder and the out folder**: the export is your whole journal in plain text and pictures, and
-   the out folder holds the titles of your entries.
+6. **Clean up.** Revoke **every** device named "Mac import" on the server (`openjournal devices`,
+   then `openjournal revoke <id>` for each; the commit run prints the id, and a pairing whose
+   answer was lost, for example in a network drop, can leave an extra one). Delete the Keychain
+   item (`security delete-generic-password -s "OpenJournal import device"`). Then read the last
+   line of the commit run. **Only when it says to delete the export folder and the out folder**,
+   delete them: the export is your whole journal in plain text and pictures, and the out folder
+   holds the titles of your entries. When some items of the export are stored nowhere else (on
+   the server or in Immich), the last line is instead
+   `Keep the export folder: N items are stored nowhere else (see import-report.json)`. These
+   are the items `notInImmich`, `duplicateInTrash` (also in the Locked Folder), `undecided`,
+   `attachmentTooLarge` and `unknownKind`, and the entries `tooLarge`, `conflict` and
+   `cannotOpen`. Keep the export folder and the out folder until you have dealt with them (see
+   "Uploads"), then run the import again.
 
 Options:
 
@@ -234,10 +245,14 @@ Options:
 - `--upload-unmatched`: upload to Immich the photos and videos it does not have (the "Not in
   Immich" choices and the unmatched items), then link them. A dry run with it counts them.
   See "Uploads".
+- `--retry-hidden-duplicates` (with `--commit --upload-unmatched`): see "Uploads".
+- `--allow-content-change`: see "Reruns".
 - `--accept-restored-server`: see "After a server restore".
 
 The command refuses any other option: no key is ever an option, and nothing secret goes in the
-command line or the environment except the read key `IMMICH_API_KEY`, as for `match`.
+command line or the environment except the read key `IMMICH_API_KEY`, as for `match`. It also
+refuses an `--invite` that is not an invite code (8 letters and digits; it never shows the value)
+and an `--upload-key-item` that names the device token's item.
 
 ### Safety
 
@@ -246,19 +261,25 @@ command line or the environment except the read key `IMMICH_API_KEY`, as for `ma
   read, to check the picks from "Show more from Immich").
 - The recovery key, the journal key, the device token and the upload key are never in the
   command line, the environment, a file or the console. The recovery key is typed at a hidden
-  prompt (the terminal only, never from a pipe). The device token lives only in the Keychain
-  (readable while the Mac is unlocked, never moved to another device). The read key comes from
-  `IMMICH_API_KEY`, as for `match`.
+  prompt (the terminal only, never from a pipe). The read key comes from `IMMICH_API_KEY`, as
+  for `match`.
+- The device token is kept only in the **login Keychain**. On macOS that is a file-based
+  keychain: the item is not synced to iCloud, it is readable while the login keychain is
+  unlocked (by this tool, and by apps you allow), and it moves with the keychain file (backups,
+  Migration Assistant). Delete it when the import is done (step 6).
 - The server address must use `https://` (plain `http://` only for `localhost`, `127.0.0.1` or
   `::1`), as `--immich`. Keys go only to the addresses they belong to.
 - `import-report.json` and `import-state.json` are written only to the out folder (folder 700,
-  files 600, each write atomic).
+  files 600, each write atomic). Only one run at a time can use an out folder: a second run
+  refuses while the first holds the lock (`import.lock`).
 
 ### What a commit run does
 
-1. It checks everything it can before it contacts the server: the plan, the out folder, and
-   that the import state (`import-state.json`) belongs to this server. Any refusal comes before
-   pairing, so it never spends an invite.
+1. It checks everything it can before it contacts the server: the plan, the out folder, that
+   the import state (`import-state.json`) belongs to this server, that the export did not change
+   (see "Reruns"), and an upload key in the Keychain (`--upload-key-item`). These refusals come
+   before pairing, so they spend no invite. A refusal after pairing (no keyring yet, a wrong
+   recovery key) keeps the device token in the Keychain, so the rerun needs no new invite.
 2. It pairs (first run only), reads the keyring and opens it with the recovery key. A server
    without a keyring gives "Set up the journal in the app first." A revoked device makes it
    delete the token from the Keychain and ask for a new invite.
@@ -270,15 +291,19 @@ command line or the environment except the read key `IMMICH_API_KEY`, as for `ma
    | `updated` | the server copy is the import's last version and the input changed | a new revision |
    | `unchanged` | the server copy equals what the import would store | nothing |
    | `uploadedAgain` | the server lost an entry the import stored (for example a restore) | the entry again |
-   | `changedInApp` | the server copy was edited in the app | nothing: the app's version stays |
+   | `changedInApp` | the server copy was edited in the app (or `import-state.json` was lost: see "Reruns") | nothing: the app's version stays |
    | `deletedInApp` | the entry was deleted in the app | nothing: it stays deleted |
    | `cannotOpen` | the server copy does not open with the journal key | nothing |
    | `conflict` | the server refused the revision, or an audio id holds another file | nothing; run again later |
    | `tooLarge` | the sealed entry is over 1 MiB | nothing |
 
 4. It saves `import-state.json` after every upload and every entry. A rerun (after a network
-   error, Ctrl-C or a crash) continues safely: it never stores an entry twice, never uploads a
-   file twice, and never overwrites an entry you changed in the app.
+   error, Ctrl-C or a crash) continues safely: it never stores an entry twice and never
+   overwrites an entry you changed in the app. It does not upload again a file that the state
+   records. A file can still be sent to Immich again: after a crash between its upload and the
+   state save, for a duplicate in the Locked Folder (see "Uploads"), and for a duplicate purged
+   from the trash. Immich deduplicates, so it never stores a file twice: the second upload gets
+   the asset of the first.
 
 The report lists the items that are not carried in full:
 
@@ -302,6 +327,32 @@ The console shows counts and fixed messages only: never titles, text, file names
 server addresses, tokens or keys. The details are in `import-report.json`, in the out folder
 only (permissions 600).
 
+### Reruns
+
+A rerun is safe when it reads the same inputs as the run before it:
+
+- **Import from one export only.** Every run must read the same extracted export. A new Apple
+  Journal export can name the entry files differently, and a new name gives a new entry id: the
+  entries would be imported a second time, next to the first ones (duplicates).
+- **Give the same `--server` address on every rerun.** The import state belongs to that address;
+  a run with another one (also another name for the same server) refuses.
+- **Never rerun the import after the journal key changed** (a keyring reset and a new journal in
+  the app). The ids come from the journal key: a rerun would store every entry again under new
+  ids, next to the old entries, which no longer open.
+- **Never delete `import-state.json`** while the import is not done. Without it, the import
+  cannot tell its own version of an entry with uploaded links from an app edit: such entries
+  show `changedInApp` on every rerun and are never updated again (nothing is overwritten). The
+  summary says it: `changedInApp` "may also mean the state file was lost".
+- **A plain rerun must show `updated: 0` in its dry run.** A plain rerun has the same export,
+  `matches.json`, `decisions.json` and time zone as the last commit run. The import checks it:
+  when an entry would change although these are the inputs of its last import, or when the
+  export has more parse issues than at the last commit run (for example a missing media file),
+  the run refuses (the dry run too) and lists `contentChanged` or `exportIssuesGrew`. It means
+  that the export is not the complete one of the last run: give that one (`--export`). Only when
+  the change is wanted (for example a new version of the tool), add `--allow-content-change`.
+  After a changed choice in `review`, another `--time-zone`, or new uploads, `updated` is
+  expected and the run does not refuse.
+
 ### Ids and the `source` mark
 
 Each imported entry has `source` `apple-journal:<entry file>` (for example
@@ -320,25 +371,36 @@ attachment. Every entry and attachment is encrypted on this Mac before it is sen
 
 `--commit --upload-unmatched` uploads the media Immich does not have, then links them. It is
 the only Immich write of the tool. The upload key needs the **`asset.upload` and `asset.read`**
-permissions (`asset.read` to check a duplicate). Give it at the hidden prompt, or keep it in the
-Keychain and name the item:
+permissions (`asset.read` to check a duplicate), and it must belong to the **same Immich user**
+as the key the app uses: an asset of another user does not open in the app. Give it at the
+hidden prompt, or keep it in the Keychain and name the item (read before pairing):
 
 ```sh
 security add-generic-password -s immich-upload-key -a "$USER" -w
 ... import ... --commit --server <url> --upload-unmatched --upload-key-item immich-upload-key
 ```
 
-Each upload sends the export file under its own file name (a UUID), with the capture date; it
-names no device or app. Before it is sent, the file is copied into the temp folder (mode 600)
-and the copy is removed right after: keep **free space for one copy of the largest video**.
-Copies that a killed run left there are removed at the start of the next commit run.
+Each upload sends the export file under its own file name (a UUID), with the capture date and no
+device fields. The request's User-Agent is the macOS default, which names the tool
+(`openjournal-migrate`); Immich does not store it. Before it is sent, the file is copied into
+the temp folder (mode 600) and the copy is removed right after: keep **free space for one copy of
+the largest video**. Copies that a killed run left there are removed at the start of the next
+commit run.
 
 Immich answers a file it already has with that asset (a duplicate): the entry links it, and
 Immich keeps one copy. When that asset is **in the Immich trash or Locked Folder**, it is not
 linked (and not restored or moved); the report lists it as `duplicateInTrash`. Restore it from
 the trash, or move it out of the Locked Folder, then run the import again with
 `--upload-unmatched` to link it. (If you empty the trash instead, the rerun uploads the file
-again.)
+again.) A duplicate in the Locked Folder is only looked up on a rerun, never uploaded again. If
+you deleted it there and emptied the trash, the lookup cannot tell: run once with
+`--retry-hidden-duplicates` (and `--commit --upload-unmatched`). The import then uploads the
+file again and links the new asset (or notes it again, when Immich still has it in the Locked
+Folder).
+
+Until then, **keep the export folder**: for `notInImmich` and `duplicateInTrash` items, the
+export holds the only copy that the journal can reach. The commit run's last line says how many
+items are stored nowhere else.
 
 ### After a server restore
 
@@ -368,7 +430,8 @@ In the `--out` folder:
 | `thumbs/` | Small pictures for `report.html`. |
 | `cache/` | Immich thumbnails and Vision feature prints, so a rerun downloads nothing twice. `cache/missing.json` lists assets whose thumbnail Immich does not have; delete it to ask again. `cache/review/` (journal photos, at most 1200 px) and `cache/preview/` (Immich previews) hold the pictures of `review`. |
 | `import-report.json` | The last `import` run: the outcome of every entry, the items it could not carry in full, and counts (mode 600). |
-| `import-state.json` | What commit runs stored: entry ids, revisions and change hashes, and the Immich ids of uploads (mode 600). Keep it until the import is done; without it a rerun compares with the server copies. |
+| `import-state.json` | What commit runs stored: entry ids, revisions and change hashes, the Immich ids of uploads, and the inputs of the last run (mode 600). Never delete it while the import is not done (see "Reruns"). |
+| `import.lock` | An empty file: the lock that keeps a second import run out of the folder while one runs. |
 
 `matches.json` looks like this (values shortened):
 

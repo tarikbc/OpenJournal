@@ -140,6 +140,11 @@ The Apple Journal import (`openjournal-migrate import`) writes ordinary version 
   NFC, because a copy or a new extraction of the export can spell a file name in another Unicode normal form
   (the Apple Journal export has NFD names): the two spellings must give one id.
 
+  Because the ids come from the journal key, the import must never run again after the journal key changed
+  (a keyring reset and a new journal): every entry would get a new id and be stored a second time, next to
+  the old entries, which no longer open. For the same reason it must run from one export only: a new export
+  can name an entry file differently, and another name gives another id.
+
   Vectors (journal-key bytes 0x00..0x1f): `entry|Entries/2026-03-02_River_walk.html` gives
   `afe12003-a4be-8b53-a81e-9407d30310d9`; `attachment|Entries/2026-03-03_Quarta.html|AUDIO-0001` gives
   `1a101c33-7ab4-8288-b01c-ebe156b1b69e`.
