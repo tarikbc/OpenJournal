@@ -81,6 +81,39 @@ final class RichEditorUITests: XCTestCase {
         XCTAssertEqual(reading.label, "• Gym at 7\n• Lunch with Ana\nA slow day again")
     }
 
+    /// A new entry opens ready for the first topic: the cursor after the empty bullet and the keyboard up, with no tap.
+    /// From "+" with Skip, and from Today's photos with a photo.
+    @MainActor
+    func testNewEntryOpensReadyToType() {
+        let app = launch()
+        let plus = app.buttons["newEntryButton"]
+        XCTAssertTrue(plus.waitForExistence(timeout: 15))
+        plus.tap()
+        let skip = app.buttons["todayFinishButton"]
+        XCTAssertTrue(skip.waitForExistence(timeout: 5))
+        skip.tap()
+        let body = app.textViews["entryBodyEditor"]
+        XCTAssertTrue(body.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.keyboards.element.waitForExistence(timeout: 5))
+        app.typeText("Gym")
+        XCTAssertEqual(body.value as? String, "Gym\n")
+        XCTAssertTrue(app.buttons["doneButton"].isEnabled)
+        app.buttons["doneButton"].tap()
+        XCTAssertTrue(app.staticTexts["• Gym"].waitForExistence(timeout: 10))
+
+        // Today's photos with a photo, then the editor.
+        plus.tap()
+        let cell = app.buttons.matching(identifier: "todayCell").element(boundBy: 0)
+        XCTAssertTrue(cell.waitForExistence(timeout: 10))
+        cell.tap()
+        app.buttons["todayFinishButton"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["editorMediaTile"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.keyboards.element.waitForExistence(timeout: 5))
+        app.typeText("Run")
+        XCTAssertEqual(body.value as? String, "Run\n")
+        XCTAssertTrue(app.buttons["doneButton"].isEnabled)
+    }
+
     /// An entry with bullets and bold that is opened and closed without an edit is not changed: Cancel closes at once.
     @MainActor
     func testOpeningAnEntryWithoutAnEditChangesNothing() {
@@ -97,6 +130,9 @@ final class RichEditorUITests: XCTestCase {
         let body = app.textViews["entryBodyEditor"]
         XCTAssertTrue(body.waitForExistence(timeout: 10))
         XCTAssertTrue((body.value as? String ?? "").contains("Grateful for:\na morning with no plans\n"))
+        // An opened entry does not take the focus: no keyboard, and the note shows.
+        XCTAssertTrue(app.staticTexts["Encrypted on this iPhone. Syncs when online."].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.keyboards.element.exists)
         body.tap()
         app.buttons["cancelButton"].tap()
         XCTAssertFalse(app.staticTexts["Discard changes?"].waitForExistence(timeout: 2))

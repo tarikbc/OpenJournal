@@ -2,8 +2,9 @@ import Foundation
 import Testing
 @testable import OpenJournal
 
-/// The editor's text model and its Markdown: bullets (`- ` written; `* `, `+ `, `• `, `– ` read), `**bold**`,
-/// `*italic*` and `***both***`. Everything else stays as literal characters, and no character is ever lost.
+/// The editor's text model and its Markdown: bullets (`- ` written; `* `, `+ ` read), `**bold**`, `*italic*` and
+/// `***both***`. Everything else stays as literal characters (also "• " and "– " at a line start), and no character is
+/// ever lost.
 struct RichMarkdownTests {
     static func roundTrip(_ markdown: String) -> String {
         RichMarkdown.markdown(from: RichMarkdown.lines(from: markdown))
@@ -39,7 +40,7 @@ struct RichMarkdownTests {
     }
 
     @Test func bulletsAndStylesInTheModel() {
-        let lines = RichMarkdown.lines(from: "Topics:\n- **Gym** at 7\n* a *slow* run\n• \n– ***both***\n+ x")
+        let lines = RichMarkdown.lines(from: "Topics:\n- **Gym** at 7\n* a *slow* run\n- \n* ***both***\n+ x")
         #expect(
             lines == [
                 RichLine(isBullet: false, runs: [RichRun("Topics:")]),
@@ -49,8 +50,8 @@ struct RichMarkdownTests {
                 RichLine(isBullet: true, runs: [RichRun("both", [.bold, .italic])]),
                 RichLine(isBullet: true, runs: [RichRun("x")]),
             ])
-        // Imported markers open as bullets and are written as "- ".
-        #expect(Self.roundTrip("* a\n+ b\n• c\n– d\n- e") == "- a\n- b\n- c\n- d\n- e")
+        // The other Markdown markers open as bullets and are written as "- ".
+        #expect(Self.roundTrip("* a\n+ b\n- c") == "- a\n- b\n- c")
         // Styles next to each other.
         #expect(RichMarkdown.lines(from: "**a***b*")[0].runs == [RichRun("a", .bold), RichRun("b", .italic)])
         #expect(RichMarkdown.lines(from: "*a***b**")[0].runs == [RichRun("a", .italic), RichRun("b", .bold)])
@@ -68,6 +69,7 @@ struct RichMarkdownTests {
             "[link](https://example.com/a%20b)", "`code` and ``more``", "\\*not italic\\*", "1\\. kept", "\\- not a list",
             "> a quote", "1. numbered", "  - indented", "-no space", "*\tx*", "** spaced **", "* * *", "~~strike~~",
             "<b>html</b>", "a**b", "***a* b**", "3 * 4 = 12", "-", "–", "•", "+", "*a\\*", "\\",
+            "– Vamos? – perguntou ela.", "• feito à mão", "– ", "• ", "–– x", "•x",
         ]
         for sample in samples {
             let lines = RichMarkdown.lines(from: sample)
@@ -93,14 +95,15 @@ struct RichMarkdownTests {
             \\- not a list
             **bold** *italic* ***both*** **a***b*
             [a link](https://example.com/a%20b) word\\_with\\_underscores \\*stars\\* \\[x\\]
-            * imported star
-            • imported bullet
-            – imported dash
+            * star list item
+            • bullet typed by hand
+            – fala, disse ela
             Price: 3*4 = 12 and 5*6 \\ path_name # not a title
             """
         let lines = RichMarkdown.lines(from: body)
         #expect(RichMarkdown.markdown(from: lines) == Self.written(body))
-        #expect(lines.filter(\.isBullet).count == 6)
+        // "• " and "– " lines are text.
+        #expect(lines.filter(\.isBullet).count == 4)
         #expect(lines[2].runs == [RichRun("Ana laughing at the "), RichRun("pastel", .bold), RichRun(" line")])
         // A second pass changes nothing.
         #expect(RichMarkdown.lines(from: RichMarkdown.markdown(from: lines)) == lines)
@@ -164,6 +167,18 @@ struct RichMarkdownTests {
         return RichLine(isBullet: line.isBullet, runs: runs)
     }
 
+    /// A dialogue dash in Portuguese ("– ") and a typed bullet character ("• ") start a normal line, and an edit
+    /// elsewhere in the entry writes them back unchanged.
+    @Test func dialogueDashesAndTypedBulletsStayText() {
+        let body = "– Vamos? – perguntou ela.\n– Vamos.\n• feito à mão\n* Gym"
+        var lines = RichMarkdown.lines(from: body)
+        #expect(lines.map(\.isBullet) == [false, false, false, true])
+        #expect(lines[0].runs == [RichRun("– Vamos? – perguntou ela.")])
+        #expect(lines[2].runs == [RichRun("• feito à mão")])
+        lines[3].runs.append(RichRun(" at 7"))
+        #expect(RichMarkdown.markdown(from: lines) == "– Vamos? – perguntou ela.\n– Vamos.\n• feito à mão\n- Gym at 7")
+    }
+
     @Test func spacesAtTheEdgesOfAStyleStayOutsideTheMarks() {
         let line = RichLine(
             isBullet: true, runs: [RichRun("Gym "), RichRun(" at 7 ", .bold), RichRun("then"), RichRun("  ", .italic)])
@@ -171,10 +186,10 @@ struct RichMarkdownTests {
     }
 
     @Test func onlyEmptyBulletsIsBlank() {
-        for blank in ["", "- ", "- \n- ", "• ", "* \n  \n- \t", "\n\n", "– "] {
+        for blank in ["", "- ", "- \n- ", "+ ", "* \n  \n- \t", "\n\n"] {
             #expect(RichMarkdown.isBlank(blank), "\(blank.debugDescription)")
         }
-        for text in ["- a", "-", "*", "**", "Gym", "- \n- x", "_"] {
+        for text in ["- a", "-", "*", "**", "Gym", "- \n- x", "_", "• ", "– "] {
             #expect(!RichMarkdown.isBlank(text), "\(text.debugDescription)")
         }
     }

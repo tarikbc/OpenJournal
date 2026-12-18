@@ -126,7 +126,7 @@ final class RichTextView: UITextView {
 ///   normal line.
 /// - Backspace at the very start of a bullet's text removes the bullet and keeps the text.
 /// - Text style: Bold and Italic work on the selection, else on the word at the cursor, else on what is typed next;
-///   List toggles bullets on the selected lines. Each is one undo step.
+///   List toggles bullets on the selected lines (and takes a typed "• " or "– " off). Each is one undo step.
 /// - Paste inserts plain text: a pasted "- x" stays text.
 ///
 /// Nothing here logs or stores the text.
@@ -178,6 +178,16 @@ final class RichTextController: NSObject, UITextViewDelegate {
         textView.becomeFirstResponder()
     }
 
+    /// Puts the cursor in the text (after a new entry's empty bullet, with the keyboard up) as soon as the text view is
+    /// on screen: a sheet may still be presenting it. Tries for about a second.
+    func focusWhenShown() async {
+        for _ in 0..<20 {
+            if textView.window != nil, textView.isFirstResponder || textView.becomeFirstResponder() { return }
+            try? await Task.sleep(for: .milliseconds(50))
+            if Task.isCancelled { return }
+        }
+    }
+
     // MARK: Text view delegate
 
     func textViewDidBeginEditing(_ textView: UITextView) {
@@ -204,7 +214,7 @@ final class RichTextController: NSObject, UITextViewDelegate {
         switch style {
         case .bold: hasEmphasis(.bold)
         case .italic: hasEmphasis(.italic)
-        case .list: listTargets().allSatisfy(isBullet)
+        case .list: listTargets().allSatisfy(isListed)
         }
     }
 
@@ -213,11 +223,41 @@ final class RichTextController: NSObject, UITextViewDelegate {
         switch style {
         case .bold: toggleEmphasis(.bold, actionName: "Bold")
         case .italic: toggleEmphasis(.italic, actionName: "Italic")
-        case .list:
-            let targets = listTargets()
-            setBullet(!targets.allSatisfy(isBullet), lines: targets, actionName: "List")
+        case .list: toggleList()
         }
         focus()
+    }
+
+    /// List adds a bullet to each target line that is not a list line, or, when every one is, takes the list off: a
+    /// bullet becomes a normal line, and a typed "• " or "– " marker is removed (as the raw Markdown editor did).
+    private func toggleList() {
+        let targets = listTargets()
+        guard targets.allSatisfy(isListed) else {
+            setBullet(true, lines: targets.filter { !isListed($0) }, actionName: "List")
+            return
+        }
+        let selection = textView.selectedRange
+        var removed: [NSRange] = []
+        change("List") { storage in
+            // Back to front, so the earlier lines' offsets stay right.
+            for line in targets.reversed() {
+                if isBullet(line) {
+                    applyBullet(false, line: line, in: storage)
+                } else if let length = literalMarkerLength(line) {
+                    let marker = NSRange(location: line.location, length: length)
+                    storage.deleteCharacters(in: marker)
+                    removed.append(marker)
+                }
+            }
+        }
+        guard !removed.isEmpty else { return }
+        func moved(_ offset: Int) -> Int {
+            removed.reduce(offset) { result, marker in
+                offset > marker.location ? result - min(offset - marker.location, marker.length) : result
+            }
+        }
+        let lower = moved(selection.location)
+        textView.selectedRange = NSRange(location: lower, length: max(moved(NSMaxRange(selection)) - lower, 0))
     }
 
     /// The selected lines that have text, or all of them (the cursor's line) when none has.
@@ -301,16 +341,30 @@ final class RichTextController: NSObject, UITextViewDelegate {
         RichTextStorage.isBullet(textView.textStorage, at: line.location)
     }
 
-    /// Puts the list on `lines` or takes it off, with their newlines (an empty line's style is on its newline).
+    /// A bullet, or a normal line that starts with a typed "• " or "– " marker: List is on for it.
+    private func isListed(_ line: NSRange) -> Bool {
+        isBullet(line) || literalMarkerLength(line) != nil
+    }
+
+    /// The UTF-16 length of the typed "• " or "– " marker at the start of a normal line.
+    private func literalMarkerLength(_ line: NSRange) -> Int? {
+        let text = lineText(line)
+        return RichMarkdown.literalListMarkers.first { text.hasPrefix($0) }.map { $0.utf16.count }
+    }
+
+    /// Puts the list on `lines` or takes it off.
     private func setBullet(_ bullet: Bool, lines: [NSRange], actionName: String) {
         change(actionName) { storage in
-            for line in lines {
-                let length = min(line.length + 1, storage.length - line.location)
-                storage.addAttribute(
-                    .paragraphStyle, value: RichTextStorage.paragraphStyle(bullet: bullet),
-                    range: NSRange(location: line.location, length: length))
-            }
+            for line in lines { applyBullet(bullet, line: line, in: storage) }
         }
+    }
+
+    /// The paragraph style of `line` with its newline (an empty line's style is on its newline).
+    private func applyBullet(_ bullet: Bool, line: NSRange, in storage: NSTextStorage) {
+        let length = min(line.length + 1, storage.length - line.location)
+        storage.addAttribute(
+            .paragraphStyle, value: RichTextStorage.paragraphStyle(bullet: bullet),
+            range: NSRange(location: line.location, length: length))
     }
 
     /// Return on a bullet: on an empty bullet the list ends there (the line becomes a normal line); else a new bullet

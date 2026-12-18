@@ -26,9 +26,9 @@ struct RichLine: Equatable, Sendable {
     var text: String { runs.map(\.text).joined() }
 }
 
-/// The editor's text model and the Markdown subset of `Entry.body`: bullet lines (`- ` written; `* `, `+ `, `• ` and
-/// `– ` read, at the start of a line), `**bold**`, `*italic*` and `***both***`. A line ends at each "\n", as in the text
-/// view.
+/// The editor's text model and the Markdown subset of `Entry.body`: bullet lines (`- ` written; `* ` and `+ ` read, at
+/// the start of a line), `**bold**`, `*italic*` and `***both***`. A line ends at each "\n", as in the text view. A line
+/// that starts with "• " or "– " is text (a typed bullet, or a dialogue dash in Portuguese): an edit never rewrites it.
 ///
 /// Markdown → lines → Markdown gives the same text for every input (bullets come back as `- `), because a line keeps
 /// every character it does not read as a mark: other Markdown (`_`, `#`, links, code, nested emphasis, an escaped
@@ -36,8 +36,10 @@ struct RichLine: Equatable, Sendable {
 /// CommonMark flanking rules for `*`) and the next run that can close it takes the same number of stars; a closing run
 /// with more stars may open the next style right away (`**a***b*`).
 enum RichMarkdown {
-    /// The list markers read as bullets: what the editor writes, and what imported text uses.
-    static let readMarkers = ["- ", "* ", "+ ", "• ", "– "]
+    /// The list markers read as bullets: what the editor writes, and the other Markdown list markers.
+    static let readMarkers = ["- ", "* ", "+ "]
+    /// Typed list markers that stay text, but that the List style takes off (as the raw Markdown editor did).
+    static let literalListMarkers = ["• ", "– "]
     static let bulletMarker = "- "
     /// The body of a new entry: one empty bullet.
     static let emptyBullet = bulletMarker

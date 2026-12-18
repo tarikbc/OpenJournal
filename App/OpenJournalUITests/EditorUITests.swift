@@ -27,12 +27,14 @@ final class EditorUITests: XCTestCase {
         XCTAssertTrue(skip.waitForExistence(timeout: 5))
         skip.tap()
 
-        // The new entry's title is its day. The note and the toolbar show; Done is off until there is something to
-        // keep (the day's title alone is not).
+        // The new entry's title is its day. It opens ready to type in its text (the keyboard is up, so the note
+        // "Encrypted on this iPhone" hides); Done is off until there is something to keep (the day's title alone is
+        // not).
         let title = app.textFields["entryTitleField"]
         XCTAssertTrue(title.waitForExistence(timeout: 5))
         XCTAssertEqual(title.value as? String, "Friday, 18 Dec 2026")
-        XCTAssertTrue(app.staticTexts["Encrypted on this iPhone. Syncs when online."].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.keyboards.element.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["Encrypted on this iPhone. Syncs when online."].exists)
         XCTAssertFalse(app.buttons["doneButton"].isEnabled)
 
         // Bold on the word at the cursor: bold in the text, with no Markdown marks. (The text starts with a bullet; the

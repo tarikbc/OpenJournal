@@ -654,13 +654,17 @@ struct EditorDraftEditingTests {
 
         let draft = EditorDraft(repository: repository, entry: nil, now: evening, locale: Self.british)
         #expect(draft.text == "- ")
-        for empty in ["- ", "- \n- ", "- \n-  \n", "", "• "] {
+        for empty in ["- ", "- \n- ", "- \n-  \n", "", "* "] {
             draft.text = empty
             #expect(!draft.hasUnsavedChanges, "\(empty.debugDescription)")
             #expect(draft.cancel() == .close)
             #expect(!draft.canFinish)
             #expect(!draft.hasChangesToKeep)
         }
+        // A typed "• " or "– " is text.
+        draft.text = "– "
+        #expect(draft.canFinish)
+        draft.text = "- "
         await draft.appPhaseChanged(.background)
         #expect(await draft.finish() == .ignored)
         #expect(repository.entries.isEmpty)
@@ -703,13 +707,13 @@ struct EditorDraftEditingTests {
         #expect(await draft.finish() == .saved)
         #expect(repository.entries == [imported])
 
-        // An edit writes "- " for every bullet.
+        // An edit writes "- " for every bullet; "• " and "– " lines are text and stay as they were.
         let edit = EditorDraft(repository: repository, entry: imported, now: evening, locale: Self.british)
         edit.text = RichMarkdown.markdown(from: RichMarkdown.lines(from: body)) + "Gym"
         #expect(await edit.finish() == .saved)
         #expect(
             repository.entries.map(\.body)
-                == ["Grateful for:\n- figs\n- the cheese man\n- rain\n- **Ana** *laughing*\n\\*not\\* _this_\n- Gym"])
+                == ["Grateful for:\n- figs\n- the cheese man\n• rain\n– **Ana** *laughing*\n\\*not\\* _this_\n- Gym"])
     }
 
     /// The default-title rule on opened entries.

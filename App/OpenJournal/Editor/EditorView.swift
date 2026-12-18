@@ -36,6 +36,8 @@ struct EditorView: View {
     @Environment(\.openURL) private var openURL
     let draft: EditorDraft
     @State private var editor = RichTextController()
+    /// A new entry put the cursor in its text once (a viewer closing over the editor does not do it again).
+    @State private var focusedOnOpen = false
     @State private var saveFailed = false
     @State private var confirmDiscard = false
     /// Discard could not undo what was stored while the editor was open: the entry changed on another device.
@@ -140,6 +142,7 @@ struct EditorView: View {
                 Text(Self.libraryProblemMessage(problem))
             }
             .onChange(of: pickerItems) { _, items in addPicked(items) }
+            .task { await focusNewEntry() }
         }
         // A swipe down must never drop typed text.
         .interactiveDismissDisabled(draft.hasUnsavedChanges)
@@ -532,6 +535,14 @@ struct EditorView: View {
             return "OpenJournal sees only the photos you chose. Choose more photos, then add them again."
         }
         return "They could not be read on this iPhone. Try again."
+    }
+
+    /// A new entry opens ready for the first topic: the cursor after its empty bullet, the keyboard up. An entry that
+    /// is opened to read or edit does not take the focus.
+    private func focusNewEntry() async {
+        guard isNew, !focusedOnOpen, RichMarkdown.isBlank(draft.text) else { return }
+        focusedOnOpen = true
+        await editor.focusWhenShown()
     }
 
     private func cancel() {

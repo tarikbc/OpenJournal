@@ -60,9 +60,10 @@ struct RichTextControllerTests {
     @Test func openingWritesNothingBack() throws {
         let rig = try Rig(Self.imported)
         #expect(rig.markdown == Self.imported)
-        // Shown without marks: bullets as lists, bold and italic as fonts, other marks as typed.
-        #expect(rig.textView.text == "Grateful for:\nfigs\nthe cheese man\nrain\nAna laughing\n\\*not\\* _this_\n\n")
-        #expect(rig.bullets == [false, true, true, true, true, false, true])
+        // Shown without marks: bullets as lists, bold and italic as fonts, other marks ("• ", "– ", "\\*", "_") as typed.
+        #expect(
+            rig.textView.text == "Grateful for:\nfigs\nthe cheese man\n• rain\n– Ana laughing\n\\*not\\* _this_\n\n")
+        #expect(rig.bullets == [false, true, true, false, false, false, true])
         let ana = (rig.textView.text as NSString).range(of: "Ana").location
         #expect(rig.font(at: ana)?.fontDescriptor.symbolicTraits.contains(.traitBold) == true)
 
@@ -80,18 +81,21 @@ struct RichTextControllerTests {
         #expect(rig.edits.isEmpty)
         #expect(rig.markdown == Self.imported)
 
-        // A real edit: Markdown with "- " for every bullet.
+        // A real edit: Markdown with "- " for every bullet; "• " and "– " lines stay as they were.
         let rain = (rig.textView.text as NSString).range(of: "rain").location
         rig.place(rain + 4)
         rig.type("s")
         #expect(
-            rig.edits == ["Grateful for:\n- figs\n- the cheese man\n- rains\n- **Ana** *laughing*\n\\*not\\* _this_\n- "])
+            rig.edits == ["Grateful for:\n- figs\n- the cheese man\n• rains\n– **Ana** *laughing*\n\\*not\\* _this_\n- "])
     }
 
-    @Test func newEntryShowsOneEmptyBulletWithTheCursorAfterIt() throws {
+    @Test func newEntryShowsOneEmptyBulletWithTheCursorAfterIt() async throws {
         let rig = try Rig(RichMarkdown.emptyBullet)
         #expect(rig.textView.text == "\n")
         #expect(rig.bullets == [true])
+        // Focus as the editor does for a new entry: the cursor is in the text, after the bullet.
+        await rig.controller.focusWhenShown()
+        #expect(rig.textView.isFirstResponder && rig.controller.isEditing)
         #expect(rig.textView.selectedRange == NSRange(location: 0, length: 0))
         // The last newline is not text: the cursor and a selection stop before it.
         rig.place(1)
@@ -99,8 +103,28 @@ struct RichTextControllerTests {
         rig.textView.selectAll(nil)
         #expect(rig.textView.selectedRange == NSRange(location: 0, length: 0))
         #expect(rig.edits.isEmpty)
-        // The bullet is a list item for VoiceOver too.
+        // List shows as on at the cursor.
         #expect(rig.controller.isActive(.list))
+    }
+
+    /// "– " (a dialogue dash) and "• " start normal lines: an edit elsewhere keeps them. List is on for them and takes
+    /// the marker off, as the raw Markdown editor did; List again makes bullets.
+    @Test func dialogueDashesAndTypedBulletsStayText() throws {
+        let rig = try Rig("– Vamos? – perguntou ela.\n• feito à mão\n- Gym")
+        #expect(rig.bullets == [false, false, true])
+        #expect(rig.textView.text == "– Vamos? – perguntou ela.\n• feito à mão\nGym\n")
+        rig.place(rig.textView.textStorage.length - 1)
+        rig.type(" at 7")
+        #expect(rig.edits.last == "– Vamos? – perguntou ela.\n• feito à mão\n- Gym at 7")
+        #expect(rig.edits.allSatisfy { $0.hasPrefix("– Vamos? – perguntou ela.\n• feito à mão\n- Gym") })
+
+        rig.place(0, length: 30)
+        #expect(rig.controller.isActive(.list))
+        rig.controller.toggle(.list)
+        #expect(rig.markdown == "Vamos? – perguntou ela.\nfeito à mão\n- Gym at 7")
+        #expect(rig.textView.selectedRange == NSRange(location: 0, length: 26))
+        rig.controller.toggle(.list)
+        #expect(rig.markdown == "- Vamos? – perguntou ela.\n- feito à mão\n- Gym at 7")
     }
 
     @Test func returnAddsABulletAndEndsTheListOnAnEmptyOne() throws {
@@ -220,6 +244,70 @@ struct RichTextControllerTests {
         #expect(rig.textView.text == "Gym\n- x\n")
         // Not a bullet in the editor (only the List style makes one).
         #expect(rig.bullets == [true, false])
+    }
+
+    /// Undo and redo go one step at a time, in order, across typing and style changes.
+    @Test func undoAndRedoGoStepByStep() throws {
+        func steps(_ rig: Rig, expectBack back: [String], forward: [String]) throws {
+            let undo = try #require(rig.textView.undoManager)
+            var undone: [String] = []
+            for _ in back where undo.canUndo {
+                undo.undo()
+                undone.append(rig.markdown)
+            }
+            #expect(undone == back)
+            var redone: [String] = []
+            for _ in forward where undo.canRedo {
+                undo.redo()
+                redone.append(rig.markdown)
+            }
+            #expect(redone == forward)
+        }
+
+        // Typing, Bold, typing.
+        let bold = try Rig(RichMarkdown.emptyBullet)
+        bold.textView.becomeFirstResponder()
+        bold.type("abc")
+        bold.endEvent()
+        bold.controller.toggle(.bold)
+        bold.endEvent()
+        bold.type(" def")
+        bold.endEvent()
+        #expect(bold.markdown == "- **abc def**")
+        try steps(
+            bold, expectBack: ["- **abc**", "- abc", "- "], forward: ["- abc", "- **abc**", "- **abc def**"])
+
+        // Return, the end of the list, typing.
+        let list = try Rig("- Gym")
+        list.textView.becomeFirstResponder()
+        list.place(3)
+        list.endEvent()
+        list.type("\n")
+        list.endEvent()
+        list.type("\n")
+        list.endEvent()
+        list.type("Rest")
+        list.endEvent()
+        #expect(list.markdown == "- Gym\nRest")
+        try steps(
+            list, expectBack: ["- Gym\n", "- Gym\n- ", "- Gym"], forward: ["- Gym\n- ", "- Gym\n", "- Gym\nRest"])
+
+        // Backspace at a bullet's start, Italic, typing.
+        let italic = try Rig("- Gym\n- Run")
+        italic.textView.becomeFirstResponder()
+        italic.place(4)
+        italic.endEvent()
+        italic.textView.deleteBackward()
+        italic.endEvent()
+        italic.place(7)
+        italic.controller.toggle(.italic)
+        italic.endEvent()
+        italic.type("s")
+        italic.endEvent()
+        #expect(italic.markdown == "- Gym\n*Runs*")
+        try steps(
+            italic, expectBack: ["- Gym\n*Run*", "- Gym\nRun", "- Gym\n- Run"],
+            forward: ["- Gym\nRun", "- Gym\n*Run*", "- Gym\n*Runs*"])
     }
 
     @Test func undoAndRedoBulletChanges() throws {
