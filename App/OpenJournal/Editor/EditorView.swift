@@ -170,11 +170,19 @@ struct EditorView: View {
             .popover(isPresented: $showDayPicker) { dayPicker }
         }
         ToolbarItem(placement: .confirmationAction) {
-            Button { done() } label: { Image(systemName: "checkmark") }
-                .buttonStyle(.glassProminent)
-                .disabled(!draft.canFinish)
-                .accessibilityLabel("Done")
-                .accessibilityIdentifier("doneButton")
+            // Done during "Adding photos" waits for them, then saves: the button shows that it waits.
+            Button { done() } label: {
+                if draft.isWaitingForPhotos {
+                    ProgressView()
+                } else {
+                    Image(systemName: "checkmark")
+                }
+            }
+            .buttonStyle(.glassProminent)
+            .disabled(!draft.canFinish)
+            .accessibilityLabel("Done")
+            .accessibilityValue(draft.isWaitingForPhotos ? "Adding photos" : "")
+            .accessibilityIdentifier("doneButton")
         }
     }
 

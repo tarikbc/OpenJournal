@@ -216,6 +216,108 @@ struct EditorDraftEditingTests {
         gate.open()
     }
 
+    @Test func silentImmichHoldsThePicksBackOnce() async throws {
+        let journal = try TestJournal()
+        defer { journal.cleanUp() }
+        let folder = TemporaryFolder()
+        defer { folder.cleanUp() }
+        let repository = journal.repository
+        try await repository.load()
+        let ids = (1...6).map { String(format: "PICK/L0/%03d", $0) }
+        let items = ids.enumerated().map { index, id in
+            FakePhotoLibrary.Item(
+                asset: LibraryPhotosTests.asset(id, at: Self.noon.addingTimeInterval(Double(index) * 10)),
+                original: [Data(id.utf8)])
+        }
+        let library = LibraryPhotos(
+            library: FakePhotoLibrary(items: items), cacheFile: folder.url.appendingPathComponent("c.json"),
+            immichDeadline: .milliseconds(300))
+        // Immich does not answer (a network that drops the packets).
+        let gate = TestGate()
+        let immich = FakeImmichSearch(duringChecksumSearch: { await gate.wait() })
+
+        let draft = EditorDraft(repository: repository, entry: nil)
+        let started = ContinuousClock.now
+        let result = await draft.addFromLibrary(ids, library: library, immich: immich)
+        let took = started.duration(to: .now)
+        gate.open()
+
+        // Six pending links, in the order picked, after one wait for Immich: one search for all six checksums.
+        #expect(result == LibraryAddResult(added: 6))
+        #expect(draft.media.map { if case .pending(let photo) = $0.link { photo.localIdentifier } else { "" } } == ids)
+        #expect(immich.checksumCalls.count == 1)
+        #expect(immich.checksumCalls.first?.count == 6)
+        #expect(took < .milliseconds(1500))
+    }
+
+    @Test func doneWaitsForPhotosStillBeingAdded() async throws {
+        let journal = try TestJournal()
+        defer { journal.cleanUp() }
+        let folder = TemporaryFolder()
+        defer { folder.cleanUp() }
+        let repository = journal.repository
+        try await repository.load()
+        // The original is read slowly (a large video, or one that comes from iCloud).
+        let gate = TestGate()
+        let library = LibraryPhotos(
+            library: FakePhotoLibrary(
+                items: [
+                    .init(asset: LibraryPhotosTests.asset("SLOW/L0/001"), original: [Data("abc".utf8)]),
+                    .init(asset: LibraryPhotosTests.asset("BROKEN/L0/001"), original: nil),
+                ],
+                beforeRead: { await gate.wait() }),
+            cacheFile: folder.url.appendingPathComponent("c.json"))
+
+        let draft = EditorDraft(repository: repository, entry: nil)
+        draft.text = "Beach day"
+        let adding = Task { await draft.addFromLibrary(["SLOW/L0/001"], library: library, immich: nil) }
+        #expect(await eventually { draft.addingFromLibrary == 1 })
+        // Done while the photo is added: it waits, and shows that it waits; nothing is saved yet.
+        let done = Task { await draft.finish() }
+        #expect(await eventually { draft.isWaitingForPhotos })
+        #expect(!draft.canFinish)
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(repository.entries.isEmpty)
+        // The photo is ready: it is in the save.
+        gate.open()
+        #expect(await done.value == .saved)
+        #expect(await adding.value.added == 1)
+        let saved = try #require(repository.entries.first)
+        #expect(saved.body == "Beach day")
+        #expect(saved.media.map(\.link) == draft.media.map(\.link))
+        #expect(saved.media.count == 1)
+        #expect(!draft.hasUnsavedChanges && !draft.isWaitingForPhotos)
+
+        // New entries with only photos being added: Done is on. It saves once they are in; when every one of them
+        // fails, nothing is saved and the editor stays open.
+        let secondGate = TestGate()
+        let slow = LibraryPhotos(
+            library: FakePhotoLibrary(
+                items: [
+                    .init(asset: LibraryPhotosTests.asset("SLOW/L0/001"), original: [Data("abc".utf8)]),
+                    .init(asset: LibraryPhotosTests.asset("BROKEN/L0/001"), original: nil),
+                ],
+                beforeRead: { await secondGate.wait() }),
+            cacheFile: folder.url.appendingPathComponent("d.json"))
+        let photosOnly = EditorDraft(repository: repository, entry: nil)
+        let failing = EditorDraft(repository: repository, entry: nil)
+        #expect(!photosOnly.canFinish && !failing.canFinish)
+        let added = Task { await photosOnly.addFromLibrary(["SLOW/L0/001"], library: slow, immich: nil) }
+        let failed = Task { await failing.addFromLibrary(["BROKEN/L0/001"], library: slow, immich: nil) }
+        #expect(await eventually { photosOnly.addingFromLibrary == 1 && failing.addingFromLibrary == 1 })
+        #expect(photosOnly.canFinish && failing.canFinish)
+        let photosDone = Task { await photosOnly.finish() }
+        let failingDone = Task { await failing.finish() }
+        #expect(await eventually { photosOnly.isWaitingForPhotos && failing.isWaitingForPhotos })
+        secondGate.open()
+        #expect(await photosDone.value == .saved)
+        #expect(await failingDone.value == .ignored)
+        #expect(await added.value.added == 1)
+        #expect(await failed.value.failed == 1)
+        #expect(repository.entries.count == 2)
+        #expect(repository.entries.contains { $0.id == photosOnly.entryID && $0.media.count == 1 })
+    }
+
     @Test func placeChipSaved() async throws {
         let journal = try TestJournal()
         defer { journal.cleanUp() }

@@ -48,7 +48,8 @@ final class EditorDraft: OpenEditorDraft {
     /// The places of the entry, in order. Their coordinates live only inside the sealed entry.
     var places: [Place]
     private(set) var isFinishing = false
-    /// Photos and videos from the photo picker that are still being read (hashed, checked against Immich).
+    /// Photos and videos from the photo picker that are still being read (hashed, checked against Immich). Done waits
+    /// for them, so they are in the save.
     private(set) var addingFromLibrary = 0
     /// The latest day the day picker offers: the journal day when the editor opened (or the entry's own day, when it
     /// is later). Later days are the future.
@@ -61,6 +62,8 @@ final class EditorDraft: OpenEditorDraft {
     /// Fixed fields of a new entry, made once.
     @ObservationIgnored private let template: Entry
     @ObservationIgnored private var inFlight: Task<Void, Error>?
+    /// Done, waiting for `addingFromLibrary` to reach 0.
+    @ObservationIgnored private var addWaiters: [CheckedContinuation<Void, Never>] = []
     /// The start of this editor's drag payloads for the media row: random, so a payload means nothing elsewhere.
     @ObservationIgnored private let dragPrefix = "openjournal-media-\(UUID().uuidString)-"
 
@@ -156,12 +159,15 @@ final class EditorDraft: OpenEditorDraft {
 
     /// Adds photos and videos picked in the system photo picker (`PhotosPicker` identifiers), in the order picked: an
     /// Immich link when Immich has the same file (SHA-1 of the original), else a pending link. Asks for photo access
-    /// when it was never asked. Each one shows as soon as it is ready.
+    /// when it was never asked. All picks are hashed first, then Immich is asked once for all of them
+    /// (`LibraryPhotos.mediaRefs`); they show together. Done that is tapped meanwhile waits for them.
     func addFromLibrary(
         _ identifiers: [String], library: LibraryPhotos, immich: (any ImmichAssetSearch)?
     ) async -> LibraryAddResult {
         var result = LibraryAddResult()
         guard !identifiers.isEmpty else { return result }
+        addingFromLibrary += identifiers.count
+        defer { endAdding(identifiers.count) }
         var access = library.access()
         if access == .notDetermined { access = await library.requestAccess() }
         guard access.canRead else {
@@ -170,12 +176,16 @@ final class EditorDraft: OpenEditorDraft {
             return result
         }
         result.limited = access == .limited
-        addingFromLibrary += identifiers.count
+        var assets: [LibraryAsset] = []
         for identifier in identifiers {
-            defer { addingFromLibrary -= 1 }
-            guard let asset = await library.asset(localIdentifier: identifier),
-                let ref = try? await library.mediaRef(for: asset, immich: immich)
-            else {
+            if let asset = await library.asset(localIdentifier: identifier) {
+                assets.append(asset)
+            } else {
+                result.failed += 1
+            }
+        }
+        for ref in await library.mediaRefs(for: assets, immich: immich) {
+            guard let ref else {
                 result.failed += 1
                 continue
             }
@@ -184,6 +194,21 @@ final class EditorDraft: OpenEditorDraft {
             result.added += media.count - before
         }
         return result
+    }
+
+    private func endAdding(_ count: Int) {
+        addingFromLibrary -= count
+        guard addingFromLibrary == 0 else { return }
+        let waiters = addWaiters
+        addWaiters = []
+        waiters.forEach { $0.resume() }
+    }
+
+    /// Returns once no photo from the photo picker is being added.
+    private func addsFinished() async {
+        while addingFromLibrary > 0 {
+            await withCheckedContinuation { addWaiters.append($0) }
+        }
     }
 
     // MARK: Places
@@ -226,8 +251,11 @@ final class EditorDraft: OpenEditorDraft {
             && places.isEmpty
     }
 
-    /// Done is allowed: there is text, a photo or a place, and no save is finishing.
-    var canFinish: Bool { !isFinishing && !isBlank }
+    /// Done is allowed: there is text, a photo or a place (or photos are being added), and no save is finishing.
+    var canFinish: Bool { !isFinishing && (!isBlank || addingFromLibrary > 0) }
+
+    /// Done was tapped and waits for photos that are still being added.
+    var isWaitingForPhotos: Bool { isFinishing && addingFromLibrary > 0 }
 
     private func current() -> Entry {
         var entry = original ?? template
@@ -270,11 +298,15 @@ final class EditorDraft: OpenEditorDraft {
     /// Cancel closes at once when nothing would be lost. Otherwise the editor asks "Discard changes?" first.
     func cancel() -> CancelResult { hasUnsavedChanges ? .askToDiscard : .close }
 
-    /// Done: saves, and says whether the editor can close. A second call while one runs is `.ignored`.
+    /// Done: waits for photos that are still being added from the photo picker, saves, and says whether the editor can
+    /// close. A second call while one runs is `.ignored`; so is a draft left with nothing to keep (every photo being
+    /// added failed), so the editor stays open.
     func finish() async -> FinishResult {
         guard !isFinishing else { return .ignored }
         isFinishing = true
         defer { isFinishing = false }
+        await addsFinished()
+        guard !isBlank else { return .ignored }
         do {
             try await save()
             return .saved

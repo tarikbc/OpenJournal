@@ -400,18 +400,43 @@ actor LibraryPhotos: PendingPhotoLoading {
     /// link. Immich offline or not set: a pending link (`PendingResolver` links it later).
     func mediaRef(for asset: LibraryAsset, immich: (any ImmichAssetSearch)?) async throws -> MediaRef {
         let photo = try await pendingPhoto(for: asset)
-        if let immich {
-            // Immich that does not answer within `immichDeadline` gives a pending link; the resolver links it later.
-            let sha1 = photo.sha1Base64
-            let search = Task { (try? await immich.assets(withChecksums: [sha1]))?[sha1] }
-            if let found = await Deadline.value(of: search, within: immichDeadline) ?? nil,
-                ImmichMedia.isAssetId(found.id)
-            {
-                return MediaRef(link: .immich(assetId: found.id), type: asset.type)
-            }
-            search.cancel()
+        return await links(for: [(photo: photo, type: asset.type)], immich: immich)[0]
+    }
+
+    /// The links to add for library photos, in their order, as `mediaRef(for:immich:)` gives them; nil for one that
+    /// cannot be read. All are hashed first, then Immich is asked once for all their checksums, within one
+    /// `immichDeadline`: an Immich that does not answer holds the picks back once, not once per photo.
+    func mediaRefs(for assets: [LibraryAsset], immich: (any ImmichAssetSearch)?) async -> [MediaRef?] {
+        var photos: [PendingPhoto?] = []
+        for asset in assets {
+            photos.append(try? await pendingPhoto(for: asset))
         }
-        return MediaRef(link: .pending(photo), type: asset.type)
+        let read = zip(photos, assets).compactMap { pair in pair.0.map { (photo: $0, type: pair.1.type) } }
+        var made = await links(for: read, immich: immich)[...]
+        return photos.map { $0 == nil ? nil : made.popFirst() }
+    }
+
+    /// An Immich link for each photo whose file Immich has, else a pending link. One search for all; Immich that does
+    /// not answer within `immichDeadline` gives pending links (the resolver links them later).
+    private func links(
+        for photos: [(photo: PendingPhoto, type: MediaType)], immich: (any ImmichAssetSearch)?
+    ) async -> [MediaRef] {
+        let sums = Set(photos.map { $0.photo.sha1Base64 }).sorted()
+        var found: [String: ImmichAsset] = [:]
+        if let immich, !sums.isEmpty {
+            let search = Task { (try? await immich.assets(withChecksums: sums)) ?? [:] }
+            if let answer = await Deadline.value(of: search, within: immichDeadline) {
+                found = answer
+            } else {
+                search.cancel()
+            }
+        }
+        return photos.map { item in
+            if let asset = found[item.photo.sha1Base64], ImmichMedia.isAssetId(asset.id) {
+                return MediaRef(link: .immich(assetId: asset.id), type: item.type)
+            }
+            return MediaRef(link: .pending(item.photo), type: item.type)
+        }
     }
 
     /// How many photos or videos on this iPhone were taken within `ImmichMatch.timeTolerance` of `photo`, of its kind
