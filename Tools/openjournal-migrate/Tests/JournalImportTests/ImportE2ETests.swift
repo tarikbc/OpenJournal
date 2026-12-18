@@ -12,8 +12,29 @@ private let e3 = ImportFixtures.entry3
 /// The local OpenJournal server that `scripts/e2e.sh import` starts (`OJ_E2E_URL`), and a journal
 /// on it. Every invite comes from the server's own `openjournal invite`, through
 /// `OJ_E2E_INVITE_CMD`, when a test needs one.
+///
+/// `OJ_E2E_URL` must be an http address on this Mac (127.0.0.1, localhost or ::1): the real-data
+/// test imports the real journal, so any other address fails with a fixed message before any
+/// request and before the invite command runs.
 enum ImportE2E {
-    static var url: URL? { ProcessInfo.processInfo.environment["OJ_E2E_URL"].flatMap { URL(string: $0) } }
+    static let notLoopback =
+        "OJ_E2E_URL must be http://127.0.0.1, http://localhost or http://[::1] (a test server on this Mac)"
+
+    /// The address when it is http to a loopback host, else nil.
+    static func loopbackURL(_ text: String?) -> URL? {
+        guard let text, let url = URL(string: text), url.scheme?.lowercased() == "http",
+            url.user == nil, url.password == nil, let host = url.host?.lowercased()
+        else { return nil }
+        return ["127.0.0.1", "localhost", "::1", "[::1]"].contains(host) ? url : nil
+    }
+
+    /// `OJ_E2E_URL`, checked: throws a fixed message when it is not set or not a loopback address.
+    static func checkedURL() throws -> URL {
+        guard let url = loopbackURL(ProcessInfo.processInfo.environment["OJ_E2E_URL"]) else {
+            throw Failed(description: notLoopback)
+        }
+        return url
+    }
 
     static var isEnabled: Bool {
         let env = ProcessInfo.processInfo.environment
@@ -44,6 +65,7 @@ enum ImportE2E {
 
     /// A new single-use invite of the test server (`e2e.sh invite <work dir>`).
     static func invite() async throws -> String {
+        _ = try checkedURL()
         guard let command = ProcessInfo.processInfo.environment["OJ_E2E_INVITE_CMD"] else {
             throw Failed(description: "OJ_E2E_INVITE_CMD is not set")
         }
@@ -71,7 +93,7 @@ enum ImportE2E {
 
     /// Pairs a device with `invite`, and makes the keyring with `recovery` when the server has none.
     static func journal(invite: String) async throws -> Journal {
-        guard let url else { throw Failed(description: "OJ_E2E_URL is not set") }
+        let url = try checkedURL()
         let pair = try await OpenJournalClient(baseURL: url, token: nil, session: session)
             .pair(code: invite, deviceName: "import-e2e-reader")
         let client = OpenJournalClient(baseURL: url, token: pair.token, session: session)
@@ -110,7 +132,8 @@ enum ImportE2E {
         ImportDependencies(
             secrets: secrets,
             connect: { server, token in
-                guard let url, MatchOptions.serverKey(server) == MatchOptions.serverKey(url) else {
+                guard let url = try? checkedURL(), MatchOptions.serverKey(server) == MatchOptions.serverKey(url)
+                else {
                     log.otherServer()
                     return FakeImportServer()
                 }
@@ -180,7 +203,7 @@ private func entry(_ copy: (revision: UInt64, payload: EntryPayload?)?) -> Entry
 /// and its journal, so they run one at a time; each finds its own entries by id.
 @Suite(.enabled(if: ImportE2E.isEnabled), .serialized) struct ImportE2ETests {
     @Test func importRoundTrip() async throws {
-        let url = try #require(ImportE2E.url)
+        let url = try ImportE2E.checkedURL()
         let f = try ImportFixtures.make()
         defer { f.remove() }
         let journal = try await ImportE2E.journal(invite: try await ImportE2E.invite())
@@ -312,8 +335,12 @@ private func entry(_ copy: (revision: UInt64, payload: EntryPayload?)?) -> Entry
     /// It prints counts only, and every failure is a fixed message or a number: no `try`,
     /// `#require` or `#expect` here may fail with a value that holds a path, a title or an id.
     @Test(.enabled(if: RealInputs.isEnabled)) func realExportIntoThrowawayServer() async {
-        guard let url = ImportE2E.url, let exportPath = ProcessInfo.processInfo.environment["OJ_REAL_EXPORT"] else {
-            Issue.record("REAL OJ_E2E_URL or OJ_REAL_EXPORT is not set")
+        guard let url = try? ImportE2E.checkedURL() else {
+            Issue.record(Comment(rawValue: "REAL " + ImportE2E.notLoopback))
+            return
+        }
+        guard let exportPath = ProcessInfo.processInfo.environment["OJ_REAL_EXPORT"] else {
+            Issue.record("REAL OJ_REAL_EXPORT is not set")
             return
         }
         guard let inputs = RealInputs.load() else { return }
@@ -441,5 +468,35 @@ private func entry(_ copy: (revision: UInt64, payload: EntryPayload?)?) -> Entry
         #expect(immichClients == 0)
         #expect(prompts == 2)
         #expect(pairedOnce == 1)
+    }
+}
+
+/// The gate that keeps the import E2E tests (and the real journal) on a test server on this Mac.
+@Suite struct ImportE2EAddressTests {
+    @Test func onlyLoopbackHTTPIsAccepted() {
+        for text in ["http://127.0.0.1:52011", "http://localhost:8080", "http://[::1]:9000", "HTTP://LOCALHOST:1"] {
+            #expect(ImportE2E.loopbackURL(text) != nil, "\(text)")
+        }
+        for text in [
+            nil, "", "not a url", "https://127.0.0.1:52011", "http://zima.example.com", "http://192.168.1.20:8080",
+            "http://10.0.0.1", "http://127.0.0.1.example.com", "http://localhost.example.com",
+            "http://127.0.0.1@example.com", "http://user:pass@127.0.0.1:1", "ftp://127.0.0.1", "127.0.0.1:52011",
+            "http://[::2]:1",
+        ] {
+            #expect(ImportE2E.loopbackURL(text) == nil, "\(text ?? "nil")")
+        }
+    }
+
+    @Test func realDataNeedsTMPDIR() throws {
+        #expect(RealInputs.tempRoot(environment: [:]) == nil)
+        #expect(RealInputs.tempRoot(environment: ["TMPDIR": ""]) == nil)
+        let missing = FileManager.default.temporaryDirectory.appendingPathComponent("oj-missing-\(UUID().uuidString)")
+        #expect(RealInputs.tempRoot(environment: ["TMPDIR": missing.path]) == nil)
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("oj-tmpdir-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        #expect(
+            RealInputs.tempRoot(environment: ["TMPDIR": folder.path + "/"])?.standardizedFileURL.path
+                == folder.standardizedFileURL.path)
     }
 }

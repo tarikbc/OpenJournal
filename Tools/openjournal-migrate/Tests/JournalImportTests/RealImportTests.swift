@@ -5,20 +5,22 @@ import MediaMatcher
 import OpenJournalCore
 import Testing
 
-/// A temp copy (folder 700, files 600) of the real out folder's `matches.json`, `decisions.json`
-/// and `run.json` (`OJ_REAL_OUT`), for a runner that writes its report and state there. The real
-/// out folder is never written. Every failure records a fixed message.
+/// A temp copy (folder 700 under `RealInputs.tempRoot()`, files 600) of the real out folder's
+/// `matches.json`, `decisions.json` and `run.json` (`OJ_REAL_OUT`), for a runner that writes its
+/// report and state there. The real out folder is never written. Every failure records a fixed
+/// message.
 struct RealOutCopy {
     let folder: URL
 
     static func make() -> RealOutCopy? {
         guard let outPath = ProcessInfo.processInfo.environment["OJ_REAL_OUT"] else { return nil }
         let fm = FileManager.default
-        let folder = RealInputs.tempRoot.appendingPathComponent(
+        guard let root = RealInputs.tempRoot() else { return nil }
+        let folder = root.appendingPathComponent(
             "oj-real-out-\(UUID().uuidString.lowercased())", isDirectory: true)
         guard
             (try? fm.createDirectory(
-                at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])) != nil
+                at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])) != nil
         else {
             Issue.record("REAL temp out folder cannot be made")
             return nil
@@ -69,12 +71,12 @@ struct RealOutCopy {
 @Suite struct RealImportTests {
     @Test(.enabled(if: RealInputs.isEnabled)) func realExportDryRun() async {
         guard let exportPath = ProcessInfo.processInfo.environment["OJ_REAL_EXPORT"] else { return }
+        guard let out = RealOutCopy.make() else { return }
+        defer { out.remove() }
         guard let export = try? ExportParser.parse(folder: URL(fileURLWithPath: exportPath)) else {
             Issue.record("REAL export folder has no Entries folder")
             return
         }
-        guard let out = RealOutCopy.make() else { return }
-        defer { out.remove() }
         let log = ImportE2E.Log()
         let dependencies = ImportDependencies(
             secrets: MemorySecretStore(),

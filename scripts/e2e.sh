@@ -127,8 +127,11 @@ start_server
 SELF="$ROOT/scripts/e2e.sh"
 
 if [ "$MODE" = import ]; then
-  # Each test makes the invites it needs, so none is shared or spent twice.
-  OJ_E2E_URL="$URL" \
+  # Every temp folder of the tests (also the real-data copies) goes in $TMP/scratch, so the EXIT
+  # trap removes it even when swift test is killed. Each test makes the invites it needs, so none
+  # is shared or spent twice.
+  mkdir -m 700 "$TMP/scratch"
+  TMPDIR="$TMP/scratch" OJ_E2E_URL="$URL" \
     OJ_E2E_INVITE_CMD="$(printf '%q invite %q' "$SELF" "$TMP")" \
     swift test --package-path "$ROOT/Tools/openjournal-migrate" --filter ImportE2ETests
   exit 0

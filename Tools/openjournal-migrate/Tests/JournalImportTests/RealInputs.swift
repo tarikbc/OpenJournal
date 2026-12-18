@@ -20,14 +20,28 @@ struct RealInputs {
         return env["OJ_REAL_EXPORT"] != nil && env["OJ_REAL_OUT"] != nil
     }
 
-    /// The parent folder of every temp folder that holds real data: `TMPDIR` when it is set, else
-    /// the user's temp folder. (On macOS, `FileManager.temporaryDirectory` ignores `TMPDIR`, so a
-    /// caller could not choose where the copies go.)
-    static var tempRoot: URL {
-        if let path = ProcessInfo.processInfo.environment["TMPDIR"], !path.isEmpty {
-            return URL(fileURLWithPath: path, isDirectory: true)
+    static let noTempRoot = "REAL TMPDIR must be set to an existing private folder for the temp copies"
+
+    /// The parent folder of every temp folder that holds real data: `TMPDIR`, which must be an
+    /// existing folder. There is no fallback to the user's temp folder: `scripts/e2e.sh import`
+    /// sets `TMPDIR` to a folder its exit trap removes, so a killed test leaves no copy behind.
+    /// (On macOS, `FileManager.temporaryDirectory` ignores `TMPDIR`.)
+    static func tempRoot(environment: [String: String]) -> URL? {
+        guard let path = environment["TMPDIR"], !path.isEmpty else { return nil }
+        var isFolder: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: path, isDirectory: &isFolder), isFolder.boolValue else {
+            return nil
         }
-        return FileManager.default.temporaryDirectory
+        return URL(fileURLWithPath: path, isDirectory: true)
+    }
+
+    /// `tempRoot(environment:)` of this process; nil with a recorded issue (a fixed message).
+    static func tempRoot() -> URL? {
+        guard let root = tempRoot(environment: ProcessInfo.processInfo.environment) else {
+            Issue.record(Comment(rawValue: noTempRoot))
+            return nil
+        }
+        return root
     }
 
     /// Nil (with a recorded issue when the variables are set) when an input cannot be read.
@@ -35,11 +49,12 @@ struct RealInputs {
         let env = ProcessInfo.processInfo.environment
         guard let exportPath = env["OJ_REAL_EXPORT"], let outPath = env["OJ_REAL_OUT"] else { return nil }
         let fm = FileManager.default
-        let temp = tempRoot.appendingPathComponent(
+        guard let root = tempRoot() else { return nil }
+        let temp = root.appendingPathComponent(
             "oj-real-inputs-\(UUID().uuidString.lowercased())", isDirectory: true)
         guard
             (try? fm.createDirectory(
-                at: temp, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])) != nil
+                at: temp, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])) != nil
         else {
             Issue.record("REAL temp folder cannot be made")
             return nil
