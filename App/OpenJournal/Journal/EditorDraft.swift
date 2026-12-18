@@ -32,7 +32,8 @@ struct LibraryAddResult: Equatable, Sendable {
 /// The state of one open editor. It keeps one stable entry id for a new entry, uses each saved entry as the next
 /// `original`, and runs saves one at a time. It saves the draft when the app leaves the foreground, so a lock
 /// that follows cannot lose the text. While text is not saved, the editor cannot be swiped away and Cancel asks
-/// first (`hasUnsavedChanges`, `cancel()`). Nothing here logs entry text, identifiers or coordinates.
+/// first (`hasUnsavedChanges`, `cancel()`). Discard (`discard()`) also undoes what those saves stored while the
+/// editor was open. Nothing here logs entry text, identifiers or coordinates.
 ///
 /// The day is a journal day (`EntryDay`), from any past day up to `latestDay`: never a day in the future. Media are
 /// kept in order, and the editor removes and moves them by position: an entry can hold the same link twice (from an
@@ -48,6 +49,8 @@ final class EditorDraft: OpenEditorDraft {
     /// The places of the entry, in order. Their coordinates live only inside the sealed entry.
     var places: [Place]
     private(set) var isFinishing = false
+    /// Discard ran: nothing saves this draft any more.
+    private(set) var isDiscarded = false
     /// Photos and videos from the photo picker that are still being read (hashed, checked against Immich). Done waits
     /// for them, so they are in the save.
     private(set) var addingFromLibrary = 0
@@ -59,6 +62,8 @@ final class EditorDraft: OpenEditorDraft {
     /// What the repository holds for this entry (the next `original`); nil until a new entry is first saved.
     /// Observed, so `hasUnsavedChanges` updates the view after a save.
     private var original: Entry?
+    /// The entry as it was when the editor opened; nil for a new entry. Discard puts it back.
+    @ObservationIgnored private let opened: Entry?
     /// Fixed fields of a new entry, made once.
     @ObservationIgnored private let template: Entry
     @ObservationIgnored private var inFlight: Task<Void, Error>?
@@ -75,6 +80,7 @@ final class EditorDraft: OpenEditorDraft {
     ) {
         self.repository = repository
         original = entry
+        opened = entry
         let newDay = day.flatMap { EntryDay.date(from: $0) == nil ? nil : $0 } ?? EntryDay.journalDay(for: now)
         template = entry ?? Entry(
             id: UUID(), day: newDay, timeZone: TimeZone.current.identifier,
@@ -277,10 +283,11 @@ final class EditorDraft: OpenEditorDraft {
             || now.media != original.media || now.places != original.places
     }
 
-    /// Saves when there is something new to keep. Waits for a save that is already running.
+    /// Saves when there is something new to keep. Waits for a save that is already running. A discarded draft never
+    /// saves.
     func save() async throws {
         while let running = inFlight { _ = try? await running.value }
-        guard hasUnsavedChanges else { return }
+        guard !isDiscarded, hasUnsavedChanges else { return }
         let snapshot = current()
         let base = original
         let task = Task { @MainActor in
@@ -298,6 +305,33 @@ final class EditorDraft: OpenEditorDraft {
     /// Cancel closes at once when nothing would be lost. Otherwise the editor asks "Discard changes?" first.
     func cancel() -> CancelResult { hasUnsavedChanges ? .askToDiscard : .close }
 
+    /// This editor stored the entry while it was open (the saves when the app left the foreground, for example for a
+    /// permission prompt). Discard undoes them too.
+    var savedWhileOpen: Bool { original != opened }
+
+    enum DiscardResult { case discarded, kept }
+
+    /// Discard (after Cancel): drops the changes and what this editor stored while it was open. A new entry, or the
+    /// copy a save made, that only this editor stored is deleted; an entry it changed goes back to the version it
+    /// opened. Both go through the repository with what this editor stored as the shown entry, so neither happens when
+    /// the stored entry changed since (another device's edit was pulled): that version is kept (`.kept`). Nothing
+    /// saves this draft afterwards.
+    func discard() async -> DiscardResult {
+        isDiscarded = true
+        while let running = inFlight { _ = try? await running.value }
+        guard let stored = original, stored != opened else { return .discarded }
+        do {
+            if let opened, stored.id == opened.id {
+                try await repository.replace(stored, with: opened)
+            } else {
+                try await repository.delete(stored)
+            }
+            return .discarded
+        } catch {
+            return .kept
+        }
+    }
+
     /// Done: waits for photos that are still being added from the photo picker, saves, and says whether the editor can
     /// close. A second call while one runs is `.ignored`; so is a draft left with nothing to keep (every photo being
     /// added failed), so the editor stays open.
@@ -306,7 +340,7 @@ final class EditorDraft: OpenEditorDraft {
         isFinishing = true
         defer { isFinishing = false }
         await addsFinished()
-        guard !isBlank else { return .ignored }
+        guard !isDiscarded, !isBlank else { return .ignored }
         do {
             try await save()
             return .saved
@@ -315,7 +349,7 @@ final class EditorDraft: OpenEditorDraft {
         }
     }
 
-    var hasChangesToKeep: Bool { hasUnsavedChanges && !isBlank }
+    var hasChangesToKeep: Bool { !isDiscarded && hasUnsavedChanges && !isBlank }
 
     /// Saves the draft when the app is not active, as a normal encrypted local edit. (The app does this for the open
     /// editor in `AppModel.scenePhase`, with background time from iOS.)

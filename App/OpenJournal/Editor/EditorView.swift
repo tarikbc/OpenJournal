@@ -37,6 +37,8 @@ struct EditorView: View {
     @State private var selection: TextSelection?
     @State private var saveFailed = false
     @State private var confirmDiscard = false
+    /// Discard could not undo what was stored while the editor was open: the entry changed on another device.
+    @State private var discardKept = false
     @State private var showDayPicker = false
     @State private var todayPhotos: TodayPhotosModel?
     @State private var placePicker: PlacePickerModel?
@@ -118,6 +120,11 @@ struct EditorView: View {
             .fullScreenCover(item: $viewer) { target in
                 MediaViewer(media: target.media, selection: target.index)
             }
+            .alert("Entry kept", isPresented: $discardKept) {
+                Button("OK") { dismiss() }
+            } message: {
+                Text("It changed on another device since it was saved here, so its newest version stays.")
+            }
             .alert("Could not save", isPresented: $saveFailed) {
                 Button("OK", role: .cancel) {}
             } message: {
@@ -149,8 +156,12 @@ struct EditorView: View {
                 .accessibilityLabel("Cancel")
                 .accessibilityIdentifier("cancelButton")
                 .confirmationDialog("Discard changes?", isPresented: $confirmDiscard, titleVisibility: .visible) {
-                    Button("Discard", role: .destructive) { dismiss() }
+                    Button("Discard", role: .destructive) { discard() }
                     Button("Keep editing", role: .cancel) {}
+                } message: {
+                    if let note = Self.discardNote(isNew: isNew, savedWhileOpen: draft.savedWhileOpen) {
+                        Text(note)
+                    }
                 }
         }
         ToolbarItem(placement: .principal) {
@@ -550,6 +561,23 @@ struct EditorView: View {
         switch draft.cancel() {
         case .close: dismiss()
         case .askToDiscard: confirmDiscard = true
+        }
+    }
+
+    /// What Discard also undoes, when the editor saved while it was open (the app left the foreground).
+    static func discardNote(isNew: Bool, savedWhileOpen: Bool) -> String? {
+        guard savedWhileOpen else { return nil }
+        return isNew
+            ? "This entry was saved when you left the app. Discard deletes it."
+            : "Changes were saved when you left the app. Discard puts the entry back as it was."
+    }
+
+    private func discard() {
+        Task {
+            switch await draft.discard() {
+            case .discarded: dismiss()
+            case .kept: discardKept = true
+            }
         }
     }
 

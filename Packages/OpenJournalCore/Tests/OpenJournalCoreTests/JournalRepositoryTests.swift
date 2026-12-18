@@ -140,6 +140,43 @@ struct JournalRepositoryTests {
         }
     }
 
+    @Test func replaceOnlyOverTheShownEntry() async throws {
+        try await withMainLab { lab in
+            let a = try lab.device()
+            let b = try lab.device()
+            let r = repo(lab, a)
+            let v1 = try await r.save(draft("v1"), original: nil)
+            var edited = v1
+            edited.body = "v2"
+            let v2 = try await r.save(edited, original: v1)
+
+            // Back to v1 over v2: the same entry, a new revision, no copy.
+            let back = try await r.replace(v2, with: v1)
+            #expect(back.id == v1.id && back.conflictOf == nil && back.body == "v1")
+            #expect(r.entries.map(\.body) == ["v1"])
+            #expect(try await lab.text(v1.id, on: a) == "v1")
+            #expect(await a.store.record(v1.id) == LocalRecord(revision: 3, baseRevision: 0, dirty: true))
+            // Another id is refused.
+            await #expect(throws: JournalRepositoryError.originalMismatch) {
+                try await r.replace(back, with: self.draft("other"))
+            }
+
+            // B's edit is pulled: the stored entry is no longer the one shown. Refused, nothing changes, no copy.
+            #expect(await r.sync() == nil)
+            _ = try await b.engine.sync(key: lab.key)
+            try await lab.write(v1.id, "from B", on: b)
+            _ = try await b.engine.sync(key: lab.key)
+            #expect(await r.sync() == nil)
+            let before = await a.store.record(v1.id)
+            await #expect(throws: JournalRepositoryError.changedSinceShown) { try await r.replace(back, with: v2) }
+            #expect(await a.store.record(v1.id) == before)
+            #expect(r.entries.map(\.body) == ["from B"])
+
+            r.close()
+            await #expect(throws: JournalRepositoryError.closed) { try await r.replace(back, with: v2) }
+        }
+    }
+
     @Test func syncShowsPulledEdit() async throws {
         try await withMainLab { lab in
             let a = try lab.device()

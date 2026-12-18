@@ -318,6 +318,91 @@ struct EditorDraftEditingTests {
         #expect(repository.entries.contains { $0.id == photosOnly.entryID && $0.media.count == 1 })
     }
 
+    @Test func discardUndoesWhatWasSavedWhileOpen() async throws {
+        let api = InMemoryJournalAPI()
+        let key = JournalKey.generate()
+        let phone = try TestJournal(api: api, key: key)
+        let ipad = try TestJournal(api: api, key: key)
+        defer {
+            phone.cleanUp()
+            ipad.cleanUp()
+        }
+        let repository = phone.repository
+        try await repository.load()
+
+        // A new entry: a permission prompt makes the app inactive, and that save stores the entry; then a photo comes.
+        let new = EditorDraft(repository: repository, entry: nil)
+        new.text = "Half a thought"
+        await new.appPhaseChanged(.inactive)
+        #expect(repository.entries.map(\.body) == ["Half a thought"])
+        #expect(new.savedWhileOpen)
+        new.media = [Self.immich(1)]
+        #expect(new.cancel() == .askToDiscard)
+        #expect(EditorView.discardNote(isNew: true, savedWhileOpen: new.savedWhileOpen)
+            == "This entry was saved when you left the app. Discard deletes it.")
+        // Discard: the stored entry goes too, and nothing saves the draft afterwards (background, lock, Done).
+        #expect(await new.discard() == .discarded)
+        #expect(repository.entries.isEmpty)
+        #expect(!new.hasChangesToKeep)
+        await new.appPhaseChanged(.background)
+        try await new.save()
+        #expect(await new.finish() == .ignored)
+        #expect(repository.entries.isEmpty)
+        let reopened = phone.reopened()
+        try await reopened.load()
+        #expect(reopened.entries.isEmpty)
+
+        // An entry that was there: the save while open changed it; Discard puts back the version the editor opened.
+        let place = Place(name: "Square", latitude: 1, longitude: 2, source: .search)
+        let entry = try await repository.save(
+            Entry(
+                id: UUID(), day: "2026-12-10", timeZone: "UTC", createdAt: Date(), updatedAt: Date(), title: "Walk",
+                body: "Before", media: [Self.immich(2)], places: [place]),
+            original: nil)
+        let edit = EditorDraft(repository: repository, entry: entry)
+        #expect(!edit.savedWhileOpen)
+        #expect(EditorView.discardNote(isNew: false, savedWhileOpen: edit.savedWhileOpen) == nil)
+        edit.title = "Run"
+        edit.text = "After"
+        edit.media = []
+        edit.places = []
+        edit.pickDay(try #require(EntryDay.date(from: "2026-12-01")))
+        await edit.appPhaseChanged(.inactive)
+        #expect(repository.entries.first?.body == "After")
+        edit.text = "After, and more"
+        #expect(EditorView.discardNote(isNew: false, savedWhileOpen: edit.savedWhileOpen)
+            == "Changes were saved when you left the app. Discard puts the entry back as it was.")
+        #expect(await edit.discard() == .discarded)
+        #expect(repository.entries.count == 1)
+        let back = try #require(repository.entries.first)
+        #expect(back.id == entry.id && back.conflictOf == nil)
+        #expect(back.title == "Walk" && back.body == "Before" && back.day == "2026-12-10")
+        #expect(back.media == entry.media && back.places == entry.places)
+
+        // Nothing stored while open: Discard changes nothing.
+        let untouched = EditorDraft(repository: repository, entry: back)
+        untouched.text = "typed"
+        #expect(await untouched.discard() == .discarded)
+        #expect(repository.entries == [back])
+
+        // The entry changed on another device after the save here: nothing is put back; the newest version stays.
+        let shared = EditorDraft(repository: repository, entry: back)
+        shared.text = "Mine"
+        await shared.appPhaseChanged(.inactive)
+        _ = await repository.sync()
+        _ = await ipad.repository.sync()
+        let onIPad = try #require(ipad.repository.entries.first { $0.id == entry.id })
+        var fromIPad = onIPad
+        fromIPad.body = "From the iPad"
+        _ = try await ipad.repository.save(fromIPad, original: onIPad)
+        _ = await ipad.repository.sync()
+        _ = await repository.sync()
+        #expect(repository.entries.first { $0.id == entry.id }?.body == "From the iPad")
+        #expect(await shared.discard() == .kept)
+        #expect(repository.entries.count == 1)
+        #expect(repository.entries.first?.body == "From the iPad")
+    }
+
     @Test func placeChipSaved() async throws {
         let journal = try TestJournal()
         defer { journal.cleanUp() }

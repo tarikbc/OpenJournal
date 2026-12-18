@@ -122,6 +122,21 @@ public final class JournalRepository {
         await store.record(id)?.unreadableRevision != nil
     }
 
+    /// Stores `entry` as a local edit over `shown`, only when the stored entry is still exactly `shown` (the rule of
+    /// `delete(_:)`): unlike `save(_:original:)`, it never makes a copy. For an editor that puts an entry back as it
+    /// was. Throws `JournalRepositoryError.changedSinceShown` and changes nothing when the stored payload is no longer
+    /// `.entry(shown)` (another device's edit was pulled, it does not open, it was deleted) or the record has an
+    /// `unreadableRevision`; throws `originalMismatch` when the ids differ. Returns what was stored (`updatedAt` set to
+    /// now). Only that entry changes in `entries` (no reload).
+    @discardableResult
+    public func replace(_ shown: Entry, with entry: Entry) async throws -> Entry {
+        guard let key else { throw JournalRepositoryError.closed }
+        guard shown.id == entry.id else { throw JournalRepositoryError.originalMismatch }
+        let saved = try await Self.commitReplace(shown, with: entry, now: now(), key: key, store: store)
+        show(saved.entry, id: saved.entry.id, generation: saved.generation)
+        return saved.entry
+    }
+
     /// Stores a `.deleted` payload for `shown.id` as a local edit. Throws `JournalRepositoryError.changedSinceShown`
     /// and changes nothing when the stored payload is no longer exactly `.entry(shown)` (another device's edit was
     /// pulled, it does not open, it was deleted) or the record has an `unreadableRevision`.
@@ -238,14 +253,29 @@ public final class JournalRepository {
     private static func commitDelete(
         _ shown: Entry, now: Date, key: JournalKey, store: isolated LocalStore
     ) throws -> UInt64 {
-        guard let record = store.record(shown.id), record.unreadableRevision == nil,
-            let blob = try store.blob(shown.id),
-            case .entry(let stored)? = try? EntryCipher.open(
-                blob, id: shown.id, revision: record.revision, key: key),
-            stored == shown
-        else { throw JournalRepositoryError.changedSinceShown }
+        guard try isStored(shown, key: key, store: store) else { throw JournalRepositoryError.changedSinceShown }
         _ = try write(.deleted(id: shown.id, deletedAt: now), id: shown.id, key: key, store: store)
         return store.generation
+    }
+
+    /// Returns what was stored and the store generation after the write.
+    private static func commitReplace(
+        _ shown: Entry, with entry: Entry, now: Date, key: JournalKey, store: isolated LocalStore
+    ) throws -> (entry: Entry, generation: UInt64) {
+        guard try isStored(shown, key: key, store: store) else { throw JournalRepositoryError.changedSinceShown }
+        var edited = entry
+        edited.updatedAt = now
+        return (try writeEntry(edited, key: key, store: store), store.generation)
+    }
+
+    /// True when the stored payload of `shown.id` is exactly `.entry(shown)` and the server holds no revision of it
+    /// that this app cannot read.
+    private static func isStored(_ shown: Entry, key: JournalKey, store: isolated LocalStore) throws -> Bool {
+        guard let record = store.record(shown.id), record.unreadableRevision == nil,
+            let blob = try store.blob(shown.id),
+            case .entry(let stored)? = try? EntryCipher.open(blob, id: shown.id, revision: record.revision, key: key)
+        else { return false }
+        return stored == shown
     }
 
     private static func writeEntry(_ entry: Entry, key: JournalKey, store: isolated LocalStore) throws -> Entry {
