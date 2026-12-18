@@ -82,12 +82,26 @@ public struct Matcher: Sendable {
         var fixed: Bool
     }
 
+    /// Caches shared by all assets of one run.
+    private struct RunState {
+        var days: [String: [ImmichAsset]] = [:]
+        var failedDays: Set<String> = []
+        var pairs: [String: Float] = [:]
+    }
+
+    static let retryNotes = ["probe failed", "compare failed", "candidates failed"]
+
+    private static func isRetry(_ r: MatchResult) -> Bool {
+        guard let n = r.note else { return false }
+        return retryNotes.contains { n.hasPrefix($0) }
+    }
+
     public func match(
         _ entries: [ExportEntry], exportFolder: URL,
-        probe: (URL) async throws -> MediaInfo, already: [String: MatchResult]
+        probe: (URL) async throws -> MediaInfo, already: [String: MatchResult],
+        onResult: (@Sendable (MatchResult) async -> Void)? = nil
     ) async throws -> [MatchResult] {
-        var dayCache: [String: [ImmichAsset]] = [:]
-        var pairCache: [String: Float] = [:]
+        var state = RunState()
         var scored: [Scored] = []
 
         for entry in entries {
@@ -95,7 +109,7 @@ public struct Matcher: Sendable {
                 let key = Matcher.key(entryFile: entry.sourceFile, assetId: asset.id)
                 let file = asset.file.map { exportFolder.appendingPathComponent($0) }
                 if let prev = already[key],
-                    [.matched, .review, .unmatched].contains(prev.status)
+                    [.matched, .review, .unmatched].contains(prev.status), !Matcher.isRetry(prev)
                 {
                     scored.append(
                         Scored(
@@ -104,22 +118,22 @@ public struct Matcher: Sendable {
                     continue
                 }
                 var item = try await score(
-                    entry: entry, asset: asset, file: file, probe: probe,
-                    dayCache: &dayCache, pairCache: &pairCache)
+                    entry: entry, asset: asset, file: file, probe: probe, state: &state)
                 item.index = scored.count
                 scored.append(item)
             }
         }
         resolveClashes(&scored)
-        return scored.map(\.result)
+        let results = scored.map(\.result)
+        if let onResult { for r in results { await onResult(r) } }
+        return results
     }
 
     // MARK: Scoring one asset
 
     private func score(
         entry: ExportEntry, asset: ExportAsset, file: URL?,
-        probe: (URL) async throws -> MediaInfo,
-        dayCache: inout [String: [ImmichAsset]], pairCache: inout [String: Float]
+        probe: (URL) async throws -> MediaInfo, state: inout RunState
     ) async throws -> Scored {
         func make(_ r: MatchResult, timeDiff: TimeInterval? = nil, alt: [String] = []) -> Scored {
             Scored(
@@ -162,44 +176,74 @@ public struct Matcher: Sendable {
                 }
             }
         }
+        // A failed fetch or comparison means this asset is never auto-matched.
+        var failure: String?
         var seen = Set<String>()
         var candidates: [ImmichAsset] = []
+        var onEntryDay = Set<String>()
         for day in days {
-            let list: [ImmichAsset]
-            if let cached = dayCache[day] {
+            var list: [ImmichAsset]
+            if let cached = state.days[day] {
                 list = cached
+            } else if state.failedDays.contains(day) {
+                failure = "candidates failed"
+                continue
             } else {
-                list = try await source.assets(day: day)
-                dayCache[day] = list
+                do {
+                    list = try await source.assets(day: day)
+                    state.days[day] = list
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    state.failedDays.insert(day)
+                    failure = "candidates failed"
+                    continue
+                }
             }
-            for c in list where seen.insert(c.id).inserted { candidates.append(c) }
+            for c in list where seen.insert(c.id).inserted {
+                candidates.append(c)
+                if day == entry.day { onEntryDay.insert(c.id) }
+            }
         }
 
-        // Filters run before any picture comparison.
+        // Filters run before any picture comparison. Unknown size or duration passes.
+        let motionParts = Set(candidates.compactMap(\.livePhotoVideoId))
         let exportDuration = info.duration
         let filtered = candidates.filter { c in
             guard !c.isTrashed, c.type == wantedType else { return false }
+            if c.type == .video, motionParts.contains(c.id) { return false }
             guard aspectAgrees(info: info, c) else { return false }
-            if wantsVideo, let a = exportDuration, let b = c.duration, abs(a - Double(b)) > 1 {
+            if wantsVideo, let a = exportDuration, a > 0, let b = c.duration, b > 0,
+                abs(a - Double(b)) > 1
+            {
                 return false
             }
             return true
         }
 
-        func cachedDistance(_ c: ImmichAsset) async throws -> Float {
+        func cachedDistance(_ c: ImmichAsset) async throws -> Float? {
             let k = "\(file.path)\u{1F}\(c.id)"
-            if let v = pairCache[k] { return v }
-            let v = try await comparer.distance(exportFile: file, immichAssetId: c.id)
-            pairCache[k] = v
-            return v
+            if let v = state.pairs[k] { return v }
+            do {
+                let v = try await comparer.distance(exportFile: file, immichAssetId: c.id)
+                state.pairs[k] = v
+                return v
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                failure = "compare failed"
+                return nil
+            }
+        }
+        func scoreAll(_ list: [ImmichAsset]) async throws -> [(ImmichAsset, Float)] {
+            var s: [(ImmichAsset, Float)] = []
+            for c in list { if let d = try await cachedDistance(c) { s.append((c, d)) } }
+            return s.enumerated().sorted {
+                ($0.element.1, $0.offset) < ($1.element.1, $1.offset)
+            }.map(\.element)
         }
         func diff(_ c: ImmichAsset) -> TimeInterval? {
             date.map { abs(c.fileCreatedAt.timeIntervalSince($0)) }
-        }
-        func byDistance(_ list: [(ImmichAsset, Float)]) -> [(ImmichAsset, Float)] {
-            list.enumerated().sorted {
-                ($0.element.1, $0.offset) < ($1.element.1, $1.offset)
-            }.map(\.element)
         }
         func clearBest(_ s: [(ImmichAsset, Float)]) -> Bool {
             guard let best = s.first, best.1 <= config.acceptDistance else { return false }
@@ -209,68 +253,101 @@ public struct Matcher: Sendable {
             s.filter { limit == nil || $0.1 <= limit! }.prefix(Matcher.maxReviewCandidates)
                 .map(\.0.id)
         }
+        /// A result with a failure is never `matched`.
+        func finish(_ item: Scored) -> Scored {
+            guard let failure else { return item }
+            var out = item
+            if out.result.status == .matched {
+                out.result.status = .review
+                out.result.candidates = Array(item.alternatives.prefix(Matcher.maxReviewCandidates))
+                out.result.immichAssetId = nil
+                out.result.method = nil
+                out.result.distance = nil
+                if out.result.candidates.isEmpty { out.result.status = .unmatched }
+            }
+            out.result.note = failure
+            return out
+        }
 
         var pool = filtered
         if let date {
-            let near = filtered.filter { abs($0.fileCreatedAt.timeIntervalSince(date)) <= config.timeTolerance }
+            let near = filtered.filter {
+                abs($0.fileCreatedAt.timeIntervalSince(date)) <= config.timeTolerance
+            }
             if near.count == 1 {
                 let c = near[0]
-                return make(
-                    MatchResult(
-                        entryFile: entry.sourceFile, assetId: asset.id, status: .matched,
-                        immichAssetId: c.id, method: .time), timeDiff: diff(c), alt: [c.id])
+                let s = try await scoreAll([c])
+                guard let d = s.first?.1 else {
+                    return finish(make(base(.unmatched), timeDiff: diff(c), alt: []))
+                }
+                if d <= config.reviewDistance {
+                    return finish(
+                        make(
+                            MatchResult(
+                                entryFile: entry.sourceFile, assetId: asset.id,
+                                status: .matched, immichAssetId: c.id, method: .time,
+                                distance: d), timeDiff: diff(c), alt: [c.id]))
+                }
+                return finish(
+                    make(
+                        MatchResult(
+                            entryFile: entry.sourceFile, assetId: asset.id, status: .review,
+                            candidates: [c.id])))
             }
             if near.count > 1 {
-                var s: [(ImmichAsset, Float)] = []
-                for c in near { s.append((c, try await cachedDistance(c))) }
-                s = byDistance(s)
+                let s = try await scoreAll(near)
                 if clearBest(s) {
-                    return make(
-                        MatchResult(
-                            entryFile: entry.sourceFile, assetId: asset.id, status: .matched,
-                            immichAssetId: s[0].0.id, method: .timeAndPicture,
-                            distance: s[0].1),
-                        timeDiff: diff(s[0].0), alt: s.map(\.0.id))
+                    return finish(
+                        make(
+                            MatchResult(
+                                entryFile: entry.sourceFile, assetId: asset.id,
+                                status: .matched, immichAssetId: s[0].0.id,
+                                method: .timeAndPicture, distance: s[0].1),
+                            timeDiff: diff(s[0].0), alt: s.map(\.0.id)))
                 }
-                return make(
-                    MatchResult(
-                        entryFile: entry.sourceFile, assetId: asset.id, status: .review,
-                        candidates: review(s, limit: nil)))
+                let ids = review(s, limit: nil)
+                return finish(
+                    make(
+                        MatchResult(
+                            entryFile: entry.sourceFile, assetId: asset.id,
+                            status: ids.isEmpty ? .unmatched : .review, candidates: ids)))
             }
             pool = filtered.sorted {
                 (abs($0.fileCreatedAt.timeIntervalSince(date)), $0.id)
                     < (abs($1.fileCreatedAt.timeIntervalSince(date)), $1.id)
             }
         } else {
-            pool = filtered.sorted { ($0.fileCreatedAt, $0.id) < ($1.fileCreatedAt, $1.id) }
+            // The entry day first, then its neighbours.
+            pool = filtered.sorted {
+                let a = onEntryDay.contains($0.id) ? 0 : 1
+                let b = onEntryDay.contains($1.id) ? 0 : 1
+                return (a, $0.fileCreatedAt, $0.id) < (b, $1.fileCreatedAt, $1.id)
+            }
         }
 
         // Picture comparison against the day's candidates.
-        var s: [(ImmichAsset, Float)] = []
-        for c in pool.prefix(Matcher.maxPictureCandidates) {
-            s.append((c, try await cachedDistance(c)))
-        }
-        s = byDistance(s)
+        let s = try await scoreAll(Array(pool.prefix(Matcher.maxPictureCandidates)))
         guard let best = s.first, best.1 <= config.reviewDistance else {
-            return make(base(.unmatched, note: dateNote))
+            return finish(make(base(.unmatched, note: dateNote)))
         }
         if clearBest(s) {
             let r = MatchResult(
                 entryFile: entry.sourceFile, assetId: asset.id, status: .matched,
                 immichAssetId: best.0.id, method: .picture, distance: best.1, note: dateNote)
-            return make(
-                r, timeDiff: diff(best.0),
-                alt: review(s, limit: config.reviewDistance))
+            return finish(
+                make(r, timeDiff: diff(best.0), alt: review(s, limit: config.reviewDistance)))
         }
-        return make(
-            MatchResult(
-                entryFile: entry.sourceFile, assetId: asset.id, status: .review,
-                candidates: review(s, limit: config.reviewDistance), note: dateNote))
+        return finish(
+            make(
+                MatchResult(
+                    entryFile: entry.sourceFile, assetId: asset.id, status: .review,
+                    candidates: review(s, limit: config.reviewDistance), note: dateNote)))
     }
 
+    /// Unknown (nil or 0) width or height passes the filter.
     private func aspectAgrees(info: MediaInfo, _ c: ImmichAsset) -> Bool {
         guard let w = c.width, let h = c.height, w > 0, h > 0, info.width > 0, info.height > 0
-        else { return false }
+        else { return true }
         let a = Double(info.width) / Double(info.height)
         let b = Double(w) / Double(h)
         func close(_ x: Double, _ y: Double) -> Bool { abs(x - y) / y <= config.aspectTolerance }
@@ -285,18 +362,23 @@ public struct Matcher: Sendable {
             if let id = s.result.immichAssetId { groups[id, default: []].append(i) }
         }
         for (assetId, members) in groups where members.count > 1 {
-            let ordered = members.sorted { a, b in
-                let x = scored[a], y = scored[b]
-                if x.fixed != y.fixed { return x.fixed }
-                let tx = x.timeDiff ?? .infinity, ty = y.timeDiff ?? .infinity
-                if tx != ty { return tx < ty }
-                let dx = x.result.distance ?? .infinity, dy = y.result.distance ?? .infinity
-                if dx != dy { return dx < dy }
-                return x.index < y.index
+            func key(_ i: Int) -> (Double, Float) {
+                (scored[i].timeDiff ?? .infinity, scored[i].result.distance ?? .infinity)
             }
-            let winnerHash = Matcher.sha256(scored[ordered[0]].file)
-            for i in ordered.dropFirst() where !scored[i].fixed {
-                if let h = winnerHash, h == Matcher.sha256(scored[i].file) { continue }
+            let fixed = members.filter { scored[$0].fixed }
+            var keepers: [Int]
+            if !fixed.isEmpty {
+                keepers = fixed
+            } else {
+                let best = members.map(key).min { $0 < $1 }!
+                let tied = members.filter { key($0) == best }
+                let hashes = Set(tied.map { Matcher.sha256(scored[$0].file) })
+                // A full tie shares the asset only when the files are identical.
+                keepers = (tied.count == 1 || (hashes.count == 1 && hashes.first! != nil)) ? tied : []
+            }
+            let keeperHashes = Set(keepers.compactMap { Matcher.sha256(scored[$0].file) })
+            for i in members where !scored[i].fixed && !keepers.contains(i) {
+                if let h = Matcher.sha256(scored[i].file), keeperHashes.contains(h) { continue }
                 var remaining = scored[i].alternatives.filter { $0 != assetId }
                 if remaining.isEmpty { remaining = [assetId] }
                 scored[i].result.status = .review
@@ -308,9 +390,15 @@ public struct Matcher: Sendable {
         }
     }
 
+    /// Streams the file, so large videos never load into memory at once.
     private static func sha256(_ file: URL?) -> String? {
-        guard let file, let data = try? Data(contentsOf: file) else { return nil }
-        return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        guard let file, let handle = try? FileHandle(forReadingFrom: file) else { return nil }
+        defer { try? handle.close() }
+        var hasher = SHA256()
+        while let chunk = try? handle.read(upToCount: 1 << 20), !chunk.isEmpty {
+            hasher.update(data: chunk)
+        }
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
     // MARK: Days (UTC)
@@ -332,17 +420,10 @@ public struct Matcher: Sendable {
         return utc.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2]))
     }
 
-    /// The UTC day of `date`, plus a neighbour when `date` is within 2 hours of a day edge.
+    /// Immich filters by local day, so the UTC day of `date` and both neighbours are fetched.
     static func daysAround(_ date: Date) -> [String] {
         let start = utc.startOfDay(for: date)
-        let into = date.timeIntervalSince(start)
-        var out = [formatDay(date)]
-        if into < 7200, let p = utc.date(byAdding: .day, value: -1, to: start) {
-            out.insert(formatDay(p), at: 0)
-        }
-        if into > 86400 - 7200, let n = utc.date(byAdding: .day, value: 1, to: start) {
-            out.append(formatDay(n))
-        }
-        return out
+        return [-1, 0, 1].compactMap { utc.date(byAdding: .day, value: $0, to: start) }
+            .map(formatDay)
     }
 }
