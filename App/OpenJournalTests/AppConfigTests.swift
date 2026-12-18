@@ -41,4 +41,11 @@ struct AppConfigTests {
             info["NSLocalNetworkUsageDescription"] as? String
                 == "OpenJournal connects to your server and Immich on your home network.")
     }
+
+    @Test func infoPlistExplainsPhotoAccess() throws {
+        let info = try #require(Bundle.main.infoDictionary)
+        #expect(
+            info["NSPhotoLibraryUsageDescription"] as? String
+                == "OpenJournal shows your recent photos so you can add them to an entry. It never uploads them.")
+    }
 }

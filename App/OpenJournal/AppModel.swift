@@ -38,6 +38,10 @@ final class AppModel {
     @ObservationIgnored let thumbnails: ThumbnailStore
     /// The open video players. The lock stops them all, so no request with the Immich key goes out after it.
     @ObservationIgnored let videoPlayback = VideoPlayback()
+    /// Photos still on this iPhone: the pictures of pending links, checksums, Today's photos.
+    @ObservationIgnored let library: LibraryPhotos
+    /// The running pending-link run (`resolvePending()`), if any. `lockNow()` cancels it.
+    @ObservationIgnored private(set) var resolveTask: Task<Void, Never>?
 
     @ObservationIgnored private let vault: KeyVault
     @ObservationIgnored private let config: AppConfig
@@ -59,6 +63,10 @@ final class AppModel {
     @ObservationIgnored private var syncTasks: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private var deviceLockObservation: NotificationObservation?
     @ObservationIgnored private var memoryWarningObservation: NotificationObservation?
+    @ObservationIgnored private let mediaSession: URLSession?
+    @ObservationIgnored private var resolveTaskID: UUID?
+    /// A sync finished while a pending-link run was running: run once more after it.
+    @ObservationIgnored private var resolveAgain = false
 
     init(
         vault: KeyVault,
@@ -68,6 +76,8 @@ final class AppModel {
         endpoints: EndpointFactory = EndpointFactory(),
         network: NetworkGeneration = NetworkGeneration(),
         thumbnails: ThumbnailStore = ThumbnailStore(),
+        library: LibraryPhotos = LibraryPhotos(),
+        mediaSession: URLSession? = nil,
         now: @escaping () -> ContinuousClock.Instant = { ContinuousClock.now },
         notificationCenter: NotificationCenter = .default
     ) {
@@ -78,6 +88,8 @@ final class AppModel {
         self.endpoints = endpoints
         self.network = network
         self.thumbnails = thumbnails
+        self.library = library
+        self.mediaSession = mediaSession
         self.lock = AppLock(vault: vault, now: now)
         lock.lockAfter = Self.clampedLockAfter(config.lockAfter)
         route()
@@ -196,6 +208,10 @@ final class AppModel {
         syncTasks.values.forEach { $0.cancel() }
         syncTasks = [:]
         syncTask = nil
+        resolveTask?.cancel()
+        resolveTask = nil
+        resolveTaskID = nil
+        resolveAgain = false
         repository?.close()
         repository = nil
         // Decoded pictures go too. The files in Caches/thumbnails stay (protected while the iPhone is locked).
@@ -253,12 +269,13 @@ final class AppModel {
         return (lastSyncError as? OpenJournalAPIError) == .unauthorized ? .unpaired : .offline
     }
 
-    /// Starts a tracked sync in the background. `lockNow()` cancels every tracked sync.
+    /// Starts a tracked sync in the background. `lockNow()` cancels every tracked sync. After the sync, pending links
+    /// are resolved (`resolvePending()`) unless `resolvesPending` is false.
     @discardableResult
-    func startSync() -> Task<Void, Never> {
+    func startSync(resolvesPending: Bool = true) -> Task<Void, Never> {
         let id = UUID()
         let task = Task { [weak self] in
-            await self?.runSync()
+            await self?.runSync(resolvesPending: resolvesPending)
             self?.syncTasks[id] = nil
         }
         syncTasks[id] = task
@@ -271,11 +288,41 @@ final class AppModel {
         await startSync().value
     }
 
-    private func runSync() async {
+    private func runSync(resolvesPending: Bool) async {
         guard let repository else { return }
         let error = await repository.sync()
         guard self.repository === repository else { return }
         lastSyncError = error is CancellationError ? nil : error
+        // Immich may be reachable when the server is not: resolve after a failed sync too.
+        if resolvesPending, !Task.isCancelled { resolvePending() }
+    }
+
+    // MARK: Pending links
+
+    /// Links the photos that were still on this iPhone to their Immich assets (`PendingResolver`), through the media
+    /// layer's Immich access. One run at a time: a call during a run asks for one more run after it. When the run
+    /// saved entries, a sync pushes them (and does not start another run).
+    func resolvePending() {
+        guard let repository, let media, lock.state == .unlocked else { return }
+        guard resolveTask == nil else {
+            resolveAgain = true
+            return
+        }
+        let resolver = PendingResolver(search: media.endpoint, library: library)
+        let id = UUID()
+        resolveTaskID = id
+        resolveTask = Task { [weak self] in
+            let report = await resolver.resolve(in: repository)
+            guard let self, self.resolveTaskID == id else { return }
+            self.resolveTask = nil
+            self.resolveTaskID = nil
+            guard self.repository === repository else { return }
+            if report.saved > 0 { self.startSync(resolvesPending: false) }
+            if self.resolveAgain {
+                self.resolveAgain = false
+                self.resolvePending()
+            }
+        }
     }
 
     // MARK: Network
@@ -337,7 +384,8 @@ final class AppModel {
         guard media == nil, let selector = immichSelector,
             let key = (try? vault.secret(.immichAPIKey)) ?? nil, !key.isEmpty
         else { return }
-        media = ImmichMedia(selector: selector, apiKey: key, store: thumbnails)
+        media = ImmichMedia(
+            selector: selector, apiKey: key, store: thumbnails, session: mediaSession ?? ImmichMedia.makeSession())
     }
 
     private func makeEngineIfNeeded() throws -> SyncEngine {

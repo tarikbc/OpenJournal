@@ -149,3 +149,171 @@ struct FakeLibrary: PendingPhotoLoading {
     let picture: UIImage?
     func image(for photo: PendingPhoto, size: ImmichMediaSize) async -> UIImage? { picture }
 }
+
+// MARK: Photo library and Immich search fakes (pending links)
+
+/// A fake photo library with set assets and original bytes. It never touches Photos, and it records what it was asked.
+final class FakePhotoLibrary: PhotoLibrary, @unchecked Sendable {
+    struct Item {
+        var asset: LibraryAsset
+        /// The original resource in chunks; nil: the original cannot be read (for example only in iCloud).
+        var original: [Data]?
+    }
+
+    private let lock = NSLock()
+    private var _access: LibraryAccess
+    private let granted: LibraryAccess
+    private let items: [Item]
+    private let picture: UIImage?
+    private var _reads: [(id: String, allowsNetwork: Bool)] = []
+    private var _listCalls = 0
+    private var _imageSizes: [CGFloat] = []
+
+    init(access: LibraryAccess = .full, granted: LibraryAccess = .full, items: [Item] = [], picture: UIImage? = nil) {
+        _access = access
+        self.granted = granted
+        self.items = items
+        self.picture = picture
+    }
+
+    var reads: [(id: String, allowsNetwork: Bool)] { lock.withLock { _reads } }
+    var listCalls: Int { lock.withLock { _listCalls } }
+    var imageSizes: [CGFloat] { lock.withLock { _imageSizes } }
+
+    func access() -> LibraryAccess { lock.withLock { _access } }
+
+    func requestAccess() async -> LibraryAccess {
+        lock.withLock {
+            if _access == .notDetermined { _access = granted }
+            return _access
+        }
+    }
+
+    func assets(from start: Date, to end: Date) async -> [LibraryAsset] {
+        lock.withLock { _listCalls += 1 }
+        return items.map(\.asset).filter { $0.capturedAt >= start && $0.capturedAt < end }
+            .sorted { $0.capturedAt < $1.capturedAt }
+    }
+
+    func asset(localIdentifier: String) async -> LibraryAsset? {
+        items.first { $0.asset.localIdentifier == localIdentifier }?.asset
+    }
+
+    func readOriginal(
+        localIdentifier: String, allowsNetwork: Bool, receive: @escaping @Sendable (Data) -> Void
+    ) async throws {
+        lock.withLock { _reads.append((localIdentifier, allowsNetwork)) }
+        guard let item = items.first(where: { $0.asset.localIdentifier == localIdentifier }) else {
+            throw LibraryError.notFound
+        }
+        guard let chunks = item.original else { throw LibraryError.noOriginal }
+        for chunk in chunks { receive(chunk) }
+    }
+
+    func image(localIdentifier: String, maxPixelSize: CGFloat) async -> UIImage? {
+        lock.withLock { _imageSizes.append(maxPixelSize) }
+        return items.contains { $0.asset.localIdentifier == localIdentifier } ? picture : nil
+    }
+}
+
+/// A fake Immich search over a set list of assets. `duringChecksumSearch` runs inside the checksum search, on the
+/// main actor, before it answers (for edits made while the resolver waits for Immich).
+final class FakeImmichSearch: ImmichAssetSearch, @unchecked Sendable {
+    private let lock = NSLock()
+    private let assets: [ImmichAsset]
+    private let failure: URLError.Code?
+    private let duringChecksumSearch: (@MainActor @Sendable () async -> Void)?
+    private var _checksumCalls: [[String]] = []
+    private var _dayCalls: [String] = []
+
+    init(
+        assets: [ImmichAsset] = [], failure: URLError.Code? = nil,
+        duringChecksumSearch: (@MainActor @Sendable () async -> Void)? = nil
+    ) {
+        self.assets = assets
+        self.failure = failure
+        self.duringChecksumSearch = duringChecksumSearch
+    }
+
+    var checksumCalls: [[String]] { lock.withLock { _checksumCalls } }
+    var dayCalls: [String] { lock.withLock { _dayCalls } }
+
+    func assets(withChecksums checksums: [String]) async throws -> [String: ImmichAsset] {
+        lock.withLock { _checksumCalls.append(checksums) }
+        if let duringChecksumSearch { await duringChecksumSearch() }
+        if let failure { throw URLError(failure) }
+        var found: [String: ImmichAsset] = [:]
+        for asset in assets where !asset.isTrashed && checksums.contains(asset.checksum) {
+            found[asset.checksum] = asset
+        }
+        return found
+    }
+
+    func assets(on window: DayWindow) async throws -> [ImmichAsset] {
+        lock.withLock { _dayCalls.append(window.day) }
+        if let failure { throw URLError(failure) }
+        return assets.filter { !$0.isTrashed && window.contains(localDateTime: $0.localDateTime) }
+    }
+}
+
+enum ImmichFixtures {
+    /// Immich's JSON for an asset. `localDateTime` is the wall time in `zone` with a literal `Z`, as Immich writes it.
+    static func json(
+        id: String, type: ImmichAssetType = .image, checksum: String, takenAt: Date, zone: TimeZone = .gmt,
+        width: Int? = 4032, height: Int? = 3024, trashed: Bool = false
+    ) -> [String: Any] {
+        let wall = DateFormatter()
+        wall.locale = Locale(identifier: "en_US_POSIX")
+        wall.timeZone = zone
+        wall.dateFormat = "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'"
+        let utc = ISO8601DateFormatter()
+        utc.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        var json: [String: Any] = [
+            "id": id, "type": type.rawValue, "localDateTime": wall.string(from: takenAt),
+            "fileCreatedAt": utc.string(from: takenAt), "checksum": checksum, "isTrashed": trashed,
+        ]
+        if let width { json["width"] = width }
+        if let height { json["height"] = height }
+        return json
+    }
+
+    static func asset(
+        id: String = UUID().uuidString.lowercased(), type: ImmichAssetType = .image, checksum: String,
+        takenAt: Date, zone: TimeZone = .gmt, width: Int? = 4032, height: Int? = 3024, trashed: Bool = false
+    ) -> ImmichAsset {
+        let json = json(
+            id: id, type: type, checksum: checksum, takenAt: takenAt, zone: zone, width: width, height: height,
+            trashed: trashed)
+        return try! JSONDecoder().decode(ImmichAsset.self, from: JSONSerialization.data(withJSONObject: json))
+    }
+
+    /// A valid base64 SHA-1 that no file has in these tests: 20 bytes of `byte`.
+    static func checksum(_ byte: UInt8) -> String {
+        Data(repeating: byte, count: 20).base64EncodedString()
+    }
+}
+
+/// A journal on this iPhone for tests: a store in a temporary folder, its sync engine and the repository.
+@MainActor
+final class TestJournal {
+    let folder = TemporaryFolder()
+    let key: JournalKey
+    let store: LocalStore
+    let engine: SyncEngine
+    let repository: JournalRepository
+
+    init(api: any JournalAPI = InMemoryJournalAPI(), key: JournalKey = .generate()) throws {
+        try FileManager.default.createDirectory(at: folder.url, withIntermediateDirectories: true)
+        self.key = key
+        store = try LocalStore(directory: folder.url)
+        engine = SyncEngine(api: api, store: store)
+        repository = JournalRepository(store: store, engine: engine, key: key)
+    }
+
+    /// A second repository on the same store, as the next unlock would make it.
+    func reopened() -> JournalRepository {
+        JournalRepository(store: store, engine: engine, key: key)
+    }
+
+    func cleanUp() { folder.cleanUp() }
+}

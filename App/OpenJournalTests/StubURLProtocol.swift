@@ -49,6 +49,23 @@ final class StubURLProtocol: URLProtocol, @unchecked Sendable {
         lock.withLock { log[host] ?? [] }
     }
 
+    /// The body of a request as the stub gets it: URLSession moves it to `httpBodyStream`. Read it once, in the
+    /// handler.
+    static func body(of request: URLRequest) -> Data {
+        if let body = request.httpBody { return body }
+        guard let stream = request.httpBodyStream else { return Data() }
+        stream.open()
+        defer { stream.close() }
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: 4096)
+        while stream.hasBytesAvailable {
+            let count = stream.read(&buffer, maxLength: buffer.count)
+            guard count > 0 else { break }
+            data.append(buffer, count: count)
+        }
+        return data
+    }
+
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 

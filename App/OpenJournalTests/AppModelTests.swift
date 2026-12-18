@@ -234,6 +234,66 @@ struct AppModelTests {
         #expect(video.state == .loading)
     }
 
+    @Test func pendingPhotoResolvedAfterSync() async throws {
+        var rig = try Rig()
+        let sha1 = ImmichFixtures.checksum(7)
+        let assetId = UUID().uuidString.lowercased()
+        let asset = ImmichFixtures.json(id: assetId, checksum: sha1, takenAt: LibraryPhotosTests.noon)
+        let found = try JSONSerialization.data(withJSONObject: ["assets": ["items": [asset], "nextCursor": NSNull()]])
+        let none = try JSONSerialization.data(withJSONObject: ["assets": ["items": [], "nextCursor": NSNull()]])
+        // Immich's metadata search, by checksum.
+        let host = StubURLProtocol.add { request in
+            guard request.httpMethod == "POST", request.url?.path == "/api/search/metadata" else {
+                return StubReply(status: 404)
+            }
+            let body = (try? JSONSerialization.jsonObject(with: StubURLProtocol.body(of: request))) as? [String: Any]
+            let filter = body?["filter"] as? [String: Any]
+            let wanted = (filter?["checksum"] as? [String: Any])?["in"] as? [String] ?? []
+            return StubReply(status: 200, body: wanted.contains(sha1) ? found : none)
+        }
+        rig.config.immichURL = URL(string: "https://\(host)")
+        let folder = TemporaryFolder()
+        defer { folder.cleanUp() }
+        let api = rig.api
+        let model = AppModel(
+            vault: rig.vault, config: rig.config, storeDirectory: rig.directory, makeAPI: { _, _ in api },
+            library: LibraryPhotos(
+                library: FakePhotoLibrary(access: .denied), cacheFile: folder.url.appendingPathComponent("c.json")),
+            mediaSession: StubURLProtocol.session(), now: { rig.clock.instant }, notificationCenter: NotificationCenter())
+        await model.unlock()
+        await model.syncTask?.value
+        await model.resolveTask?.value
+        // Nothing pending: Immich is not asked.
+        #expect(StubURLProtocol.requests(host).isEmpty)
+
+        // A photo still on the iPhone is added; Done syncs.
+        let repository = try #require(model.repository)
+        let photo = PendingPhoto(
+            localIdentifier: "NEW/L0/001", sha1Base64: sha1, capturedAt: LibraryPhotosTests.noon, pixelWidth: 4032,
+            pixelHeight: 3024)
+        var entry = draft("Lunch")
+        entry.media = [MediaRef(link: .pending(photo), type: .photo, caption: "Ana")]
+        let saved = try await repository.save(entry, original: nil)
+        model.startSync()
+        await model.syncTask?.value
+        // The run after the sync links it, and a sync pushes the change.
+        await model.resolveTask?.value
+        await model.syncTask?.value
+        #expect(repository.entries.map(\.id) == [saved.id])
+        #expect(repository.entries.first?.media == [MediaRef(link: .immich(assetId: assetId), type: .photo, caption: "Ana")])
+        #expect(repository.unsyncedIDs.isEmpty)
+        #expect(model.resolveTask == nil)
+        // Through the media layer: Immich's address from its selector, the key in a header.
+        let requests = StubURLProtocol.requests(host)
+        #expect(requests.count == 1)
+        #expect(requests.first?.value(forHTTPHeaderField: "x-api-key") == "immich")
+
+        // The lock stops a run and drops it.
+        model.resolvePending()
+        model.lockNow()
+        #expect(model.resolveTask == nil)
+    }
+
     @Test func restoreRouteWithLocalEntriesNeverCreatesJournal() async throws {
         let rig = try Rig()
         // Paired and Immich set, but no journal key (Face ID changed): the restore step.
