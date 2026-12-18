@@ -1,0 +1,143 @@
+import Foundation
+import OpenJournalCore
+
+/// The OpenJournal server calls the places command makes: Core's sync calls, pairing and the
+/// keyring. `OpenJournalClient` is the real one; tests use a fake.
+public protocol PlacesServer: JournalAPI {
+    func pair(code: String, deviceName: String) async throws -> PairResult
+    /// Nil when the server has no keyring yet (the journal is not set up).
+    func keyring() async throws -> Keyring?
+}
+
+extension OpenJournalClient: PlacesServer {}
+
+public enum PlacesWriteError: Error, Equatable, Sendable {
+    /// A put through `ReadOnlyJournalAPI` (a dry run). Nothing was sent.
+    case writeInDryRun
+    /// The pull before the edits found a server restored from a backup (or reset). No entry was
+    /// edited.
+    case serverRestored
+}
+
+/// The server of a dry run: pulls through `base`; every put throws `writeInDryRun` and never
+/// reaches `base`.
+public struct ReadOnlyJournalAPI: JournalAPI {
+    private let base: any JournalAPI
+
+    public init(_ base: any JournalAPI) {
+        self.base = base
+    }
+
+    public func allChanges(since: Int64, beforeNextPage: @Sendable () async throws -> Void) async throws
+        -> (changes: [Change], cursor: Int64, feedId: String)
+    {
+        try await base.allChanges(since: since, beforeNextPage: beforeNextPage)
+    }
+
+    public func changePages(since: Int64, beforeNextPage: @Sendable () async throws -> Void) async throws
+        -> (pages: [ChangesPage], feedId: String)
+    {
+        try await base.changePages(since: since, beforeNextPage: beforeNextPage)
+    }
+
+    public func putEntry(id: UUID, revision: UInt64, blob: Data) async throws -> PutResult {
+        throw PlacesWriteError.writeInDryRun
+    }
+}
+
+/// What happened to each edit. `changed + left` is the number of edits.
+public struct EditCounts: Equatable, Sendable {
+    /// The server holds the entry with its new places.
+    public var changed: Int
+    /// The app changed the entry before the edit (it has places now, another day or time zone, or
+    /// it was deleted): not edited.
+    public var changedDuringRun: Int
+    /// The app changed the entry during the push: the server kept the app's version, and the
+    /// places went to a conflict copy.
+    public var conflict: Int
+    /// The server refused the entry (for example too large). It is not changed.
+    public var refused: Int
+    /// The push stopped before the entry was sent. It is not changed.
+    public var notSent: Int
+
+    public init(changed: Int, changedDuringRun: Int, conflict: Int, refused: Int, notSent: Int) {
+        self.changed = changed
+        self.changedDuringRun = changedDuringRun
+        self.conflict = conflict
+        self.refused = refused
+        self.notSent = notSent
+    }
+
+    /// The entries that did not get their places.
+    public var left: Int { changedDuringRun + conflict + refused + notSent }
+
+    public var line: String {
+        "Changed: \(changed). Left alone: \(changedDuringRun) changed in the app during the run, \(conflict) conflict copies, \(refused) refused by the server, \(notSent) not sent."
+    }
+}
+
+public struct EditOutcome: Sendable {
+    public var counts: EditCounts
+    /// The error of the push (nil when it ended). The entries it did not send are `notSent`.
+    public var pushError: (any Error)?
+
+    public init(counts: EditCounts, pushError: (any Error)?) {
+        self.counts = counts
+        self.pushError = pushError
+    }
+}
+
+/// Writes the named places into the journal through Core's sync (Decisions 1 and 12), so Core's
+/// revision checks and conflict copies keep every edit made in the app meanwhile. An entry gets
+/// places only while it has none, with the same day and time zone as planned; only its `places`
+/// change (and `updatedAt`, which `replace` sets, as for any edit). Says nothing.
+@MainActor
+public enum PlacesEditor {
+    /// 1. Pulls (an error is thrown; nothing changed). A server restored from a backup throws
+    ///    `PlacesWriteError.serverRestored` before any edit.
+    /// 2. Edits each entry that still has no places and the planned day and time zone
+    ///    (`JournalRepository.replace`); the others are `changedDuringRun`.
+    /// 3. Pushes, when an entry was edited, and counts what became of each edited entry.
+    public static func apply(_ edits: [EntryEdit], repository: JournalRepository) async throws -> EditOutcome {
+        if let error = await repository.sync() { throw error }
+        if repository.lastSync?.restored == true { throw PlacesWriteError.serverRestored }
+
+        var counts = EditCounts(changed: 0, changedDuringRun: 0, conflict: 0, refused: 0, notSent: 0)
+        var replaced: [(id: UUID, places: [Place])] = []
+        for edit in edits {
+            guard let current = repository.entries.first(where: { $0.id == edit.entryId }),
+                current.places.isEmpty, current.day == edit.day, current.timeZone == edit.timeZone
+            else {
+                counts.changedDuringRun += 1
+                continue
+            }
+            var edited = current
+            edited.places = edit.places
+            do {
+                let stored = try await repository.replace(current, with: edited)
+                replaced.append((edit.entryId, stored.places))
+            } catch JournalRepositoryError.changedSinceShown {
+                counts.changedDuringRun += 1
+            }
+        }
+        guard !replaced.isEmpty else { return EditOutcome(counts: counts, pushError: nil) }
+
+        let pushError = await repository.sync()
+        // `lastSync` is this push's report only when the sync ended; after an error it is the pull's.
+        let rejected = Set((pushError == nil ? repository.lastSync?.rejected : nil) ?? [])
+        let shown = Dictionary(repository.entries.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        for (id, places) in replaced {
+            if rejected.contains(id) {
+                counts.refused += 1
+            } else if repository.unsyncedIDs.contains(id) {
+                counts.notSent += 1
+            } else if shown[id]?.places == places {
+                counts.changed += 1
+            } else {
+                // The app's version came first: the server kept it, and Core pushed a copy with the places.
+                counts.conflict += 1
+            }
+        }
+        return EditOutcome(counts: counts, pushError: pushError)
+    }
+}
