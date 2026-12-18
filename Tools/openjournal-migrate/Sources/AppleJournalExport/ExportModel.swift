@@ -44,15 +44,23 @@ public struct Sidecar: Codable, Sendable, Equatable {
 
     private enum CodingKeys: String, CodingKey { case date, placeName, visits }
 
+    /// Every field decodes on its own: one bad field never loses the others.
+    /// Throws only when the top level is not a JSON object.
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        if let seconds = try c.decodeIfPresent(Double.self, forKey: .date) {
+        if let seconds = try? c.decodeIfPresent(Double.self, forKey: .date) {
             date = Date(timeIntervalSinceReferenceDate: seconds)
         } else {
             date = nil
         }
-        placeName = try c.decodeIfPresent(String.self, forKey: .placeName)
-        visits = try c.decodeIfPresent([Visit].self, forKey: .visits) ?? []
+        placeName = (try? c.decodeIfPresent(String.self, forKey: .placeName)) ?? nil
+        let lossy = (try? c.decodeIfPresent([LossyVisit].self, forKey: .visits)) ?? nil
+        visits = (lossy ?? []).compactMap(\.visit)
+    }
+
+    private struct LossyVisit: Decodable {
+        let visit: Visit?
+        init(from decoder: Decoder) { visit = try? Visit(from: decoder) }
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -91,5 +99,32 @@ public struct ExportEntry: Codable, Sendable, Equatable {
         self.day = day
         self.title = title
         self.assets = assets
+    }
+}
+
+public struct ParseIssue: Codable, Sendable, Equatable {
+    public enum Kind: String, Codable, Sendable {
+        case invalidFileName, invalidHTML, assetWithoutIdOrFile, gridItemOutsideGrid
+        case missingMediaFile, nonHTMLFile, badSidecar
+    }
+
+    public let file: String
+    public let kind: Kind
+    public let detail: String?
+
+    public init(file: String, kind: Kind, detail: String? = nil) {
+        self.file = file
+        self.kind = kind
+        self.detail = detail
+    }
+}
+
+public struct ExportParseResult: Sendable {
+    public let entries: [ExportEntry]
+    public let issues: [ParseIssue]
+
+    public init(entries: [ExportEntry], issues: [ParseIssue]) {
+        self.entries = entries
+        self.issues = issues
     }
 }
