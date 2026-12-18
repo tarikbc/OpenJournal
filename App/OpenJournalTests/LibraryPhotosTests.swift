@@ -148,7 +148,8 @@ struct LibraryPhotosTests {
         let photo = try await shown.pendingPhoto(for: Self.asset("SELECTED"))
         #expect(await shown.image(for: photo, size: .thumbnail) != nil)
         #expect(await shown.image(for: photo, size: .preview) != nil)
-        #expect(limited.imageSizes == [500, 1600])
+        #expect(await shown.image(localIdentifier: "SELECTED", size: .thumbnail) != nil)
+        #expect(limited.imageSizes == [500, 1600, 500])
 
         // No access: nothing is read and nothing is asked.
         for access in [LibraryAccess.denied, .notDetermined] {
@@ -157,6 +158,7 @@ struct LibraryPhotosTests {
             #expect(await none.assets(onDay: "2026-12-16", timeZone: utc).isEmpty)
             #expect(await none.asset(localIdentifier: "SELECTED") == nil)
             #expect(await none.image(for: photo, size: .thumbnail) == nil)
+            #expect(await none.image(localIdentifier: "SELECTED", size: .thumbnail) == nil)
             #expect(await none.countSimilar(to: photo, type: .photo) == nil)
             #expect(closed.listCalls == 0)
             #expect(closed.imageSizes.isEmpty)

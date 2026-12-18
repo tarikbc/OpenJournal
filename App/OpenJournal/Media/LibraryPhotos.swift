@@ -456,8 +456,14 @@ actor LibraryPhotos: PendingPhotoLoading {
     /// The picture of a photo that is still only on this iPhone. Nil without access, or when this iPhone does not have
     /// it (deleted, not in the limited selection, or a link made on another device). Never asks for access.
     nonisolated func image(for photo: PendingPhoto, size: ImmichMediaSize) async -> UIImage? {
+        await image(localIdentifier: photo.localIdentifier, size: size)
+    }
+
+    /// The picture of a library photo or video (for example an "On iPhone" cell of Today's photos). Never asks for
+    /// access.
+    nonisolated func image(localIdentifier: String, size: ImmichMediaSize) async -> UIImage? {
         guard library.access().canRead else { return nil }
-        return await library.image(localIdentifier: photo.localIdentifier, maxPixelSize: Self.maxPixelSize(size))
+        return await library.image(localIdentifier: localIdentifier, maxPixelSize: Self.maxPixelSize(size))
     }
 
     // MARK: Today's photos
