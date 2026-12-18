@@ -1,6 +1,10 @@
 import Foundation
 
-/// Reachability probes for `EndpointSelector`: a quick request to a public endpoint that sends no secret.
+/// Reachability probes: a quick request to a public endpoint that sends no secret.
+///
+/// A plain reachability answer does not say whose server answered, so it never decides that a home address may get
+/// the token or the API key: the OpenJournal home address uses `ProofProbe`, and Immich's home address uses
+/// `immichOnProvenServer(_:ping:)`. `openJournal` is for showing whether an address answers at all.
 public enum HealthProbe {
     /// A probe that has no answer by then counts as "not reachable".
     public static let timeout: Duration = .milliseconds(1500)
@@ -31,6 +35,19 @@ public enum HealthProbe {
     ) -> @Sendable (URL) async -> Bool {
         { url in
             await withTimeout(timeout) { await ImmichClient(baseURL: url, apiKey: "", session: session).ping() }
+        }
+    }
+
+    /// The probe for Immich's home address. Immich cannot prove it is the user's own, so its home address is used
+    /// only when its host is the host of the OpenJournal home address, while `server` (whose probe is
+    /// `ProofProbe`) picks that proven home address, and when Immich answers `ping` there.
+    public static func immichOnProvenServer(
+        _ server: EndpointSelector, ping: @escaping @Sendable (URL) async -> Bool = immich()
+    ) -> @Sendable (URL) async -> Bool {
+        { url in
+            guard let serverHome = await server.home, HomeAddress.sameHost(url, serverHome) else { return false }
+            guard await server.current() == serverHome else { return false }
+            return await ping(url)
         }
     }
 

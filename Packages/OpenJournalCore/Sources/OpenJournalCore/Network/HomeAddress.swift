@@ -24,6 +24,18 @@ public enum HomeAddress {
         }
     }
 
+    /// The two addresses name the same host (case and a trailing dot ignored; scheme and port may differ).
+    public static func sameHost(_ a: URL, _ b: URL) -> Bool {
+        guard let first = normalizedHost(a), let second = normalizedHost(b) else { return false }
+        return first == second
+    }
+
+    private static func normalizedHost(_ url: URL) -> String? {
+        guard var host = url.host(percentEncoded: false)?.lowercased(), !host.isEmpty else { return nil }
+        if host.hasSuffix(".") { host.removeLast() }
+        return host
+    }
+
     /// A `.local` name, or a private or link-local IP address.
     static func isLocalNetworkHost(_ host: String) -> Bool {
         var name = host.lowercased()

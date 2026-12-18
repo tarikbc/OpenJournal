@@ -34,6 +34,18 @@ public actor OpenJournalClient {
         return (try? JSONDecoder().decode(Health.self, from: data))?.ok == true
     }
 
+    /// Asks the server to prove it knows this device's token (`POST /v1/proof`). Never sends the token, even when
+    /// this client has one. Returns the raw proof; `ProofProbe` checks it.
+    public func proof(deviceId: String, nonce: String) async throws -> Data {
+        struct Answer: Decodable { let proof: String }
+        let body = try JSONEncoder().encode(["deviceId": deviceId, "nonce": nonce])
+        let (data, _) = try await send("POST", "/v1/proof", body: body, auth: false)
+        guard let proof = Data(base64Encoded: try JSONDecoder().decode(Answer.self, from: data).proof) else {
+            throw OpenJournalAPIError.invalidResponse
+        }
+        return proof
+    }
+
     public func pair(code: String, deviceName: String) async throws -> PairResult {
         let body = try JSONEncoder().encode(["code": code, "deviceName": deviceName])
         let (data, _) = try await send("POST", "/v1/pair", body: body, auth: false)

@@ -79,6 +79,14 @@ func TestProofForPairedDevice(t *testing.T) {
 	}
 }
 
+// TestProofVector is shared with the app's ProofVectorTests: both sides must compute the same proof.
+func TestProofVector(t *testing.T) {
+	got := expectedProof("token-1", testNonce, "0123456789abcdef0123456789abcdef")
+	if got != "fsUE4s31y/buYUm0B0VipLi9e1Vh7nYiAq7amUx1oZo=" {
+		t.Fatalf("vector %q", got)
+	}
+}
+
 func TestProofRefusesUnknownRevokedAndMalformed(t *testing.T) {
 	h, st := newAPI(t)
 	id, _ := pairDevice(t, st)
