@@ -102,7 +102,7 @@ extension StubbedNetworkTests {
             let v = assets[1]  // no exifInfo, no fractional seconds in fileCreatedAt
             #expect(v.latitude == nil && v.city == nil && v.timeZone == nil)
             #expect(v.fileCreatedAt == ISO8601DateFormatter().date(from: "2026-12-16T15:00:00Z"))
-            #expect(v.livePhotoVideoId == nil && v.duration == 12)
+            #expect(v.livePhotoVideoId == nil && v.duration == 12000)
         }
 
         @Test func assetRoundTripsThroughCodable() async throws {

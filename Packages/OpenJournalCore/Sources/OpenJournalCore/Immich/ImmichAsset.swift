@@ -15,6 +15,7 @@ public struct ImmichAsset: Codable, Sendable, Hashable {
     public let checksum: String
     public let width: Int?
     public let height: Int?
+    /// Video length in milliseconds, as Immich returns it (nil or 0 for images).
     public let duration: Int?
     public let livePhotoVideoId: String?
     public let isTrashed: Bool
