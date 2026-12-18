@@ -43,13 +43,16 @@ actor FakeJournalServer: JournalAPI {
 
     // MARK: JournalAPI
 
-    func allChanges(since: Int64) async throws -> (changes: [Change], cursor: Int64, feedId: String) {
+    func allChanges(since: Int64, beforeNextPage: @Sendable () async throws -> Void) async throws
+        -> (changes: [Change], cursor: Int64, feedId: String)
+    {
         var all: [Change] = []
         var cursor = since
         var seenFeed: String?
         var pageNumber = 0
         while true {
             pageNumber += 1
+            if pageNumber > 1 { try await beforeNextPage() }
             if let pending = pendingRestore, pending.page == pageNumber {
                 pendingRestore = nil
                 restore(toSeq: pending.toSeq)

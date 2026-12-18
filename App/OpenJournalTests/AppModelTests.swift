@@ -396,6 +396,150 @@ struct AppModelTests {
         #expect(calendar.component(.hour, from: EntryDay.date(from: "2026-03-29")!) == 12)
     }
 
+    // MARK: Home address
+
+    /// Records the address of each API the model makes, and answers like one shared server.
+    private final class AddressLog: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _urls: [URL] = []
+        private var _proven = true
+        var urls: [URL] { lock.withLock { _urls } }
+        var proven: Bool {
+            get { lock.withLock { _proven } }
+            set { lock.withLock { _proven = newValue } }
+        }
+        func append(_ url: URL) { lock.withLock { _urls.append(url) } }
+    }
+
+    private let away = URL(string: "https://journal.example.test")!
+    private let home = URL(string: "http://journal.local:8097")!
+
+    private func homeModel(_ rig: Rig, log: AddressLog) -> AppModel {
+        let api = rig.api
+        let endpoints = EndpointFactory(
+            makeServerProof: { _, _ in { _ in log.proven } }, immichPing: { _ in true })
+        return AppModel(
+            vault: rig.vault, config: rig.config, storeDirectory: rig.directory,
+            makeAPI: { url, _ in log.append(url); return api }, endpoints: endpoints,
+            now: { rig.clock.instant }, notificationCenter: NotificationCenter())
+    }
+
+    @Test func syncUsesTheProvenHomeAddress() async throws {
+        var rig = try Rig()
+        rig.config.serverHomeURL = home
+        rig.config.deviceId = "0123456789abcdef0123456789abcdef"
+        let log = AddressLog()
+        let model = homeModel(rig, log: log)
+        await model.unlock()
+        await model.syncTask?.value
+        #expect(model.lastSyncError == nil)
+        #expect(!log.urls.isEmpty)
+        #expect(log.urls.allSatisfy { $0 == home })
+    }
+
+    @Test func unprovenHomeSyncsAway() async throws {
+        var rig = try Rig()
+        rig.config.serverHomeURL = home
+        rig.config.deviceId = "0123456789abcdef0123456789abcdef"
+        let log = AddressLog()
+        log.proven = false
+        let model = homeModel(rig, log: log)
+        await model.unlock()
+        await model.syncTask?.value
+        #expect(!log.urls.isEmpty)
+        #expect(log.urls.allSatisfy { $0 == away })
+    }
+
+    @Test func networkChangeProvesAgainAndSyncs() async throws {
+        var rig = try Rig()
+        rig.config.serverHomeURL = home
+        rig.config.deviceId = "0123456789abcdef0123456789abcdef"
+        let log = AddressLog()
+        let model = homeModel(rig, log: log)
+        await model.unlock()
+        await model.syncTask?.value
+        #expect(log.urls.last == home)
+
+        // The iPhone left home: the next proof fails. Within five minutes only a network change makes the app ask.
+        log.proven = false
+        let before = model.syncTask
+        model.networkChanged()
+        let sync = try #require(model.syncTask)
+        #expect(sync != before)
+        await sync.value
+        #expect(log.urls.last == away)
+
+        // Locked: the choice is dropped, but no sync starts.
+        model.lockNow()
+        #expect(await model.serverSelector?.lastChoice == away)
+        let count = log.urls.count
+        let locked = model.syncTask
+        model.networkChanged()
+        #expect(await model.serverSelector?.lastChoice == nil)
+        #expect(model.syncTask == locked)
+        #expect(log.urls.count == count)
+    }
+
+    @Test func setupAndRecoveryFollowTheNetwork() throws {
+        let model = try Rig(setUp: false).model()
+        #expect(model.setupFlow?.network === model.network)
+        let ready = try Rig().model()
+        ready.beginRecovery()
+        #expect(ready.recoveryFlow?.network === ready.network)
+    }
+
+    @Test func savingAddressesSyncsAnOpenJournal() async throws {
+        var rig = try Rig()
+        rig.config.deviceId = "0123456789abcdef0123456789abcdef"
+        let log = AddressLog()
+        let model = homeModel(rig, log: log)
+        await model.unlock()
+        await model.syncTask?.value
+        #expect(log.urls.last == away)
+        let before = model.syncTask
+        let addresses = try #require(model.makeAddressesModel())
+        addresses.serverHome = "http://journal.local:8097"
+        #expect(await addresses.save() == .saved)
+        let sync = try #require(model.syncTask)
+        #expect(sync != before)
+        await sync.value
+        #expect(log.urls.last == home)
+        #expect(model.syncNote == nil)
+    }
+
+    @Test func becomingActiveProvesAgain() async throws {
+        var rig = try Rig()
+        rig.config.serverHomeURL = home
+        rig.config.deviceId = "0123456789abcdef0123456789abcdef"
+        let log = AddressLog()
+        let model = homeModel(rig, log: log)
+        await model.unlock()
+        await model.syncTask?.value
+        #expect(log.urls.last == home)
+        // A short trip to the background keeps the journal open, but the iPhone may be on another network now.
+        log.proven = false
+        model.scenePhase(.background)
+        rig.clock.advance(5)
+        model.scenePhase(.active)
+        #expect(model.screen == .journal)
+        #expect(await model.serverSelector?.lastChoice == nil)
+        await model.refresh()
+        #expect(log.urls.last == away)
+    }
+
+    @Test func addressesSheetShowsTheStoredAddresses() async throws {
+        var rig = try Rig()
+        rig.config.serverHomeURL = home
+        let model = homeModel(rig, log: AddressLog())
+        let addresses = try #require(model.makeAddressesModel())
+        #expect(addresses.serverAway == away)
+        #expect(addresses.immichAway == URL(string: "https://immich.example.test"))
+        #expect(addresses.serverHome == "http://journal.local:8097")
+        #expect(addresses.immichHome == "")
+        // Not set up: no sheet.
+        #expect(try Rig(setUp: false).model().makeAddressesModel() == nil)
+    }
+
     @Test func lockAfterIsClamped() {
         #expect(AppModel.clampedLockAfter(.nan) == 60)
         #expect(AppModel.clampedLockAfter(.infinity) == 60)
@@ -407,7 +551,9 @@ struct AppModelTests {
 }
 
 private struct UnauthorizedAPI: JournalAPI {
-    func allChanges(since: Int64) async throws -> (changes: [Change], cursor: Int64, feedId: String) {
+    func allChanges(since: Int64, beforeNextPage: @Sendable () async throws -> Void) async throws
+        -> (changes: [Change], cursor: Int64, feedId: String)
+    {
         throw OpenJournalAPIError.unauthorized
     }
     func putEntry(id: UUID, revision: UInt64, blob: Data) async throws -> PutResult {
@@ -416,7 +562,9 @@ private struct UnauthorizedAPI: JournalAPI {
 }
 
 private struct OfflineAPI: JournalAPI {
-    func allChanges(since: Int64) async throws -> (changes: [Change], cursor: Int64, feedId: String) {
+    func allChanges(since: Int64, beforeNextPage: @Sendable () async throws -> Void) async throws
+        -> (changes: [Change], cursor: Int64, feedId: String)
+    {
         throw URLError(.notConnectedToInternet)
     }
     func putEntry(id: UUID, revision: UInt64, blob: Data) async throws -> PutResult {
@@ -429,7 +577,9 @@ private actor GateAPI: JournalAPI {
     private var isOpen = false
     private(set) var calls = 0
 
-    func allChanges(since: Int64) async throws -> (changes: [Change], cursor: Int64, feedId: String) {
+    func allChanges(since: Int64, beforeNextPage: @Sendable () async throws -> Void) async throws
+        -> (changes: [Change], cursor: Int64, feedId: String)
+    {
         calls += 1
         if !isOpen { await withCheckedContinuation { waiters.append($0) } }
         return ([], since, "00112233445566778899aabbccddeeff")

@@ -11,7 +11,9 @@ actor InMemoryJournalAPI: JournalAPI {
     private var rows: [UUID: Change] = [:]
     private var seq: Int64 = 0
 
-    func allChanges(since: Int64) async throws -> (changes: [Change], cursor: Int64, feedId: String) {
+    func allChanges(since: Int64, beforeNextPage: @Sendable () async throws -> Void) async throws
+        -> (changes: [Change], cursor: Int64, feedId: String)
+    {
         let changes = rows.values.filter { $0.seq > since }.sorted { $0.seq < $1.seq }
         return (changes, changes.last?.seq ?? since, Self.feedId)
     }

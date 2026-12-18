@@ -20,6 +20,11 @@ private let e2eURL = ProcessInfo.processInfo.environment["OJ_E2E_URL"]
         #expect(pair.deviceId.count == 32)
         let client = OpenJournalClient(baseURL: url, token: pair.token)
 
+        // The server proves it is this device's own without the token; a proof for another token or device fails.
+        #expect(await ProofProbe.openJournal(deviceId: pair.deviceId, token: pair.token)(url))
+        #expect(!(await ProofProbe.openJournal(deviceId: pair.deviceId, token: "not-the-token")(url)))
+        #expect(!(await ProofProbe.openJournal(deviceId: String(repeating: "0", count: 32), token: pair.token)(url)))
+
         #expect(try await client.keyring() == nil)
         let key = JournalKey.generate()
         let keyring = try Keyring.wrap(key, with: RecoveryKey.generate())

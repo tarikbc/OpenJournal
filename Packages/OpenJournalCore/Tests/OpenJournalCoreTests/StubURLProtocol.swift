@@ -12,11 +12,28 @@ struct RecordedRequest: Sendable {
     }
 }
 
-/// A canned response. `json` is a convenience for JSON bodies.
+/// A canned response. `json` is a convenience for JSON bodies. `failure` fails the request in transport instead.
 struct StubResponse: Sendable {
     var status: Int
     var headers: [String: String] = [:]
     var body: Data = Data()
+    var error: URLError?
+    var redirect: URL?
+    /// The URL the response reports, when it differs from the request URL (CFNetwork lowercases the host).
+    var responseURL: URL?
+
+    /// A redirect (307 by default) to `url`, with the same method, headers and body.
+    static func redirect(to url: URL, status: Int = 307) -> StubResponse {
+        var response = StubResponse(status: status, headers: ["Location": url.absoluteString])
+        response.redirect = url
+        return response
+    }
+
+    static func failure(_ code: URLError.Code) -> StubResponse {
+        var response = StubResponse(status: 0)
+        response.error = URLError(code)
+        return response
+    }
 
     init(status: Int, headers: [String: String] = [:], body: Data = Data()) {
         self.status = status
@@ -67,8 +84,20 @@ final class StubURLProtocol: URLProtocol, @unchecked Sendable {
         let handler = Self.handler
         Self.lock.unlock()
         let response = handler?(record) ?? StubResponse(status: 500)
+        if let error = response.error {
+            client?.urlProtocol(self, didFailWithError: error)
+            return
+        }
         let http = HTTPURLResponse(
-            url: record.url, statusCode: response.status, httpVersion: "HTTP/1.1", headerFields: response.headers)!
+            url: response.responseURL ?? record.url, statusCode: response.status, httpVersion: "HTTP/1.1",
+            headerFields: response.headers)!
+        if let target = response.redirect {
+            var next = request
+            next.url = target
+            if next.httpBody == nil, !record.body.isEmpty { next.httpBody = record.body }
+            // The loading system asks the task's delegate. A refused redirect ends with this 3xx response.
+            client?.urlProtocol(self, wasRedirectedTo: next, redirectResponse: http)
+        }
         client?.urlProtocol(self, didReceive: http, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: response.body)
         client?.urlProtocolDidFinishLoading(self)

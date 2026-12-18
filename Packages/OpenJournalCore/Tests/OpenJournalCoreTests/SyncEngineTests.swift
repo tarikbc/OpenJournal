@@ -987,10 +987,12 @@ actor CallLog: JournalAPI {
     /// Every put of `id` throws `error` without reaching the server.
     func refusePuts(of id: UUID, with error: OpenJournalAPIError) { refusals[id] = error }
 
-    func allChanges(since: Int64) async throws -> (changes: [Change], cursor: Int64, feedId: String) {
+    func allChanges(since: Int64, beforeNextPage: @Sendable () async throws -> Void) async throws
+        -> (changes: [Change], cursor: Int64, feedId: String)
+    {
         begin("pull")
         defer { inFlight -= 1 }
-        return try await inner.allChanges(since: since)
+        return try await inner.allChanges(since: since, beforeNextPage: beforeNextPage)
     }
 
     func putEntry(id: UUID, revision: UInt64, blob: Data) async throws -> PutResult {
@@ -1063,13 +1065,15 @@ private actor HoldPullAPI: JournalAPI {
         self.release = release
     }
 
-    func allChanges(since: Int64) async throws -> (changes: [Change], cursor: Int64, feedId: String) {
+    func allChanges(since: Int64, beforeNextPage: @Sendable () async throws -> Void) async throws
+        -> (changes: [Change], cursor: Int64, feedId: String)
+    {
         if !held {
             held = true
             await entered.open()
             await release.wait()
         }
-        return try await inner.allChanges(since: since)
+        return try await inner.allChanges(since: since, beforeNextPage: beforeNextPage)
     }
 
     func putEntry(id: UUID, revision: UInt64, blob: Data) async throws -> PutResult {

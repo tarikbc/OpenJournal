@@ -29,6 +29,10 @@ targets:
       properties:
         CFBundleDisplayName: OpenJournal
         NSFaceIDUsageDescription: OpenJournal uses Face ID to unlock your journal.
+        NSLocalNetworkUsageDescription: OpenJournal connects to your server and Immich on your home network.
+        # Plain HTTP only to local hosts (.local names, private IPs): the home addresses. All else keeps ATS defaults.
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait

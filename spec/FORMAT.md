@@ -135,12 +135,12 @@ A delete is a new revision whose payload is a tombstone:
 
 Base path `/v1`. All bodies are JSON (UTF-8) except attachments. Byte arrays (`blob`, `wrapped`) are base64 strings (standard alphabet, with `=` padding).
 
-Every `/v1/` path needs `Authorization: Bearer <token>`, except `GET /v1/health` and `POST /v1/pair`.
+Every `/v1/` path needs `Authorization: Bearer <token>`, except `GET /v1/health`, `POST /v1/pair` and `POST /v1/proof`.
 A missing or unknown token gives `401 {"error":"unauthorized"}`.
 
 Errors from the handlers are `{"error":"<code>"}` with these codes:
 `bad_request` (400), `unauthorized` (401), `invalid_invite` (403), `not_found` (404), `conflict` (409), `exists` (409),
-`too_large` (413), `pairing_locked` (429), `internal` (500).
+`too_large` (413), `pairing_locked` (429), `rate_limited` (429), `internal` (500).
 
 Two cases are not JSON. An unregistered path gives text/plain `404 page not found`.
 A registered path with the wrong method gives text/plain `405 Method Not Allowed`.
@@ -165,6 +165,39 @@ Success: `201 {"deviceId":"…","token":"…"}`. `deviceId` is 32 lowercase hex 
 Wrong, used or expired code: `403 invalid_invite`.
 After 10 failed attempts in one hour: `429 pairing_locked`. A new CLI invite clears the lock.
 An invite is single-use and valid for 24 hours.
+
+### POST /v1/proof
+
+No auth. A paired device uses it to check that a host is its own server before it sends its token there (the app's
+home address can be plain HTTP on the local network, where a `.local` name can be spoofed). The device must not send
+`Authorization` with this request.
+
+Request: `{"deviceId":"<32 lowercase hex>","nonce":"<32 lowercase hex>"}`. The device makes the nonce from 16 random
+bytes for each check.
+Success: `200 {"proof":"<base64>"}`, where proof is
+`HMAC-SHA256(key = SHA-256(UTF-8 token), message = "openjournal-proof-v1|" + host + "|" + nonce + "|" + deviceId)`.
+The key is the token hash the server stored at pairing; the device computes it from the token it holds, and compares
+the proof in constant time. `host` binds the proof to the address the device asked: the server uses its `Host`
+header, lowercased, without the scheme's default port (`:80`, or `:443` over TLS); the device uses its home address
+the same way (lowercase host, IPv6 in brackets, port unless it is the default), for example `homeserver.local:8097`.
+A proof made under another name (after a redirect, or through the away address) never verifies.
+The device follows no redirect for this request and accepts an answer only from the exact URL it asked.
+Only a valid proof makes a host usable; any other answer, or none, means "not my server".
+Every request that carries the token (or the Immich API key) refuses redirects to another scheme, host or port, so
+the credential never follows a redirect off the address it was meant for.
+An unknown or revoked device, and any malformed request (not JSON, a missing field, a wrong length or case, a body
+over 1024 bytes), gives the same `404 not_found`, with no detail.
+Only failed proof requests (the `404` cases) count toward a limit: each client (an IPv4 address, or an IPv6 `/64`)
+may fail 30 times in a minute; after that, every proof request from it gets `429 rate_limited` until its minute ends.
+Good proofs never count, so devices behind one proxy address do not use up each other's budget. The server tracks at
+most 4096 clients; when that is full and no client's minute has ended, new clients get `429 rate_limited`. The
+pairing lock does not apply.
+The database, its snapshots and its backups are secrets: a stored token hash is the proof key, so anyone who holds
+one can pass the proof for that device (and then receive its token in cleartext on a spoofed home address). After a
+leak of any of them, revoke the devices and pair them again.
+Residual risk: over plain HTTP the proof cannot be bound to the connection, so a fake host that can reach the real
+server could relay the nonce to it and pass the answer back. The real server must therefore be reachable only from
+networks the owner trusts (here, the home LAN and the owner's Meshnet).
 
 Pairings live in the server database. A server restored from a snapshot drops every pairing made after that snapshot:
 those devices get `401 unauthorized` and must pair again with a new invite. The device keeps its local entries; the
