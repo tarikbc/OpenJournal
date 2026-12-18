@@ -284,8 +284,8 @@ public struct Matcher: Sendable {
             guard !c.isTrashed, c.type == wantedType else { return false }
             if c.type == .video, motionParts.contains(c.id) { return false }
             guard aspectAgrees(info: info, c) else { return false }
-            if wantsVideo, let a = exportDuration, a > 0, let b = c.duration, b > 0,
-                abs(a - Double(b)) > 1
+            if wantsVideo, let a = exportDuration, a > 0, let b = c.durationSeconds, b > 0,
+                abs(a - b) > 1
             {
                 return false
             }
@@ -529,4 +529,9 @@ public struct Matcher: Sendable {
         return [-1, 0, 1].compactMap { utc.date(byAdding: .day, value: $0, to: start) }
             .map(formatDay)
     }
+}
+
+extension ImmichAsset {
+    /// Immich returns video length in milliseconds. The export probe reports seconds.
+    var durationSeconds: Double? { duration.map { Double($0) / 1000 } }
 }

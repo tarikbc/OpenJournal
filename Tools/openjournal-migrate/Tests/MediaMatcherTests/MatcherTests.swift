@@ -225,9 +225,18 @@ func todaySource(_ a: [ImmichAsset]) -> FakeSource { FakeSource([dayString: a]) 
     @Test func videoDurationMustAgree() async throws {
         var h = Harness()
         let v = h.asset("v", kind: .video, ext: "mov", info: MediaInfo(isVideo: true, width: 4000, height: 3000, duration: 10.4))
-        let ok = try await h.run([h.entry([v])], source: todaySource([immich("V1", type: "VIDEO", duration: 11)]), comparer: FakeComparer())
+        let ok = try await h.run([h.entry([v])], source: todaySource([immich("V1", type: "VIDEO", duration: 11000)]), comparer: FakeComparer())
         #expect(ok[0].status == .matched)
-        let bad = try await h.run([h.entry([v])], source: todaySource([immich("V2", type: "VIDEO", duration: 20)]), comparer: FakeComparer(["V2": 0]))
+        let bad = try await h.run([h.entry([v])], source: todaySource([immich("V2", type: "VIDEO", duration: 20000)]), comparer: FakeComparer(["V2": 0]))
+        #expect(bad[0].status == .unmatched)
+    }
+
+    @Test func immichDurationIsMilliseconds() async throws {
+        var h = Harness()
+        let v = h.asset("v", kind: .video, ext: "mov", info: MediaInfo(isVideo: true, width: 4000, height: 3000, duration: 1.4))
+        let ok = try await h.run([h.entry([v])], source: todaySource([immich("V1", type: "VIDEO", duration: 1365)]), comparer: FakeComparer())
+        #expect(ok[0].status == .matched)
+        let bad = try await h.run([h.entry([v])], source: todaySource([immich("V2", type: "VIDEO", duration: 4352)]), comparer: FakeComparer(["V2": 0]))
         #expect(bad[0].status == .unmatched)
     }
 
@@ -237,7 +246,7 @@ func todaySource(_ a: [ImmichAsset]) -> FakeSource { FakeSource([dayString: a]) 
         let r = try await h.run([h.entry([a])], source: todaySource([immich("V1", type: "VIDEO")]), comparer: FakeComparer(["V1": 0]))
         #expect(r[0].status == .unmatched)
         let tp = h.asset("tp", kind: .thirdPartyMedia, ext: "mov", info: MediaInfo(isVideo: true, width: 4000, height: 3000, duration: 5))
-        let r2 = try await h.run([h.entry([tp])], source: todaySource([immich("V1", type: "VIDEO", duration: 5)]), comparer: FakeComparer())
+        let r2 = try await h.run([h.entry([tp])], source: todaySource([immich("V1", type: "VIDEO", duration: 5000)]), comparer: FakeComparer())
         #expect(r2[0].status == .matched && r2[0].immichAssetId == "V1")
     }
 
@@ -438,7 +447,7 @@ func todaySource(_ a: [ImmichAsset]) -> FakeSource { FakeSource([dayString: a]) 
     @Test func liveMotionVideoIsDropped() async throws {
         var h = Harness()
         let v = h.asset("v", kind: .video, ext: "mov", info: MediaInfo(isVideo: true, width: 4000, height: 3000, duration: 3))
-        let src = todaySource([immich("P", motion: "M"), immich("M", type: "VIDEO", duration: 3)])
+        let src = todaySource([immich("P", motion: "M"), immich("M", type: "VIDEO", duration: 3000)])
         let cmp = FakeComparer(["M": 0])
         let r = try await h.run([h.entry([v])], source: src, comparer: cmp)
         #expect(r[0].status == .unmatched)
