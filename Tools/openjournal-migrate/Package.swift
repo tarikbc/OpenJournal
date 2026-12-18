@@ -14,7 +14,12 @@ let package = Package(
     ],
     targets: [
         .target(name: "AppleJournalExport"),
-        .target(name: "MediaMatcher", dependencies: ["AppleJournalExport"]),
+        .target(
+            name: "MediaMatcher",
+            dependencies: [
+                "AppleJournalExport",
+                .product(name: "OpenJournalCore", package: "OpenJournalCore"),
+            ]),
         .executableTarget(
             name: "openjournal-migrate",
             dependencies: [
@@ -28,7 +33,12 @@ let package = Package(
                 .product(name: "OpenJournalCore", package: "OpenJournalCore"),
             ],
             resources: [.copy("Fixtures")]),
-        .testTarget(name: "MediaMatcherTests", dependencies: ["MediaMatcher"]),
+        .testTarget(
+            name: "MediaMatcherTests",
+            dependencies: [
+                "MediaMatcher", "AppleJournalExport",
+                .product(name: "OpenJournalCore", package: "OpenJournalCore"),
+            ]),
     ],
     swiftLanguageModes: [.v6]
 )

@@ -1,0 +1,317 @@
+import AppleJournalExport
+import Foundation
+import OpenJournalCore
+import Testing
+
+@testable import MediaMatcher
+
+// MARK: Fakes
+
+final class FakeSource: CandidateSource, @unchecked Sendable {
+    private let lock = NSLock()
+    private var byDay: [String: [ImmichAsset]]
+    private(set) var calls: [String] = []
+    init(_ byDay: [String: [ImmichAsset]]) { self.byDay = byDay }
+    func assets(day: String) async throws -> [ImmichAsset] {
+        lock.withLock { calls.append(day) }
+        return byDay[day] ?? []
+    }
+}
+
+final class FakeComparer: PictureComparer, @unchecked Sendable {
+    private let lock = NSLock()
+    /// Distance by Immich asset id; optional override by "file|id".
+    var table: [String: Float]
+    private(set) var calls: [String] = []
+    init(_ table: [String: Float] = [:]) { self.table = table }
+    func distance(exportFile: URL, immichAssetId: String) async throws -> Float {
+        lock.withLock { calls.append("\(exportFile.lastPathComponent)|\(immichAssetId)") }
+        return table["\(exportFile.lastPathComponent)|\(immichAssetId)"] ?? table[immichAssetId]
+            ?? 0.99
+    }
+}
+
+let base = Date(timeIntervalSince1970: 1_796_990_400)  // 2026-12-11T12:00:00Z
+let dayString = "2026-12-11"
+
+func immich(
+    _ id: String, at date: Date = base, type: String = "IMAGE", w: Int = 4000, h: Int = 3000,
+    duration: Int? = nil, trashed: Bool = false
+) -> ImmichAsset {
+    let f = ISO8601DateFormatter()
+    f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    var json: [String: Any] = [
+        "id": id, "type": type, "localDateTime": f.string(from: date),
+        "fileCreatedAt": f.string(from: date), "checksum": "x", "width": w, "height": h,
+        "isTrashed": trashed,
+    ]
+    if let duration { json["duration"] = duration }
+    let data = try! JSONSerialization.data(withJSONObject: json)
+    return try! JSONDecoder().decode(ImmichAsset.self, from: data)
+}
+
+struct Harness {
+    let folder: URL
+    var infos: [String: MediaInfo] = [:]
+    init() {
+        folder = FileManager.default.temporaryDirectory.appendingPathComponent(
+            "matcher-\(UUID().uuidString)")
+        try! FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    }
+
+    /// Creates the file and returns an asset. `bytes` decides the file hash.
+    mutating func asset(
+        _ id: String, kind: AssetKind = .photo, date: Date? = base, ext: String = "heic",
+        bytes: String? = nil, info: MediaInfo? = nil, create: Bool = true
+    ) -> ExportAsset {
+        let name = "\(id).\(ext)"
+        if create { try! Data((bytes ?? id).utf8).write(to: folder.appendingPathComponent(name)) }
+        infos[name] =
+            info ?? MediaInfo(isVideo: kind == .video, width: 4000, height: 3000, duration: kind == .video ? 10 : nil)
+        return ExportAsset(
+            id: id, kind: kind, file: name, sidecar: date.map { Sidecar(date: $0) })
+    }
+
+    func entry(_ assets: [ExportAsset]) -> ExportEntry { entry("2026-12-11.html", assets) }
+    func entry(_ file: String, _ assets: [ExportAsset]) -> ExportEntry {
+        ExportEntry(sourceFile: file, day: dayString, title: nil, assets: assets)
+    }
+
+    func run(
+        _ entries: [ExportEntry], source: FakeSource, comparer: FakeComparer,
+        already: [String: MatchResult] = [:], config: MatcherConfig = MatcherConfig()
+    ) async throws -> [MatchResult] {
+        let infos = self.infos
+        return try await Matcher(source: source, comparer: comparer, config: config).match(
+            entries, exportFolder: folder,
+            probe: { url in
+                guard let i = infos[url.lastPathComponent] else {
+                    throw MediaProbeError.unreadable(url.lastPathComponent)
+                }
+                return i
+            }, already: already)
+    }
+}
+
+func todaySource(_ a: [ImmichAsset]) -> FakeSource { FakeSource([dayString: a]) }
+
+// MARK: Tests
+
+@Suite struct MatcherTests {
+    @Test func exactTimeIsMatched() async throws {
+        var h = Harness()
+        let a = h.asset("a")
+        let cmp = FakeComparer()
+        let r = try await h.run([h.entry([a])], source: todaySource([immich("I1")]), comparer: cmp)
+        #expect(r.count == 1)
+        #expect(r[0].status == .matched)
+        #expect(r[0].immichAssetId == "I1")
+        #expect(r[0].method == .time)
+        #expect(cmp.calls.isEmpty)
+    }
+
+    @Test func timeToleranceIsTwoSeconds() async throws {
+        var h = Harness()
+        let a = h.asset("a"), b = h.asset("b")
+        let src = todaySource([
+            immich("In", at: base.addingTimeInterval(2)),
+        ])
+        let r1 = try await h.run([h.entry([a])], source: src, comparer: FakeComparer())
+        #expect(r1[0].status == .matched && r1[0].method == .time)
+
+        let far = todaySource([immich("If", at: base.addingTimeInterval(2.5))])
+        let cmp = FakeComparer(["If": 0.9])
+        let r2 = try await h.run([h.entry([b])], source: far, comparer: cmp)
+        #expect(r2[0].status == .unmatched)  // not a time match; picture is too different
+        #expect(cmp.calls.count == 1)
+    }
+
+    @Test func burstNeedsPictureOrReview() async throws {
+        var h = Harness()
+        let a = h.asset("a")
+        let src = { todaySource([immich("I1", at: base), immich("I2", at: base.addingTimeInterval(0.5)), immich("I3", at: base.addingTimeInterval(1))]) }
+        // Clear winner.
+        let r1 = try await h.run([h.entry([a])], source: src(), comparer: FakeComparer(["I1": 0.5, "I2": 0.1, "I3": 0.4]))
+        #expect(r1[0].status == .matched && r1[0].method == .timeAndPicture)
+        #expect(r1[0].immichAssetId == "I2")
+        #expect(r1[0].distance == 0.1)
+        // Too close to the second.
+        let r2 = try await h.run([h.entry([a])], source: src(), comparer: FakeComparer(["I1": 0.10, "I2": 0.13, "I3": 0.9]))
+        #expect(r2[0].status == .review)
+        #expect(r2[0].candidates == ["I1", "I2", "I3"])
+        // Best too far.
+        let r3 = try await h.run([h.entry([a])], source: src(), comparer: FakeComparer(["I1": 0.5, "I2": 0.7, "I3": 0.9]))
+        #expect(r3[0].status == .review)
+        #expect(r3[0].candidates.first == "I1")
+    }
+
+    @Test func noDateUsesDayAndPicture() async throws {
+        var h = Harness()
+        let a = h.asset("a", date: nil)
+        let src = FakeSource([
+            "2026-12-10": [immich("I0", at: base.addingTimeInterval(-86400))],
+            dayString: [immich("I1"), immich("I2")],
+        ])
+        let r = try await h.run([h.entry([a])], source: src, comparer: FakeComparer(["I0": 0.8, "I1": 0.9, "I2": 0.1]))
+        #expect(r[0].status == .matched && r[0].method == .picture)
+        #expect(r[0].immichAssetId == "I2")
+        #expect(r[0].note == "no sidecar date")
+        #expect(Set(src.calls) == ["2026-12-10", "2026-12-11", "2026-12-12"])
+    }
+
+    @Test func weakSimilarityIsUnmatched() async throws {
+        var h = Harness()
+        let a = h.asset("a", date: nil), b = h.asset("b", date: nil)
+        let weak = try await h.run([h.entry([a])], source: todaySource([immich("I1")]), comparer: FakeComparer(["I1": 0.8]))
+        #expect(weak[0].status == .unmatched)
+        #expect(weak[0].immichAssetId == nil)
+        let mid = try await h.run([h.entry([b])], source: todaySource([immich("I1")]), comparer: FakeComparer(["I1": 0.5]))
+        #expect(mid[0].status == .review)
+        #expect(mid[0].candidates == ["I1"])
+    }
+
+    @Test func aspectAcceptsRotation() async throws {
+        var h = Harness()
+        let a = h.asset("a", info: MediaInfo(isVideo: false, width: 3000, height: 4000, duration: nil))
+        let rotated = immich("I1", w: 4000, h: 3000)
+        let r = try await h.run([h.entry([a])], source: todaySource([rotated]), comparer: FakeComparer())
+        #expect(r[0].status == .matched)
+        // A different shape never matches.
+        let b = h.asset("b")
+        let square = immich("I2", w: 3000, h: 3000)
+        let r2 = try await h.run([h.entry([b])], source: todaySource([square]), comparer: FakeComparer(["I2": 0]))
+        #expect(r2[0].status == .unmatched)
+    }
+
+    @Test func videoDurationMustAgree() async throws {
+        var h = Harness()
+        let v = h.asset("v", kind: .video, ext: "mov", info: MediaInfo(isVideo: true, width: 4000, height: 3000, duration: 10.4))
+        let ok = try await h.run([h.entry([v])], source: todaySource([immich("V1", type: "VIDEO", duration: 11)]), comparer: FakeComparer())
+        #expect(ok[0].status == .matched)
+        let bad = try await h.run([h.entry([v])], source: todaySource([immich("V2", type: "VIDEO", duration: 20)]), comparer: FakeComparer(["V2": 0]))
+        #expect(bad[0].status == .unmatched)
+    }
+
+    @Test func typeMustAgree() async throws {
+        var h = Harness()
+        let a = h.asset("a")
+        let r = try await h.run([h.entry([a])], source: todaySource([immich("V1", type: "VIDEO")]), comparer: FakeComparer(["V1": 0]))
+        #expect(r[0].status == .unmatched)
+        let tp = h.asset("tp", kind: .thirdPartyMedia, ext: "mov", info: MediaInfo(isVideo: true, width: 4000, height: 3000, duration: 5))
+        let r2 = try await h.run([h.entry([tp])], source: todaySource([immich("V1", type: "VIDEO", duration: 5)]), comparer: FakeComparer())
+        #expect(r2[0].status == .matched && r2[0].immichAssetId == "V1")
+    }
+
+    @Test func oneAssetOneMatch() async throws {
+        var h = Harness()
+        let a = h.asset("a", date: base.addingTimeInterval(0.2))
+        let b = h.asset("b", date: base.addingTimeInterval(1.5))
+        let src = todaySource([immich("I1")])
+        let r = try await h.run([h.entry([a, b])], source: src, comparer: FakeComparer())
+        #expect(r[0].status == .matched && r[0].immichAssetId == "I1")
+        #expect(r[1].status == .review)
+        #expect(r[1].immichAssetId == nil)
+        #expect(r[1].candidates == ["I1"])
+    }
+
+    @Test func identicalFilesMayShareAnAsset() async throws {
+        var h = Harness()
+        let a = h.asset("a", bytes: "same"), b = h.asset("b", bytes: "same")
+        let r = try await h.run([h.entry([a, b])], source: todaySource([immich("I1")]), comparer: FakeComparer())
+        #expect(r.map(\.status) == [.matched, .matched])
+        #expect(r.map(\.immichAssetId) == ["I1", "I1"])
+    }
+
+    @Test func nonMatchableKindsAreSkipped() async throws {
+        var h = Harness()
+        let m = h.asset("m", kind: .multiPinMap, ext: "png")
+        let pdf = h.asset("p", kind: .thirdPartyMedia, ext: "pdf")
+        let src = todaySource([immich("I1")])
+        let cmp = FakeComparer()
+        let r = try await h.run([h.entry([m, pdf])], source: src, comparer: cmp)
+        #expect(r.map(\.status) == [.skipped, .skipped])
+        #expect(src.calls.isEmpty && cmp.calls.isEmpty)
+    }
+
+    @Test func missingFileIsUnmatched() async throws {
+        var h = Harness()
+        let a = h.asset("a", create: false)
+        let r = try await h.run([h.entry([a])], source: todaySource([immich("I1")]), comparer: FakeComparer())
+        #expect(r[0].status == .unmatched)
+        #expect(r[0].note == "missing file")
+    }
+
+    @Test func probeFailureIsUnmatched() async throws {
+        var h = Harness()
+        let a = h.asset("a")
+        h.infos.removeAll()
+        let r = try await h.run([h.entry([a])], source: todaySource([immich("I1")]), comparer: FakeComparer())
+        #expect(r[0].status == .unmatched)
+        #expect(r[0].note?.hasPrefix("probe failed: ") == true)
+    }
+
+    @Test func previousResultsAreReused() async throws {
+        var h = Harness()
+        let a = h.asset("a"), b = h.asset("b"), c = h.asset("c")
+        let file = "2026-12-11.html"
+        func prev(_ id: String, _ s: MatchStatus) -> MatchResult {
+            MatchResult(entryFile: file, assetId: id, status: s, immichAssetId: s == .matched ? "OLD" : nil, method: s == .matched ? .picture : nil, candidates: s == .review ? ["Z"] : [])
+        }
+        let already = [
+            Matcher.key(entryFile: file, assetId: "a"): prev("a", .matched),
+            Matcher.key(entryFile: file, assetId: "b"): prev("b", .review),
+            Matcher.key(entryFile: file, assetId: "c"): prev("c", .unmatched),
+        ]
+        let src = todaySource([immich("I1")])
+        let cmp = FakeComparer()
+        let r = try await h.run([h.entry([a, b, c])], source: src, comparer: cmp, already: already)
+        #expect(r == [prev("a", .matched), prev("b", .review), prev("c", .unmatched)])
+        #expect(src.calls.isEmpty && cmp.calls.isEmpty)
+    }
+
+    @Test func filtersRunBeforeComparison() async throws {
+        var h = Harness()
+        let a = h.asset("a", date: nil)
+        let src = todaySource([
+            immich("Vid", type: "VIDEO"), immich("Sq", w: 3000, h: 3000),
+            immich("Tr", trashed: true), immich("Ok"),
+        ])
+        let cmp = FakeComparer(["Ok": 0.1])
+        let r = try await h.run([h.entry([a])], source: src, comparer: cmp)
+        #expect(cmp.calls == ["a.heic|Ok"])
+        #expect(r[0].immichAssetId == "Ok")
+    }
+
+    @Test func trashedAssetsIgnored() async throws {
+        var h = Harness()
+        let a = h.asset("a")
+        let r = try await h.run([h.entry([a])], source: todaySource([immich("T", trashed: true)]), comparer: FakeComparer(["T": 0]))
+        #expect(r[0].status == .unmatched)
+    }
+
+    @Test func eachPairComparedOnce() async throws {
+        var h = Harness()
+        let a = h.asset("a", date: nil)
+        let e1 = h.entry("2026-12-11.html", [a]), e2 = h.entry("2026-12-11b.html", [a])
+        let cmp = FakeComparer(["I1": 0.1, "I2": 0.9])
+        _ = try await h.run([e1, e2], source: todaySource([immich("I1"), immich("I2")]), comparer: cmp)
+        #expect(cmp.calls.count == 2)
+    }
+
+    @Test func sourceCalledOncePerDay() async throws {
+        var h = Harness()
+        let a = h.asset("a"), b = h.asset("b", date: base.addingTimeInterval(60))
+        let src = todaySource([immich("I1"), immich("I2", at: base.addingTimeInterval(60))])
+        _ = try await h.run([h.entry([a]), h.entry("2026-12-11b.html", [b])], source: src, comparer: FakeComparer())
+        #expect(src.calls == [dayString])
+    }
+
+    @Test func resultOrderFollowsEntries() async throws {
+        var h = Harness()
+        let a = h.asset("a"), b = h.asset("b", kind: .link, ext: "png"), c = h.asset("c", date: base.addingTimeInterval(30))
+        let src = todaySource([immich("I1"), immich("I3", at: base.addingTimeInterval(30))])
+        let r = try await h.run([h.entry([a, b]), h.entry("2026-12-11b.html", [c])], source: src, comparer: FakeComparer())
+        #expect(r.map(\.assetId) == ["a", "b", "c"])
+        #expect(r.map(\.status) == [.matched, .skipped, .matched])
+    }
+}
