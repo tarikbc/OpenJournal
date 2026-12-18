@@ -305,6 +305,107 @@ struct JournalRepositoryTests {
         }
     }
 
+    @Test func saveUpdatesEntriesInPlace() async throws {
+        try await withMainLab { lab in
+            let a = try lab.device()
+            let r = repo(lab, a)
+            var saved: [Entry] = []
+            for n in 0..<30 {
+                let day = String(format: "2026-11-%02d", n % 28 + 1)
+                let new = draft("entry \(n)", day: day, created: 1_797_000_000 + Double(n))
+                saved.append(try await r.save(new, original: nil))
+            }
+            #expect(await r.sync() == nil)
+            #expect(r.unsyncedIDs.isEmpty)
+            let reads = await a.store.blobReadCount
+
+            // An edit reads one blob: its own, to compare with the original. It moves to its new day.
+            let shown = try #require(r.entries.first { $0.id == saved[5].id })
+            var edited = shown
+            edited.body = "edited"
+            edited.day = "2026-12-31"
+            let stored = try await r.save(edited, original: shown)
+            #expect(await a.store.blobReadCount == reads + 1)
+            #expect(r.entries.first == stored)
+            // A new entry reads no blob; a delete reads only its own.
+            let added = try await r.save(draft("new", day: "2026-11-15", created: 1_797_100_000), original: nil)
+            #expect(await a.store.blobReadCount == reads + 1)
+            try await r.delete(try #require(r.entries.first { $0.id == saved[0].id }))
+            #expect(await a.store.blobReadCount == reads + 2)
+            // A stale edit makes a copy; the original stays.
+            let copy = try await r.save(edited, original: shown)
+            #expect(copy.conflictOf == stored.id)
+            #expect(await a.store.blobReadCount == reads + 3)
+
+            // What is shown is what a full load reads.
+            let entries = r.entries
+            let unsynced = r.unsyncedIDs
+            #expect(entries.count == 31)
+            #expect(unsynced == [stored.id, added.id, saved[0].id, copy.id])
+            try await r.load()
+            #expect(r.entries == entries)
+            #expect(r.unsyncedIDs == unsynced)
+            #expect(r.unreadableCount == 0)
+        }
+    }
+
+    @Test func staleLoadIsDropped() async throws {
+        try await withMainLab { lab in
+            let a = try lab.device()
+            let b = try lab.device()
+            let r = repo(lab, a)
+            let first = try await r.save(draft("first"), original: nil)
+            let fromB = UUID()
+            try await lab.write(fromB, "from B", on: b)
+            _ = try await b.engine.sync(key: lab.key)
+
+            // An older load reads the store (only `first`), then waits before it shows what it read.
+            let latch = Latch()
+            r.afterLoadRead = { await latch.hold() }
+            let older = Task { try await r.load() }
+            #expect(await latch.waitUntilHeld())
+            r.afterLoadRead = nil
+            // Meanwhile A pulls B's entry and pushes its own, a newer load shows that, and a save follows.
+            _ = try await a.engine.sync(key: lab.key)
+            try await r.load()
+            let second = try await r.save(draft("second", created: 1_797_516_400), original: nil)
+
+            latch.release()
+            try await older.value
+
+            #expect(Set(r.entries.map(\.id)) == [first.id, fromB, second.id])
+            #expect(r.unsyncedIDs == [second.id])
+        }
+    }
+
+    @Test func loadKeepsSaveMadeDuringIt() async throws {
+        try await withMainLab { lab in
+            let a = try lab.device()
+            let b = try lab.device()
+            let r = repo(lab, a)
+            let first = try await r.save(draft("first"), original: nil)
+            let fromB = UUID()
+            try await lab.write(fromB, "from B", on: b)
+            _ = try await b.engine.sync(key: lab.key)
+            _ = try await a.engine.sync(key: lab.key)
+
+            // A load reads B's entry, then waits; a save lands before it shows what it read.
+            let latch = Latch()
+            r.afterLoadRead = { await latch.hold() }
+            let load = Task { try await r.load() }
+            #expect(await latch.waitUntilHeld())
+            r.afterLoadRead = nil
+            let second = try await r.save(draft("second", created: 1_797_516_400), original: nil)
+
+            latch.release()
+            try await load.value
+
+            // The load shows B's entry, and the save stays.
+            #expect(Set(r.entries.map(\.id)) == [first.id, fromB, second.id])
+            #expect(r.unsyncedIDs == [second.id])
+        }
+    }
+
     @Test func saveOfExistingIdWithoutOriginalThrows() async throws {
         try await withMainLab { lab in
             let a = try lab.device()
@@ -325,5 +426,31 @@ private struct FailingPutAPI: JournalAPI {
     }
     func putEntry(id: UUID, revision: UInt64, blob: Data) async throws -> PutResult {
         throw URLError(.notConnectedToInternet)
+    }
+}
+
+/// Holds `hold()` callers until `release()`.
+@MainActor
+private final class Latch {
+    private var held = false
+    private var waiter: CheckedContinuation<Void, Never>?
+    private var released = false
+
+    func hold() async {
+        held = true
+        if released { return }
+        await withCheckedContinuation { waiter = $0 }
+    }
+
+    /// Polls, so that a broken repository fails the test instead of hanging it.
+    func waitUntilHeld() async -> Bool {
+        for _ in 0..<500 where !held { try? await Task.sleep(for: .milliseconds(10)) }
+        return held
+    }
+
+    func release() {
+        released = true
+        waiter?.resume()
+        waiter = nil
     }
 }

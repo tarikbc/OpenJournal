@@ -55,15 +55,20 @@ public actor OpenJournalClient {
     /// Follows `more` until the feed ends. Every version the server returns is kept, in `seq` order.
     /// Throws `feedChanged` if the feed id changes between pages (a restore during the sync).
     public func allChanges(since: Int64) async throws -> (changes: [Change], cursor: Int64, feedId: String) {
-        var all: [Change] = []
+        let feed = try await changePages(since: since)
+        return (feed.pages.flatMap(\.changes), feed.pages.last?.cursor ?? since, feed.feedId)
+    }
+
+    /// `allChanges(since:)` page by page: every page the server sent, in order. It fetches every page before it
+    /// returns.
+    public func changePages(since: Int64) async throws -> (pages: [ChangesPage], feedId: String) {
+        var pages: [ChangesPage] = []
         var cursor = since
-        var feedId: String?
         while true {
             let page = try await changes(since: cursor)
-            guard feedId == nil || feedId == page.feedId else { throw OpenJournalAPIError.feedChanged }
-            feedId = page.feedId
-            all += page.changes
-            guard page.more else { return (all, page.cursor, page.feedId) }
+            guard pages.first.map({ $0.feedId == page.feedId }) ?? true else { throw OpenJournalAPIError.feedChanged }
+            pages.append(page)
+            guard page.more else { return (pages, page.feedId) }
             // A page with more rows to come must move the cursor, or the loop would never end.
             guard page.cursor > cursor else { throw OpenJournalAPIError.invalidResponse }
             cursor = page.cursor

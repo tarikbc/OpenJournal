@@ -44,9 +44,13 @@ actor FakeJournalServer: JournalAPI {
     // MARK: JournalAPI
 
     func allChanges(since: Int64) async throws -> (changes: [Change], cursor: Int64, feedId: String) {
-        var all: [Change] = []
+        let feed = try await changePages(since: since)
+        return (feed.pages.flatMap(\.changes), feed.pages.last?.cursor ?? since, feed.feedId)
+    }
+
+    func changePages(since: Int64) async throws -> (pages: [ChangesPage], feedId: String) {
+        var pages: [ChangesPage] = []
         var cursor = since
-        var seenFeed: String?
         var pageNumber = 0
         while true {
             pageNumber += 1
@@ -55,10 +59,9 @@ actor FakeJournalServer: JournalAPI {
                 restore(toSeq: pending.toSeq)
             }
             let page = try servePage(since: cursor, number: pageNumber)
-            guard seenFeed == nil || seenFeed == page.feedId else { throw OpenJournalAPIError.feedChanged }
-            seenFeed = page.feedId
-            all += page.changes
-            guard page.more else { return (all, page.cursor, page.feedId) }
+            guard pages.first.map({ $0.feedId == page.feedId }) ?? true else { throw OpenJournalAPIError.feedChanged }
+            pages.append(page)
+            guard page.more else { return (pages, page.feedId) }
             guard page.cursor > cursor else { throw OpenJournalAPIError.invalidResponse }
             cursor = page.cursor
         }
@@ -98,20 +101,13 @@ actor FakeJournalServer: JournalAPI {
         return nil
     }
 
-    private func servePage(since: Int64, number: Int) throws -> ChangesPageValue {
+    private func servePage(since: Int64, number: Int) throws -> ChangesPage {
         if offline { throw URLError(.notConnectedToInternet) }
         if failPage == number { throw URLError(.networkConnectionLost) }
         let rest = rows.values.filter { $0.seq > since }.sorted { $0.seq < $1.seq }
         let page = Array(rest.prefix(pageSize))
-        return ChangesPageValue(
+        return ChangesPage(
             changes: page, cursor: page.last?.seq ?? since, more: rest.count > page.count, feedId: feedId)
-    }
-
-    private struct ChangesPageValue {
-        let changes: [Change]
-        let cursor: Int64
-        let more: Bool
-        let feedId: String
     }
 
     private static func newFeedId() -> String {

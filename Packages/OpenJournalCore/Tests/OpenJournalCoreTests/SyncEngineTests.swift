@@ -574,6 +574,59 @@ struct SyncEngineTests {
         }
     }
 
+    @Test func pullCommitsOncePerPage() async throws {
+        try await withLab { lab in
+            for n in 0..<500 {
+                let id = UUID()
+                let blob = try EntryCipher.seal(.entry(makeEntry(id, "entry \(n)")), id: id, revision: 1, key: lab.key)
+                _ = try await lab.server.putEntry(id: id, revision: 1, blob: blob)
+            }
+            await lab.server.setPageSize(100)
+            let a = try lab.device()
+            let before = await a.store.generation
+
+            let report = try await a.engine.sync(key: lab.key)
+
+            // Five pages: five state writes, each with its page's changes and cursor.
+            #expect(report.pulled == 500)
+            #expect(await a.store.generation - before == 5)
+            #expect(await a.store.ids().count == 500)
+            #expect(await a.store.cursor == 500)
+            #expect(await a.store.feedId == lab.server.feedId)
+        }
+    }
+
+    @Test func pageErrorKeepsCommittedPages() async throws {
+        try await withLab { lab in
+            let a = try lab.device()
+            let b = try lab.device()
+            for n in 0..<2 { try await lab.write(UUID(), "A \(n)", on: a) }
+            _ = try await a.engine.sync(key: lab.key)
+            let y = UUID()
+            try await lab.write(y, "from B", on: b)
+            _ = try await b.engine.sync(key: lab.key)
+            // A pulls again from 0 in pages of two: page 1 holds its own two entries (nothing to write but the
+            // cursor), page 2 holds B's entry, which cannot be stored.
+            try await a.store.resetCursor()
+            await lab.server.setPageSize(2)
+            let entries = a.dir.appendingPathComponent("entries")
+            try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: entries.path)
+            defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: entries.path) }
+
+            await #expect(throws: (any Error).self) { try await a.engine.sync(key: lab.key) }
+
+            // Page 1 and its cursor are stored; nothing of page 2.
+            #expect(await a.store.cursor == 2)
+            #expect(await a.store.record(y) == nil)
+
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: entries.path)
+            let report = try await a.engine.sync(key: lab.key)
+            #expect(report.pulled == 1)
+            #expect(try await lab.text(y, on: a) == "from B")
+            #expect(await a.store.cursor == 3)
+        }
+    }
+
     // MARK: Other rules
 
     @Test func sameRevisionDifferentBlobKeepsBoth() async throws {
