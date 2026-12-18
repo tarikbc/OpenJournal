@@ -27,8 +27,10 @@ enum ReviewCommand {
             say("Warning: the out folder looks synced. It holds private photos; use a local folder.")
         }
         for note in setup.notes { say(note) }
+        // Third-party media are videos only when the probe says so, as in match.
+        let state = await setup.probingVideos()
 
-        let counts = setup.state.counts
+        let counts = state.counts
         guard counts.total > 0 else {
             say("Nothing to review: every match is sure and no day needs a fix.")
             exit(0)
@@ -61,7 +63,7 @@ enum ReviewCommand {
         let url: URL
         do {
             server = try ReviewServer(
-                state: setup.state, out: options.out, pictures: pictures, videoSession: videoSession)
+                state: state, out: options.out, pictures: pictures, videoSession: videoSession)
             url = try await server.start()
         } catch {
             fail("Cannot start the review page: \(error.localizedDescription)", code: 1)

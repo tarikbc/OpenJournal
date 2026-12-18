@@ -17,6 +17,9 @@ struct StubReply: Sendable {
     var delay: TimeInterval = 0
     /// More response headers (they replace the default `Content-Type`).
     var headers: [String: String] = [:]
+    /// Redirect to this URL with `status` (through the URL loading system, so the task's delegate
+    /// is asked whether to follow it).
+    var redirect: URL?
 
     static func json(_ text: String) -> StubReply { StubReply(status: 200, body: Data(text.utf8)) }
 }
@@ -59,6 +62,17 @@ final class StubURLProtocol: URLProtocol, @unchecked Sendable {
         if reply.delay > 0 { Thread.sleep(forTimeInterval: reply.delay) }
         if let code = reply.error {
             client?.urlProtocol(self, didFailWithError: URLError(code))
+            return
+        }
+        if let target = reply.redirect {
+            let http = HTTPURLResponse(
+                url: request.url!, statusCode: reply.status, httpVersion: "HTTP/1.1",
+                headerFields: ["Location": target.absoluteString])!
+            var next = request
+            next.url = target
+            client?.urlProtocol(self, wasRedirectedTo: next, redirectResponse: http)
+            client?.urlProtocol(self, didReceive: http, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocolDidFinishLoading(self)
             return
         }
         let http = HTTPURLResponse(

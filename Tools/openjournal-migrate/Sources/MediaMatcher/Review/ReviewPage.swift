@@ -166,6 +166,8 @@ enum ReviewPage {
           var main = document.getElementById('main');
           var zoom = document.getElementById('zoom');
           var player = document.getElementById('player');
+          // The page behind the player: no focus, click or key reaches it while a video plays.
+          var behind = [document.querySelector('.bar'), main];
           var toastNode = document.getElementById('toast');
           // Pictures are fetched once into memory (blob: URLs): the server sends no-store, so the
           // browser keeps no copy on disk, and a picture fetched ahead shows at once.
@@ -289,7 +291,8 @@ enum ReviewPage {
           }
 
           // Videos play large over the page. A video loads only now, never ahead; closing the
-          // player stops it and its download.
+          // player stops it and its download. While it is open the page behind is inert and focus
+          // stays in the player (it starts on Close), so a key never picks a tile behind it.
           function openPlayer(list, pick) {
             hideZoom();
             closePlayer();
@@ -298,6 +301,7 @@ enum ReviewPage {
               var f = el('figure');
               var video = el('video');
               video.controls = true;
+              video.tabIndex = 0;
               video.playsInline = true;
               video.preload = 'auto';
               video.muted = !!v.muted;
@@ -317,8 +321,12 @@ enum ReviewPage {
             var buttons = [];
             if (pick) { buttons.push({ label: 'Pick this one', key: null, cls: 'primary', run: function () { closePlayer(); pick(); } }); }
             buttons.push({ label: 'Close', key: 'Esc', run: closePlayer });
-            player.appendChild(actions(buttons));
+            var bar = actions(buttons);
+            player.appendChild(bar);
+            if (document.activeElement && document.activeElement.blur) { document.activeElement.blur(); }
+            behind.forEach(function (n) { n.inert = true; n.setAttribute('aria-hidden', 'true'); });
             player.hidden = false;
+            bar.lastChild.focus();
           }
           function closePlayer() {
             if (player.hidden) { return; }
@@ -329,8 +337,24 @@ enum ReviewPage {
               v.load();
             });
             player.textContent = '';
+            behind.forEach(function (n) { n.inert = false; n.removeAttribute('aria-hidden'); });
+            // Focus goes nowhere: a key after closing never lands on the tile that was played.
+            if (document.activeElement && document.activeElement.blur) { document.activeElement.blur(); }
+          }
+          // The things in the player that take focus, in order.
+          function playerStops() {
+            return Array.prototype.filter.call(player.querySelectorAll('video, button'), function (n) {
+              return !n.disabled;
+            });
           }
           player.addEventListener('click', function (ev) { if (ev.target === player) { closePlayer(); } });
+          // Focus that leaves the player (for a browser without inert) comes back to it.
+          document.addEventListener('focusin', function (ev) {
+            if (!player.hidden && !player.contains(ev.target)) {
+              var stops = playerStops();
+              if (stops.length) { stops[stops.length - 1].focus(); }
+            }
+          });
 
           // A candidate's video next to the journal video (muted, so only one is heard).
           function compare(it, src, label, pick) {
@@ -346,7 +370,7 @@ enum ReviewPage {
             return it.more ? 'Show more' : null;
           }
           function more(it) {
-            if (searching || finished) { return; }
+            if (!player.hidden || searching || finished) { return; }
             if (!search) { toast('Show more needs IMMICH_API_KEY. Start the review with the key.', true); return; }
             searching = true;
             var have = it.extra ? it.extra.length : 0;
@@ -672,7 +696,8 @@ enum ReviewPage {
           // One click: save the choice, then go to the next open item. id: the Immich id of an
           // extra candidate (choice x).
           function decide(choice, id) {
-            if (busy || finished || current >= items.length) { return; }
+            // Nothing is picked while a video plays ("Pick this one" closes the player first).
+            if (!player.hidden || busy || finished || current >= items.length) { return; }
             busy = true;
             var it = items[current];
             var body = { item: it.id, choice: choice };
@@ -706,9 +731,20 @@ enum ReviewPage {
 
           document.addEventListener('keydown', function (ev) {
             if (ev.metaKey || ev.ctrlKey || ev.altKey || finished || !counts) { return; }
-            // While a video plays, keys belong to it; Esc closes it.
+            // While a video plays, keys belong to the player; Esc closes it and Tab stays in it.
+            // A key aimed anywhere else does nothing.
             if (!player.hidden) {
-              if (ev.key === 'Escape') { ev.preventDefault(); closePlayer(); }
+              if (ev.key === 'Escape') { ev.preventDefault(); closePlayer(); return; }
+              if (ev.key === 'Tab') {
+                ev.preventDefault();
+                var stops = playerStops();
+                if (!stops.length) { return; }
+                var at = stops.indexOf(document.activeElement);
+                var next = at < 0 ? 0 : (at + (ev.shiftKey ? stops.length - 1 : 1)) % stops.length;
+                stops[next].focus();
+                return;
+              }
+              if (!player.contains(ev.target)) { ev.preventDefault(); }
               return;
             }
             var k = ev.key, handled = true;

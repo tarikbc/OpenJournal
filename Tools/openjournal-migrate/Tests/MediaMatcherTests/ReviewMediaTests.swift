@@ -438,6 +438,29 @@ private final class Bytes: @unchecked Sendable {
         #expect(bad.statusCode == 416 && live.immichRequests.count == before)
     }
 
+    @Test func theProxyNeverFollowsARedirect() async throws {
+        // Immich answers the playback with a redirect to another host.
+        let other = "elsewhere-\(UUID().uuidString.lowercased()).test"
+        let target = URL(string: "https://\(other)/api/assets/CV1/video/playback")!
+        let (host, session) = StubURLProtocol.install { _ in StubReply(status: 302, redirect: target) }
+        let client = ImmichClient(baseURL: URL(string: "https://\(host)")!, apiKey: LiveMedia.key, session: session)
+        let reply = await ReviewVideos.immich(id: "CV1", client: client, session: session, ranges: ["bytes=0-1"])
+        guard case .whole(let response) = reply else {
+            Issue.record("a redirect was passed on as a video")
+            return
+        }
+        #expect(response.status == 502)
+        #expect(!String(decoding: response.data, as: UTF8.self).contains(LiveMedia.key))
+        // The key went to Immich once, and nothing went to the other host.
+        let sent = StubURLProtocol.requests(host)
+        #expect(sent.count == 1 && sent[0].value(forHTTPHeaderField: "x-api-key") == LiveMedia.key)
+        #expect(StubURLProtocol.requests(other).isEmpty)
+        // The stub's redirect is real: a load without the proxy's guard follows it with the key.
+        _ = try? await session.data(for: client.playbackRequest(id: "CV1"))
+        let followed = StubURLProtocol.requests(other)
+        #expect(followed.count == 1 && followed.first?.value(forHTTPHeaderField: "x-api-key") == LiveMedia.key)
+    }
+
     @Test func withoutAKeyNoImmichVideoAndNoSearch() async throws {
         let live = try await LiveMedia(withKey: false)
         defer { live.server.stop() }

@@ -80,7 +80,12 @@ public struct ReviewState: Sendable {
     let dayCounts: [String: Int]
 
     /// Date items first (by day), then the `review` results (by entry day, entry, asset order).
-    public init(entries: [ExportEntry], results: [MatchResult], decisions: DecisionsFile) {
+    /// A journal item is a video by the matcher's rule (`Matcher.score`): its kind is `video`, or it
+    /// is third-party media whose file the probe reads as a video (`probedVideos`, keys from
+    /// `probeVideos`). A Live Photo is a photo, whatever its file.
+    public init(
+        entries: [ExportEntry], results: [MatchResult], decisions: DecisionsFile, probedVideos: Set<String> = []
+    ) {
         self.decisions = decisions
         self.entries = Dictionary(entries.map { ($0.sourceFile, $0) }, uniquingKeysWith: { a, _ in a })
         var kinds: [ReviewItem.Kind] = DateProposals.make(entries: entries, results: results).map {
@@ -108,19 +113,39 @@ public struct ReviewState: Sendable {
                 guard seen.insert(key).inserted, let r = index[key], r.status == .review,
                     !r.candidates.isEmpty
                 else { continue }
-                let ext = ((asset.file ?? "") as NSString).pathExtension.lowercased()
                 kinds.append(
                     .photo(
                         PhotoQuestion(
                             entryFile: entry.sourceFile, assetId: asset.id, day: entry.day,
                             date: asset.sidecar?.date, title: entry.title, file: asset.file,
-                            isVideo: asset.kind == .video || Matcher.videoExtensions.contains(ext),
+                            isVideo: asset.kind == .video
+                                || (asset.kind == .thirdPartyMedia && probedVideos.contains(key)),
                             candidates: Array(r.candidates.prefix(Matcher.maxReviewCandidates)),
                             suggested: r.suggested.flatMap { r.candidates.contains($0) ? $0 : nil },
                             context: Self.context(r), hint: Self.hint(r.note))))
             }
         }
         items = kinds.enumerated().map { ReviewItem(id: $0.offset, kind: $0.element) }
+    }
+
+    /// The keys of the review items' third-party media that `probe` reads as videos: the probe
+    /// the matcher uses to choose the Immich type for third-party media. Other kinds are not read.
+    public static func probeVideos(
+        entries: [ExportEntry], results: [MatchResult], root: URL,
+        probe: (URL) async throws -> MediaInfo = { try await MediaProbe.probe($0) }
+    ) async -> Set<String> {
+        let index = MatchStore.index(results)
+        var videos = Set<String>()
+        for entry in entries {
+            for asset in entry.assets where asset.kind == .thirdPartyMedia {
+                let key = Matcher.key(entryFile: entry.sourceFile, assetId: asset.id)
+                guard let file = asset.file, let r = index[key], r.status == .review, !r.candidates.isEmpty,
+                    !videos.contains(key)
+                else { continue }
+                if (try? await probe(root.appendingPathComponent(file)))?.isVideo == true { videos.insert(key) }
+            }
+        }
+        return videos
     }
 
     static func context(_ r: MatchResult) -> String? {

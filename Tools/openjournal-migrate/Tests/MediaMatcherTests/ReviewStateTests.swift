@@ -48,6 +48,14 @@ private struct Book {
     }
 }
 
+/// The files a fake probe was asked about.
+private final class Probed: @unchecked Sendable {
+    private let lock = NSLock()
+    private var list: [String] = []
+    func add(_ name: String) { lock.withLock { list.append(name) } }
+    var names: [String] { lock.withLock { list } }
+}
+
 @Suite struct ReviewStateTests {
     @Test func itemsAreDatesFirstThenUncertainPhotosByDay() throws {
         let s = Book().state()
@@ -143,6 +151,51 @@ private struct Book {
         try Data(old.utf8).write(to: DecisionStore.file(out: out))
         let again = try DecisionStore.load(out: out, matches: "abc").decisions
         #expect(again.media.first?.picked == nil && Book().state(again).choice(for: 1) == "c1")
+    }
+
+    @Test func aVideoIsWhatTheMatcherSearchesVideosFor() async throws {
+        // A Live Photo with a .mov file is a photo; a video is a video; third-party media is a
+        // video only when the probe reads its file as one (as in the matcher).
+        let file = "Entries/2026-03-04_Walk.html"
+        func asset(_ id: String, _ kind: AssetKind, _ ext: String) -> ExportAsset {
+            ExportAsset(id: id, kind: kind, file: "Resources/\(id).\(ext)", sidecar: nil)
+        }
+        let assets = [
+            asset("LV", .livePhoto, "mov"), asset("VV", .video, "mov"), asset("TV", .thirdPartyMedia, "jpg"),
+            asset("TI", .thirdPartyMedia, "mov"), asset("TX", .thirdPartyMedia, "mp4"), asset("PH", .photo, "MOV"),
+        ]
+        let entries = [ExportEntry(sourceFile: file, day: "2026-03-04", title: "Walk", assets: assets)]
+        let results = assets.map {
+            MatchResult(entryFile: file, assetId: $0.id, status: .review, candidates: ["C-\($0.id)"])
+        }
+        func videos(_ s: ReviewState) -> [String: Bool] {
+            var out: [String: Bool] = [:]
+            for item in s.items { if case .photo(let p) = item.kind { out[p.assetId] = p.isVideo } }
+            return out
+        }
+        let plain = ReviewState(entries: entries, results: results, decisions: DecisionsFile(matches: "sha"))
+        #expect(videos(plain) == ["LV": false, "VV": true, "TV": false, "TI": false, "TX": false, "PH": false])
+        // The probe reads only third-party media: TV is a video whatever its name, TI is a picture,
+        // TX cannot be read (not a video).
+        let probed = Probed()
+        let keys = await ReviewState.probeVideos(entries: entries, results: results, root: URL(fileURLWithPath: "/x")) { url in
+            probed.add(url.lastPathComponent)
+            switch url.lastPathComponent {
+            case "TV.jpg": return MediaInfo(isVideo: true, width: 4, height: 3, duration: 2)
+            case "TI.mov": return MediaInfo(isVideo: false, width: 4, height: 3, duration: nil)
+            default: throw MediaProbeError.unreadable(url.lastPathComponent)
+            }
+        }
+        #expect(probed.names.sorted() == ["TI.mov", "TV.jpg", "TX.mp4"])
+        #expect(keys == [Matcher.key(entryFile: file, assetId: "TV")])
+        let state = ReviewState(entries: entries, results: results, decisions: DecisionsFile(matches: "sha"), probedVideos: keys)
+        #expect(videos(state) == ["LV": false, "VV": true, "TV": true, "TI": false, "TX": false, "PH": false])
+        // The page plays only the video's file and shows the Live Photo's candidate as a photo.
+        let catalog = ReviewCatalog(state: state)
+        #expect(catalog.journalVideos.map { catalog.journalFiles[$0] } == ["Resources/VV.mov"])
+        let types = catalog.pages.compactMap { p in p.candidateTypes.map { (p.candidates ?? [], $0) } }
+        #expect(types.first { $0.0 == [catalog.immichIds.firstIndex(of: "C-LV")!] }?.1 == ["IMAGE"])
+        #expect(types.first { $0.0 == [catalog.immichIds.firstIndex(of: "C-TV")!] }?.1 == ["VIDEO"])
     }
 
     @Test func whichOneQuestion() throws {
