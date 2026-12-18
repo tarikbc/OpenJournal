@@ -5,7 +5,8 @@ import SwiftUI
 
 /// The state of one open editor. It keeps one stable entry id for a new entry, uses each saved entry as the next
 /// `original`, and runs saves one at a time. It saves the draft when the app leaves the foreground, so a lock
-/// that follows cannot lose the text. Nothing here logs entry text.
+/// that follows cannot lose the text. While text is not saved, the editor cannot be swiped away and Cancel asks
+/// first (`hasUnsavedChanges`, `cancel()`). Nothing here logs entry text.
 @MainActor @Observable
 final class EditorDraft {
     var day: Date
@@ -15,7 +16,8 @@ final class EditorDraft {
 
     @ObservationIgnored private let repository: JournalRepository
     /// What the repository holds for this entry (the next `original`); nil until a new entry is first saved.
-    @ObservationIgnored private var original: Entry?
+    /// Observed, so `hasUnsavedChanges` updates the view after a save.
+    private var original: Entry?
     /// Fixed fields of a new entry, made once.
     @ObservationIgnored private let template: Entry
     @ObservationIgnored private var inFlight: Task<Void, Error>?
@@ -52,7 +54,9 @@ final class EditorDraft {
         return entry
     }
 
-    private var isDirty: Bool {
+    /// Something typed is not saved yet: a new entry with text, or an open entry that differs from what is stored.
+    /// The sheet blocks the swipe down while this is true.
+    var hasUnsavedChanges: Bool {
         guard let original else { return !isBlank }
         let now = current()
         return now.day != original.day || now.title != original.title || now.body != original.body
@@ -61,7 +65,7 @@ final class EditorDraft {
     /// Saves when there is something new to keep. Waits for a save that is already running.
     func save() async throws {
         while let running = inFlight { _ = try? await running.value }
-        guard isDirty else { return }
+        guard hasUnsavedChanges else { return }
         let snapshot = current()
         let base = original
         let task = Task { @MainActor in
@@ -73,6 +77,11 @@ final class EditorDraft {
     }
 
     enum FinishResult { case saved, ignored, failed }
+
+    enum CancelResult { case close, askToDiscard }
+
+    /// Cancel closes at once when nothing would be lost. Otherwise the editor asks "Discard changes?" first.
+    func cancel() -> CancelResult { hasUnsavedChanges ? .askToDiscard : .close }
 
     /// Done: saves, and says whether the editor can close. A second call while one runs is `.ignored`.
     func finish() async -> FinishResult {

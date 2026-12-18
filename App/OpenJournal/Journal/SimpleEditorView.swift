@@ -10,6 +10,7 @@ struct SimpleEditorView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var draft: EditorDraft
     @State private var saveFailed = false
+    @State private var confirmDiscard = false
 
     init(repository: JournalRepository, entry: Entry?, onSaved: @escaping () -> Void) {
         isNew = entry == nil
@@ -33,8 +34,14 @@ struct SimpleEditorView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button { dismiss() } label: { Image(systemName: "xmark") }
+                    Button { cancel() } label: { Image(systemName: "xmark") }
                         .accessibilityLabel("Cancel")
+                        .confirmationDialog(
+                            "Discard changes?", isPresented: $confirmDiscard, titleVisibility: .visible
+                        ) {
+                            Button("Discard", role: .destructive) { dismiss() }
+                            Button("Keep editing", role: .cancel) {}
+                        }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button { done() } label: { Image(systemName: "checkmark") }
@@ -50,8 +57,17 @@ struct SimpleEditorView: View {
                 Text("Your text is still here. Try again.")
             }
         }
+        // A swipe down must never drop typed text.
+        .interactiveDismissDisabled(draft.hasUnsavedChanges)
         .onChange(of: scenePhase) { _, phase in
             Task { await draft.appPhaseChanged(phase) }
+        }
+    }
+
+    private func cancel() {
+        switch draft.cancel() {
+        case .close: dismiss()
+        case .askToDiscard: confirmDiscard = true
         }
     }
 

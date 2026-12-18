@@ -230,6 +230,57 @@ struct AppModelTests {
         #expect(model.repository?.entries.map(\.body) == ["second"])
     }
 
+    @Test func swipeBlockedWhileDirty() async throws {
+        let rig = try Rig()
+        let model = rig.model()
+        await model.unlock()
+        let repository = try #require(model.repository)
+        let editor = EditorDraft(repository: repository, entry: nil)
+        // A blank new entry has nothing to lose: a swipe may close it.
+        #expect(!editor.hasUnsavedChanges)
+        editor.text = "  \n "
+        #expect(!editor.hasUnsavedChanges)
+        // Typed text blocks the swipe until it is saved.
+        editor.text = "typed"
+        #expect(editor.hasUnsavedChanges)
+        #expect(await editor.finish() == .saved)
+        #expect(!editor.hasUnsavedChanges)
+
+        // An open entry: no change, a change, the change undone, another day.
+        let entry = try #require(repository.entries.first)
+        let edit = EditorDraft(repository: repository, entry: entry)
+        #expect(!edit.hasUnsavedChanges)
+        edit.title = "New title"
+        #expect(edit.hasUnsavedChanges)
+        edit.title = ""
+        #expect(!edit.hasUnsavedChanges)
+        edit.day = try #require(EntryDay.date(from: "2020-01-02"))
+        #expect(edit.hasUnsavedChanges)
+        // A save when the app goes inactive counts as saved.
+        await edit.appPhaseChanged(.inactive)
+        #expect(!edit.hasUnsavedChanges)
+    }
+
+    @Test func cancelWithChangesAsks() async throws {
+        let rig = try Rig()
+        let model = rig.model()
+        await model.unlock()
+        let repository = try #require(model.repository)
+        let editor = EditorDraft(repository: repository, entry: nil)
+        #expect(editor.cancel() == .close)
+        editor.text = "typed"
+        #expect(editor.cancel() == .askToDiscard)
+        // Asking changes nothing: the text stays and nothing is saved.
+        #expect(editor.text == "typed")
+        #expect(repository.entries.isEmpty)
+        // After a save, Cancel closes at once.
+        await editor.appPhaseChanged(.inactive)
+        #expect(repository.entries.map(\.body) == ["typed"])
+        #expect(editor.cancel() == .close)
+        editor.text = "typed more"
+        #expect(editor.cancel() == .askToDiscard)
+    }
+
     @Test func doneRunsOneSaveAtATime() async throws {
         let rig = try Rig()
         let model = rig.model()
