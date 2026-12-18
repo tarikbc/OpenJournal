@@ -400,13 +400,13 @@ private func edits(
         let rig = try PlacesRig(keyring: false)
         defer { rig.remove() }
         try await rig.seed()
-        await #expect(throws: PlacesRunError.noKeyring) {
-            try await rig.run(["--invite", invite], answers: [rig.recoveryText])
-        }
+        let runner = try rig.runner(["--invite", invite], answers: [rig.recoveryText])
+        await #expect(throws: PlacesRunError.noKeyring) { try await runner.run() }
         #expect(rig.log.prompts.isEmpty)
         #expect(await rig.server.pullCount == 0)
-        // The rerun after the journal is set up needs no new invite.
+        // The rerun after the journal is set up needs no new invite: the last line keeps the device.
         #expect(rig.token == "token-1")
+        #expect(runner.closingLine(after: PlacesRunError.noKeyring) == PlacesRunner.rerunOrCleanUp)
         #expect(PlacesMessages.message(for: PlacesRunError.noKeyring) == "Set up the journal in the app first.")
     }
 
@@ -415,9 +415,10 @@ private func edits(
         defer { rig.remove() }
         try await rig.seed()
         let others = (0..<4).map { _ in RecoveryKey.generate().displayText }
-        await #expect(throws: PlacesRunError.recoveryKeyRejected) {
-            try await rig.run(["--commit", "--invite", invite], answers: others)
-        }
+        let runner = try rig.runner(["--commit", "--invite", invite], answers: others)
+        await #expect(throws: PlacesRunError.recoveryKeyRejected) { try await runner.run() }
+        #expect(rig.token == "token-1")
+        #expect(runner.closingLine(after: PlacesRunError.recoveryKeyRejected) == PlacesRunner.rerunOrCleanUp)
         #expect(rig.log.prompts == Array(repeating: "Recovery key: ", count: 3))
         #expect(
             rig.log.lines.filter { $0 == "This recovery key does not open the journal on this server." }.count == 3)
@@ -493,7 +494,8 @@ private func edits(
         #expect(!rig.log.lines.contains { $0.hasPrefix("Names:") || $0.hasPrefix("Changed:") })
         #expect(!exists(rig.store))
         #expect(rig.token == "token-1")
-        #expect(runner.closingLine(after: NamingError.geocoderUnavailable(lookups: 0)) == PlacesRunner.cleanUp)
+        #expect(
+            runner.closingLine(after: NamingError.geocoderUnavailable(lookups: 0)) == PlacesRunner.rerunOrCleanUp)
         #expect(
             PlacesMessages.message(for: NamingError.geocoderUnavailable(lookups: 7))
                 == "Apple reverse geocoding did not answer (7 places looked up). Nothing was sent. Check the network, then run again later."
@@ -548,7 +550,7 @@ private func edits(
                 == "The push stopped: 3 entries were not sent. A rerun is safe: run the same command again.")
     }
 
-    @Test func pullStoppedPartWayEndsWithCleanUp() async throws {
+    @Test func pullStoppedPartWayKeepsTheDevice() async throws {
         for keychainWorks in [true, false] {
             let rig = try PlacesRig()
             defer { rig.remove() }
@@ -569,8 +571,16 @@ private func edits(
             #expect(!exists(rig.store))
             #expect(
                 runner.closingLine(after: URLError(.networkConnectionLost))
-                    == (keychainWorks ? PlacesRunner.cleanUp : PlacesRunner.cleanUpWithoutToken))
+                    == (keychainWorks ? PlacesRunner.rerunOrCleanUp : PlacesRunner.rerunOrCleanUpWithoutToken))
         }
+        #expect(
+            PlacesRunner.rerunOrCleanUp
+                == "The device token stays in the Keychain (OpenJournal places device) for a rerun. If you do not run again, revoke the device \"Mac places\" on the server (openjournal devices, then openjournal revoke <id>) and delete the device token: security delete-generic-password -s \"OpenJournal places device\""
+        )
+        #expect(
+            PlacesRunner.rerunOrCleanUpWithoutToken
+                == "If you do not run again, revoke the device \"Mac places\" on the server (openjournal devices, then openjournal revoke <id>)."
+        )
 
         // Before pairing there is no device to clean up.
         let rig = try PlacesRig()
@@ -636,7 +646,9 @@ private func edits(
         let summary = try await rig.run(["--commit", "--invite", invite], answers: [rig.recoveryText])
 
         #expect(summary.edits == edits(changed: 1))
-        #expect(rig.log.lines.suffix(2) == [PlacesRunner.restoredDuringRun, PlacesRunner.cleanUp])
+        #expect(rig.log.lines.suffix(2) == [PlacesRunner.restoredDuringRun, PlacesRunner.rerunOrCleanUp])
+        #expect(!rig.log.lines.contains(PlacesRunner.cleanUp))
+        #expect(rig.token == "token-1")
         #expect(
             PlacesRunner.restoredDuringRun
                 == "The server was restored from a backup during the run. Check the places in the app, then run the same command again."

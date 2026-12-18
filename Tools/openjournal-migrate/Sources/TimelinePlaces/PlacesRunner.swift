@@ -144,7 +144,8 @@ struct PlacesWorkFolder {
 /// keyring and the recovery key at a hidden prompt; (5) Core's pull into a fresh sealed store (a
 /// dry run through `ReadOnlyJournalAPI`); (6) the plan and its counts; (7) a dry run ends here; (8)
 /// a commit names the places (Apple only here) and writes them through Core's sync; (9) the last
-/// line: the cleanup, or how many entries did not get their places.
+/// line: the cleanup (only when nothing is left and the server was not restored), how many
+/// entries did not get their places, or that the device stays for the rerun.
 @MainActor
 public struct PlacesRunner {
     /// The Keychain service of the device token (the account is the server key).
@@ -159,6 +160,13 @@ public struct PlacesRunner {
         "Check the places in the app. Then revoke the device \"\(deviceName)\" on the server (openjournal devices, then openjournal revoke <id>) and delete the device token: security delete-generic-password -s \"\(deviceService)\""
     nonisolated public static let cleanUpWithoutToken =
         "Check the places in the app. Then revoke the device \"\(deviceName)\" on the server (openjournal devices, then openjournal revoke <id>)."
+    /// The last line after an error past the device token step, and after a commit whose push
+    /// found a restored server: the device and the token stay for the rerun.
+    nonisolated public static let rerunOrCleanUp =
+        "The device token stays in the Keychain (\(deviceService)) for a rerun. If you do not run again, revoke the device \"\(deviceName)\" on the server (openjournal devices, then openjournal revoke <id>) and delete the device token: security delete-generic-password -s \"\(deviceService)\""
+    /// `rerunOrCleanUp` when the device token is not in the Keychain.
+    nonisolated public static let rerunOrCleanUpWithoutToken =
+        "If you do not run again, revoke the device \"\(deviceName)\" on the server (openjournal devices, then openjournal revoke <id>)."
     /// Said before the last line when the pull of the push found a restored server.
     nonisolated public static let restoredDuringRun =
         "The server was restored from a backup during the run. Check the places in the app, then run the same command again."
@@ -185,14 +193,15 @@ public struct PlacesRunner {
     private func say(_ line: String) { dependencies.say(line) }
 
     /// The line to print after the message of an error that `run()` threw: once this Mac has a
-    /// device token for the server, the cleanup line (`cleanUp`, or `cleanUpWithoutToken` when the
-    /// token is not in the Keychain). Nil before that, and for `deviceRevoked` (no token, and the
-    /// device is revoked) and `notAllSent` (its last line says to keep the device and the token).
+    /// device token for the server, `rerunOrCleanUp` (`rerunOrCleanUpWithoutToken` when the token
+    /// is not in the Keychain): the device and the token stay for the rerun. Nil before that, and
+    /// for `deviceRevoked` (no token, and the device is revoked) and `notAllSent` (its last line
+    /// says to keep the device and the token).
     public func closingLine(after error: any Error) -> String? {
         guard let kept = reached.tokenKept else { return nil }
         switch error as? PlacesRunError {
         case .deviceRevoked?, .notAllSent?: return nil
-        default: return kept ? Self.cleanUp : Self.cleanUpWithoutToken
+        default: return kept ? Self.rerunOrCleanUp : Self.rerunOrCleanUpWithoutToken
         }
     }
 
@@ -266,10 +275,15 @@ public struct PlacesRunner {
                 restored = outcome.restored
             }
 
-            // (9)
-            if restored { say(Self.restoredDuringRun) }
+            // (9) The cleanup line only after a commit that ended with nothing left and no restore.
             let left = summary.edits?.left ?? 0
-            say(left == 0 ? (kept ? Self.cleanUp : Self.cleanUpWithoutToken) : Self.leftLine(left))
+            if restored {
+                if left > 0 { say(Self.leftLine(left)) }
+                say(Self.restoredDuringRun)
+                say(kept ? Self.rerunOrCleanUp : Self.rerunOrCleanUpWithoutToken)
+            } else {
+                say(left == 0 ? (kept ? Self.cleanUp : Self.cleanUpWithoutToken) : Self.leftLine(left))
+            }
             return summary
         } catch OpenJournalAPIError.unauthorized {
             // The device was revoked: a token that no longer works is of no use.

@@ -51,6 +51,10 @@ import TimelinePlaces
         #expect(places.contains(command))
         #expect(places.contains("openjournal revoke <id>"))
         #expect(places.contains("\"\(PlacesRunner.deviceName)\""))
+        // Clean up only after a commit that ended well; after an error or a restore, rerun.
+        #expect(places.contains("Only after a commit run that ends with that line, clean up"))
+        #expect(places.contains("After an error or a restore, the device and the token stay for the rerun"))
+        #expect(!places.contains("also ends with the cleanup line"))
     }
 
     @Test func formatNotesPlacesFromTimeline() throws {

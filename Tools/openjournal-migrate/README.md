@@ -482,12 +482,13 @@ does.
    minutes; it prints a count every 50 places (`Named 150 of 420 places`). Then it adds the
    places and prints what happened to each entry.
 6. **Check the places in the app.**
-7. **Clean up** when the last line says so: revoke the device "Mac places" on the server
-   (`openjournal devices`, then `openjournal revoke <id>`; the first run prints the id) and
-   delete the device token:
+7. **Clean up.** A commit run that ends well ends with "Check the places in the app. Then
+   revoke…". Only after a commit run that ends with that line, clean up: revoke the device
+   "Mac places" on the server (`openjournal devices`, then `openjournal revoke <id>`; the first
+   run prints the id) and delete the device token:
    `security delete-generic-password -s "OpenJournal places device"`.
-   When the last line says instead that some entries did not get their places, keep the device
-   and the token, and see "Reruns and conflict copies".
+   Any other last line means a rerun: keep the device and the token, and see "Reruns and
+   conflict copies".
 
 The command refuses any other option: no key is ever an option, and nothing secret goes in the
 command line or the environment. It also refuses an `--invite` that is not an invite code (8
@@ -555,13 +556,17 @@ letters and digits; it never shows the value).
   server keeps the app's version, and the places go to a conflict copy: a second entry with the
   entry's earlier text and the new places. Delete that extra copy (the one with the new places) in the app,
   then run the same command again: the entry gets its places.
-- **The last line** says what to do. "Check the places in the app. Then revoke…" means the run
-  is done: clean up (step 7). "N entries did not get their places" means some entries were left
-  alone (see the counts above it): keep the device and the token, and run again.
-- A run that stops with an error after pairing also ends with the cleanup line. Follow it only
-  when you will not run the command again: a run after the cleanup needs a new invite.
-- When the server was restored from a backup during a run, the run says so before its last
-  line. Check the places in the app, then run the same command again.
+- **The last line** says what to do. "Check the places in the app. Then revoke…" comes only
+  after a commit run that ended well: the run is done, clean up (step 7). "N entries did not get
+  their places" means some entries were left alone (see the counts above it): keep the device
+  and the token, and run again.
+- **After an error or a restore, the device and the token stay for the rerun.** A run that stops
+  with an error after pairing (for example a wrong recovery key, Apple or the network not
+  answering) ends with "The device token stays in the Keychain … for a rerun." When the server
+  was restored from a backup during a commit run, the run says so, and its last line is the
+  same: check the places in the app, then run the same command again. That line also says how
+  to clean up if you stop instead (revoke the device and delete the token); a run after that
+  needs a new invite.
 
 ### Exit codes
 
