@@ -477,36 +477,6 @@ struct EditorDraftEditingTests {
         #expect(!edit.hasUnsavedChanges)
     }
 
-    @Test func textStyleInTheDraft() async throws {
-        let journal = try TestJournal()
-        defer { journal.cleanUp() }
-        let repository = journal.repository
-        try await repository.load()
-        let draft = EditorDraft(repository: repository, entry: nil)
-        draft.text = "Grateful for:\nfigs\nthe cheese man"
-        // "figs" selected: bold, and the selection stays on the word.
-        let figs = try #require(draft.text.range(of: "figs"))
-        let selected = draft.toggle(.bold, selection: figs)
-        #expect(draft.text == "Grateful for:\n**figs**\nthe cheese man")
-        #expect(draft.text[selected] == "figs")
-        #expect(draft.isActive(.bold, selection: selected))
-        #expect(!draft.isActive(.italic, selection: selected))
-        // List on the two lines.
-        let lines = try #require(draft.text.range(of: "**figs**\nthe cheese man"))
-        _ = draft.toggle(.list, selection: lines)
-        #expect(draft.text == "Grateful for:\n- **figs**\n- the cheese man")
-        // No selection: the end of the text.
-        _ = draft.toggle(.italic, selection: nil)
-        #expect(draft.text == "Grateful for:\n- **figs**\n- the cheese *man*")
-        // A stale selection past the end is safe.
-        let stale = draft.text.endIndex..<draft.text.endIndex
-        draft.text = "short"
-        _ = draft.toggle(.bold, selection: stale)
-        #expect(draft.text == "**short**")
-        #expect(await draft.finish() == .saved)
-        #expect(repository.entries.first?.body == "**short**")
-    }
-
     // MARK: Default title
 
     /// The tests pin the language: the iPhone's own language gives other names.
@@ -670,5 +640,117 @@ struct EditorDraftEditingTests {
         #expect(edit.title == "Walk")
         #expect(await edit.finish() == .saved)
         #expect(repository.entries.first { $0.id == entry.id }?.title == "Walk")
+    }
+
+    // MARK: Rich text
+
+    /// A new entry starts with one empty bullet. The day's title and empty bullets are nothing to keep.
+    @Test func newEntryStartsWithAnEmptyBullet() async throws {
+        let journal = try TestJournal()
+        defer { journal.cleanUp() }
+        let repository = journal.repository
+        try await repository.load()
+        let evening = try Self.local("2026-12-18", 21)
+
+        let draft = EditorDraft(repository: repository, entry: nil, now: evening, locale: Self.british)
+        #expect(draft.text == "- ")
+        for empty in ["- ", "- \n- ", "- \n-  \n", "", "• "] {
+            draft.text = empty
+            #expect(!draft.hasUnsavedChanges, "\(empty.debugDescription)")
+            #expect(draft.cancel() == .close)
+            #expect(!draft.canFinish)
+            #expect(!draft.hasChangesToKeep)
+        }
+        await draft.appPhaseChanged(.background)
+        #expect(await draft.finish() == .ignored)
+        #expect(repository.entries.isEmpty)
+
+        // Topics: the list left open at the end is not saved.
+        draft.text = "- Gym\n- Work\n- "
+        #expect(draft.hasUnsavedChanges && draft.canFinish && draft.cancel() == .askToDiscard)
+        #expect(await draft.finish() == .saved)
+        #expect(repository.entries.map(\.body) == ["- Gym\n- Work"])
+        #expect(!draft.hasUnsavedChanges)
+
+        // A typed title alone is an entry, with an empty body.
+        let titled = EditorDraft(repository: repository, entry: nil, now: evening, locale: Self.british)
+        titled.title = "Rest day"
+        #expect(titled.canFinish)
+        #expect(await titled.finish() == .saved)
+        #expect(repository.entries.first { $0.title == "Rest day" }?.body == "")
+    }
+
+    /// Opening and closing an entry without an edit never saves it: imported list markers and marks stay as they are.
+    @Test func openedEntryIsNeverSavedWithoutAnEdit() async throws {
+        let journal = try TestJournal()
+        defer { journal.cleanUp() }
+        let repository = journal.repository
+        try await repository.load()
+        let evening = try Self.local("2026-12-18", 21)
+        let body = "Grateful for:\n* figs\n+ the cheese man\n• rain\n– **Ana** *laughing*\n\\*not\\* _this_\n- "
+        let imported = try await repository.save(
+            Entry(
+                id: UUID(), day: "2026-12-10", timeZone: "UTC", createdAt: evening, updatedAt: evening,
+                title: "Market", body: body, source: "apple-journal:ABC"),
+            original: nil)
+
+        let draft = EditorDraft(repository: repository, entry: imported, now: evening, locale: Self.british)
+        #expect(draft.text == body)
+        #expect(!draft.hasUnsavedChanges)
+        #expect(draft.cancel() == .close)
+        #expect(!draft.hasChangesToKeep)
+        await draft.appPhaseChanged(.background)
+        #expect(await draft.finish() == .saved)
+        #expect(repository.entries == [imported])
+
+        // An edit writes "- " for every bullet.
+        let edit = EditorDraft(repository: repository, entry: imported, now: evening, locale: Self.british)
+        edit.text = RichMarkdown.markdown(from: RichMarkdown.lines(from: body)) + "Gym"
+        #expect(await edit.finish() == .saved)
+        #expect(
+            repository.entries.map(\.body)
+                == ["Grateful for:\n- figs\n- the cheese man\n- rain\n- **Ana** *laughing*\n\\*not\\* _this_\n- Gym"])
+    }
+
+    /// The default-title rule on opened entries.
+    @Test func openedEntryWithOnlyItsDefaultTitleIsEmpty() async throws {
+        let journal = try TestJournal()
+        defer { journal.cleanUp() }
+        let repository = journal.repository
+        try await repository.load()
+        let evening = try Self.local("2026-12-18", 21)
+        let place = Place(name: "Pinheiros market", latitude: -23.56, longitude: -46.69, source: .search)
+
+        // Its default title, and everything else removed: Done is off, and Cancel asks first (it was not empty).
+        let saved = try await repository.save(
+            Entry(
+                id: UUID(), day: "2026-12-18", timeZone: "UTC", createdAt: evening, updatedAt: evening,
+                title: "Friday, 18 Dec 2026", body: "- Gym", media: [Self.immich(1)], places: [place]),
+            original: nil)
+        let edit = EditorDraft(repository: repository, entry: saved, now: evening, locale: Self.british)
+        #expect(edit.canFinish && !edit.hasUnsavedChanges)
+        edit.text = "- "
+        edit.removeMedia(at: 0)
+        edit.removePlace(place)
+        #expect(!edit.canFinish)
+        #expect(edit.hasUnsavedChanges)
+        #expect(edit.cancel() == .askToDiscard)
+
+        // A typed title and an empty body keep Done.
+        let walk = try await repository.save(
+            Entry(
+                id: UUID(), day: "2026-12-10", timeZone: "UTC", createdAt: evening, updatedAt: evening,
+                title: "Walk", body: "Before"),
+            original: nil)
+        let editWalk = EditorDraft(repository: repository, entry: walk, now: evening, locale: Self.british)
+        editWalk.text = ""
+        #expect(editWalk.canFinish)
+        #expect(editWalk.hasUnsavedChanges)
+
+        // A new entry with a typed title and no body: Done is on.
+        let new = EditorDraft(repository: repository, entry: nil, now: evening, locale: Self.british)
+        new.title = "Typed"
+        new.text = ""
+        #expect(new.canFinish)
     }
 }

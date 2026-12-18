@@ -1,7 +1,7 @@
 import XCTest
 
-/// The editor with the demo data of `-uitest-memory`: a new entry's title is its day, Text style writes Markdown, and
-/// the Place sheet adds a place.
+/// The editor with the demo data of `-uitest-memory`: a new entry's title is its day, Text style shows bold without
+/// marks, and the Place sheet adds a place.
 final class EditorUITests: XCTestCase {
     /// 21:00 on 18 December 2026 on this iPhone's clock: the journal day is Friday, 18 December 2026.
     private static var friday: Date {
@@ -35,7 +35,8 @@ final class EditorUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Encrypted on this iPhone. Syncs when online."].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["doneButton"].isEnabled)
 
-        // Bold on the word at the cursor: plain Markdown in the text.
+        // Bold on the word at the cursor: bold in the text, with no Markdown marks. (The text starts with a bullet; the
+        // text view's last newline is not text.)
         let body = app.textViews["entryBodyEditor"]
         body.tap()
         body.typeText("Cold and bright")
@@ -43,7 +44,7 @@ final class EditorUITests: XCTestCase {
         let bold = app.buttons["Bold"]
         XCTAssertTrue(bold.waitForExistence(timeout: 5))
         bold.tap()
-        XCTAssertEqual(body.value as? String, "Cold and **bright**")
+        XCTAssertEqual(body.value as? String, "Cold and bright\n")
 
         // A place from the search.
         app.buttons["editorPlaceButton"].tap()
@@ -57,10 +58,10 @@ final class EditorUITests: XCTestCase {
         result.tap()
         XCTAssertTrue(app.buttons["Remove place Pinheiros market"].waitForExistence(timeout: 5))
 
-        // Saved: the card shows the day's title and the text styled; the entry opens in the reading view, then in the
-        // editor with all three.
+        // Saved: the card shows the day's title and the text styled, as a bullet; the entry opens in the reading view,
+        // then in the editor with all three.
         app.buttons["doneButton"].tap()
-        let row = app.staticTexts["Cold and bright"]
+        let row = app.staticTexts["• Cold and bright"]
         XCTAssertTrue(row.waitForExistence(timeout: 10))
         XCTAssertTrue(app.staticTexts["Friday, 18 Dec 2026"].exists)
         row.tap()
@@ -70,7 +71,7 @@ final class EditorUITests: XCTestCase {
         XCTAssertEqual(app.staticTexts["entryTitle"].label, "Friday, 18 Dec 2026")
         edit.tap()
         XCTAssertTrue(app.buttons["Remove place Pinheiros market"].waitForExistence(timeout: 10))
-        XCTAssertEqual(app.textViews["entryBodyEditor"].value as? String, "Cold and **bright**")
+        XCTAssertEqual(app.textViews["entryBodyEditor"].value as? String, "Cold and bright\n")
         XCTAssertEqual(title.value as? String, "Friday, 18 Dec 2026")
     }
 
