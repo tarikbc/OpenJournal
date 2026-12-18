@@ -6,7 +6,7 @@ import Testing
 // MARK: A local Immich stub
 
 /// A canned answer of the upload stub.
-private struct UploadReply: Sendable {
+struct UploadReply: Sendable {
     var status: Int
     var body: String
     /// Fail in transport instead of answering (after the handler ran).
@@ -21,7 +21,7 @@ private struct UploadReply: Sendable {
 }
 
 /// A request as the stub saw it, with the body read from the stream.
-private struct SeenRequest: Sendable {
+struct SeenRequest: Sendable {
     let url: URL
     let method: String
     let headers: [String: String]
@@ -34,7 +34,7 @@ private struct SeenRequest: Sendable {
 
 /// A URLProtocol stub keyed by host, so it never shares a handler with a test that runs in
 /// parallel. No request leaves the process.
-private final class UploadStub: URLProtocol, @unchecked Sendable {
+final class UploadStub: URLProtocol, @unchecked Sendable {
     typealias Handler = @Sendable (SeenRequest) -> UploadReply
 
     private static let lock = NSLock()
@@ -103,7 +103,7 @@ private final class UploadStub: URLProtocol, @unchecked Sendable {
 }
 
 /// The text fields and the file part of a multipart upload body.
-private struct UploadForm {
+struct UploadForm {
     var fields: [String: String] = [:]
     var fieldOrder: [String] = []
     var fileHeader: String?
@@ -140,10 +140,13 @@ private struct UploadForm {
 /// A fake Immich library. An upload of bytes it already has (also in its trash) gets `duplicate`
 /// and the existing id, as Immich 3.4.3 answers. `GET /api/assets/{id}` answers the asset with
 /// its `isTrashed`, or 404. Any other request is answered 500: the tests check that there is none.
-private final class FakeLibrary: @unchecked Sendable {
+final class FakeLibrary: @unchecked Sendable {
     private struct Asset {
         let bytes: Data
         var trashed: Bool
+        /// In the Locked Folder: a lookup with an API key answers 400, as Immich does for an asset
+        /// the key may not read; an upload of the same bytes still answers `duplicate` with its id.
+        var locked = false
     }
 
     private let lock = NSLock()
@@ -170,6 +173,9 @@ private final class FakeLibrary: @unchecked Sendable {
     /// The user empties the trash: the asset is gone.
     func purge(_ id: String) { lock.withLock { _ = assets.removeValue(forKey: id) } }
 
+    /// The user moves the asset into (true) or out of (false) the Locked Folder.
+    func setLocked(_ id: String, _ locked: Bool) { lock.withLock { assets[id]?.locked = locked } }
+
     func handle(_ request: SeenRequest) -> UploadReply {
         let path = request.url.path
         if request.method == "POST", path == "/api/assets" { return upload(request) }
@@ -177,6 +183,9 @@ private final class FakeLibrary: @unchecked Sendable {
             let id = String(path.dropFirst("/api/assets/".count))
             guard let asset = lock.withLock({ assets[id] }) else {
                 return UploadReply(status: 404, body: #"{"message":"Not found"}"#)
+            }
+            if asset.locked {
+                return UploadReply(status: 400, body: #"{"message":"Not found or no asset.read access"}"#)
             }
             return UploadReply(
                 status: 200,
@@ -204,7 +213,7 @@ private final class FakeLibrary: @unchecked Sendable {
 }
 
 /// The requests the stub host saw, as `METHOD path` lines.
-private func requestLines(_ host: String) -> [String] {
+func requestLines(_ host: String) -> [String] {
     UploadStub.requests(host).map { "\($0.method) \($0.url.path)" }
 }
 
@@ -393,7 +402,8 @@ private func p4Bytes(_ rig: ImportRig) throws -> Data {
         #expect(library.count == 1)
         #expect(
             report.summary.contains(
-                "  duplicateInTrash: 1 (in the Immich trash: restore them there, then run the import again)"))
+                "  duplicateInTrash: 1 (in the Immich trash or Locked Folder: restore them, or move them out, "
+                    + "then run the import again with --upload-unmatched)"))
     }
 
     @Test func rerunAfterRestoreLinksIt() async throws {
@@ -476,6 +486,63 @@ private func p4Bytes(_ rig: ImportRig) throws -> Data {
         }
     }
 
+    /// Ruling: a duplicate the key cannot read (Immich's Locked Folder: a lookup answers 400, an
+    /// upload answers `duplicate` with the same id) is uploaded again once, which tells it from a
+    /// purged one, then kept as hidden and never uploaded again. Moved out of the Locked Folder, it
+    /// is linked.
+    @Test func lockedFolderDuplicateIsNotUploadedOnEveryRun() async throws {
+        let rig = try await ImportRig.make()
+        defer { rig.f.remove() }
+        let library = FakeLibrary()
+        let locked = library.add(try p4Bytes(rig))
+        library.setLocked(locked, true)
+        let (host, client) = UploadStub.client { library.handle($0) }
+        let uploader = ImmichMediaUploader(client: client)
+        let get = "GET /api/assets/\(locked)"
+
+        // Run 1: the upload gets a duplicate that the lookup does not find: recorded as in the trash.
+        let first = try await rig.commit(uploader: uploader)
+        #expect(requestLines(host) == ["POST /api/assets", get])
+        #expect(try rig.savedState()?.trashedDuplicates == [p4: locked])
+        #expect(first.count(.duplicateInTrash) == 1)
+
+        // Run 2: still not found, so the file is uploaded again; the same id again → hidden.
+        let second = try await rig.commit(uploader: uploader)
+        #expect(requestLines(host) == ["POST /api/assets", get, get, "POST /api/assets", get])
+        let state = try #require(try rig.savedState())
+        #expect(state.hiddenDuplicates == [p4: locked])
+        #expect(state.trashedDuplicates.isEmpty)
+        #expect(state.immichUploads.isEmpty)
+        #expect(outcomes(second) == [e1: .unchanged, e2: .unchanged, e3: .unchanged])
+        #expect(second.count(.duplicateInTrash) == 1)
+        #expect(second.count(.notInImmich) == 0)
+
+        // Runs 3 and 4: a lookup only, never another upload.
+        for _ in 0..<2 {
+            let rerun = try await rig.commit(uploader: uploader)
+            #expect(outcomes(rerun)[e2] == .unchanged)
+            #expect(rerun.count(.duplicateInTrash) == 1)
+        }
+        #expect(requestLines(host).filter { $0 == "POST /api/assets" }.count == 2)
+        #expect(requestLines(host).suffix(2) == [get, get])
+        // The dry run counts it as not linked, with no stand-in upload.
+        let hiddenState = try #require(try rig.savedState())
+        let dry = try DryRunner.run(rig.plan, builder: rig.builder, state: hiddenState, uploadUnmatched: true)
+        #expect(dry.count(.duplicateInTrash) == 1)
+        #expect(dry.count(.uploaded) == 0)
+
+        // The user moves it out of the Locked Folder: the rerun links it, with no upload.
+        library.setLocked(locked, false)
+        let unlocked = try await rig.commit(uploader: uploader)
+        #expect(outcomes(unlocked)[e2] == .updated)
+        #expect(immichIds(of: try await rig.serverEntry(e2)) == ["im-p2b", locked])
+        let after = try #require(try rig.savedState())
+        #expect(after.immichUploads == [p4: locked])
+        #expect(after.hiddenDuplicates.isEmpty)
+        #expect(requestLines(host).filter { $0 == "POST /api/assets" }.count == 2)
+        #expect(library.count == 1)
+    }
+
     /// Without an uploader (no Immich call) and in the dry run, the recorded duplicate in the trash
     /// is reported as such, and the dry run gives it no stand-in upload.
     @Test func trashedDuplicateIsReportedWithoutLookup() async throws {
@@ -514,11 +581,17 @@ private func p4Bytes(_ rig: ImportRig) throws -> Data {
         )
         try state.save(out: out)
         #expect(try ImportState.load(out: out) == state)
-        #expect(String(describing: state) == "ImportState(entries: 0, uploads: 1, inTrash: 1)")
+        #expect(String(describing: state) == "ImportState(entries: 0, uploads: 1, inTrash: 1, hidden: 0)")
 
         // A state file from before this field: no duplicates in the trash.
         let older = #"{"entries":{},"feedId":null,"immichUploads":{},"schema":1,"server":"https://journal.test"}"#
         try Data(older.utf8).write(to: ImportState.file(out: out))
         #expect(try ImportState.load(out: out)?.trashedDuplicates == [:])
+        #expect(try ImportState.load(out: out)?.hiddenDuplicates == [:])
+
+        let hidden = ImportState(server: "https://journal.test", hiddenDuplicates: ["c": "im-c"])
+        try hidden.save(out: out)
+        #expect(try ImportState.load(out: out) == hidden)
+        #expect(String(describing: hidden) == "ImportState(entries: 0, uploads: 0, inTrash: 0, hidden: 1)")
     }
 }

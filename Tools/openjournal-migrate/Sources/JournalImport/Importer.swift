@@ -158,6 +158,22 @@ public struct Importer: Sendable {
                 return EntryResult(outcome: .tooLarge, built: built)
             }
             for upload in pending {
+                if let hidden = state.hiddenDuplicates[upload.key] {
+                    // Never uploaded again (that would send the whole file on every rerun): a
+                    // read-only lookup only. Still not readable → no change.
+                    switch try await uploader.assetState(id: hidden) {
+                    case .gone: continue
+                    case .inTrash:
+                        state.hiddenDuplicates[upload.key] = nil
+                        state.trashedDuplicates[upload.key] = hidden
+                    case .live:
+                        state.hiddenDuplicates[upload.key] = nil
+                        state.immichUploads[upload.key] = hidden
+                    }
+                    try state.save(out: out)
+                    continue
+                }
+                var notFound: String?
                 if let trashed = state.trashedDuplicates[upload.key] {
                     // A read-only lookup first: still in the trash → no change, no upload.
                     switch try await uploader.assetState(id: trashed) {
@@ -168,14 +184,19 @@ public struct Importer: Sendable {
                         try state.save(out: out)
                         continue
                     case .gone:
-                        // Purged from the trash: upload the file again (below).
+                        // Purged from the trash, or where the key cannot read it (the Locked
+                        // Folder): upload the file again (below), which tells the two apart.
                         state.trashedDuplicates[upload.key] = nil
                         try state.save(out: out)
+                        notFound = trashed
                     }
                 }
                 let createdAt = builder.uploadDate(for: upload.asset, day: resolved.day)
                 switch try await uploader.upload(file: upload.file, createdAt: createdAt) {
                 case .asset(let immichId): state.immichUploads[upload.key] = immichId
+                case .inTrash(let immichId) where immichId == notFound:
+                    // Immich still has it, under the same id, where the key cannot read it.
+                    state.hiddenDuplicates[upload.key] = immichId
                 case .inTrash(let immichId): state.trashedDuplicates[upload.key] = immichId
                 }
                 try state.save(out: out)
@@ -326,7 +347,7 @@ public struct Importer: Sendable {
 
 /// The media of an entry to upload: `.upload` assets without a recorded Immich id whose export
 /// file exists. (An asset without a file stays `notInImmich`.) It includes the assets recorded as
-/// a duplicate in the trash: the importer looks those up instead of uploading them.
+/// a duplicate in the trash or a hidden one: the importer looks those up first.
 enum UploadQueue {
     struct Upload {
         let key: String

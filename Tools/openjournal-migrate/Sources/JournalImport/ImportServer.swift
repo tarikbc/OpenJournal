@@ -48,6 +48,8 @@ public enum UploadedMedia: Equatable, Sendable {
     /// A duplicate in the Immich trash (or not found right after the answer): not linked, not
     /// restored. The import records the id and reports the asset (`ReportReason.duplicateInTrash`).
     /// A rerun looks it up again instead of uploading: live → linked; still in the trash → reported
-    /// again; gone (purged) → the file is uploaded again.
+    /// again; gone (purged) → the file is uploaded again. When that upload gives the same id
+    /// again, Immich keeps it where the key cannot read it (the Locked Folder): the import records
+    /// it as hidden (`ImportState.hiddenDuplicates`) and never uploads it again.
     case inTrash(String)
 }

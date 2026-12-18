@@ -10,7 +10,7 @@ import OpenJournalCore
 /// Every entry is built with the state's recorded uploads (as a commit run does) and, with
 /// `uploadUnmatched`, a stand-in id for each asset still to upload (one per asset, so those count
 /// as `uploaded`; without it they count as `notInImmich`). An asset the state records as a
-/// duplicate in the Immich trash gets no stand-in: it counts as `duplicateInTrash`, its last known
+/// duplicate in the Immich trash (or a hidden one, in the Locked Folder) gets no stand-in: it counts as `duplicateInTrash`, its last known
 /// state (a commit run with an uploader looks it up and links it if the user restored it). Every
 /// entry is sealed with a throwaway key to check its size. Outcomes: over the size limit →
 /// `tooLarge`; no record → `created`; the record's hash equals → `unchanged`; else `updated`. The

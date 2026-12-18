@@ -32,8 +32,14 @@ public struct ImportState: Codable, Equatable, Sendable, CustomStringConvertible
     public var immichUploads: [String: String]
     /// `AssetRef.key` → the Immich id of a duplicate in the Immich trash that an upload got. Not
     /// linked; a rerun looks it up first. The key leaves this map once resolved: restored (moved
-    /// to `immichUploads`) or purged (uploaded again). A key is never in both maps.
+    /// to `immichUploads`) or purged (uploaded again). A key is in at most one of the three maps.
     public var trashedDuplicates: [String: String]
+    /// `AssetRef.key` → the Immich id of a duplicate the upload key cannot read (Immich's Locked
+    /// Folder): a recorded duplicate that a lookup did not find, and that Immich gave again, with
+    /// the same id, when the file was uploaded again. Not linked, and never uploaded again (that
+    /// would send the whole file on every rerun). A rerun looks it up: readable and out of the
+    /// trash → linked (moved to `immichUploads`); in the trash → moved to `trashedDuplicates`.
+    public var hiddenDuplicates: [String: String]
 
     /// One stored entry: its id, the revision the import stored or adopted, and the
     /// `ImportHash` of that version.
@@ -71,17 +77,19 @@ public struct ImportState: Codable, Equatable, Sendable, CustomStringConvertible
 
     public init(
         server: String, feedId: String? = nil, entries: [String: Record] = [:], immichUploads: [String: String] = [:],
-        trashedDuplicates: [String: String] = [:]
+        trashedDuplicates: [String: String] = [:], hiddenDuplicates: [String: String] = [:]
     ) {
         self.server = server
         self.feedId = feedId
         self.entries = entries
         self.immichUploads = immichUploads
         self.trashedDuplicates = trashedDuplicates
+        self.hiddenDuplicates = hiddenDuplicates
     }
 
-    /// The keys of `trashedDuplicates`.
-    var trashedKeys: Set<String> { Set(trashedDuplicates.keys) }
+    /// The keys of `trashedDuplicates` and `hiddenDuplicates`: uploads that got a duplicate the
+    /// entry does not link (reported `duplicateInTrash`).
+    var trashedKeys: Set<String> { Set(trashedDuplicates.keys).union(hiddenDuplicates.keys) }
 
     /// The record of the entry file (looked up by its NFC form).
     public func record(for entryFile: String) -> Record? { entries[ImportIDs.nfc(entryFile)] }
@@ -115,7 +123,9 @@ public struct ImportState: Codable, Equatable, Sendable, CustomStringConvertible
         try PrivateFile.write(data, to: Self.file(out: out))
     }
 
-    private enum Keys: String, CodingKey { case schema, server, feedId, entries, immichUploads, trashedDuplicates }
+    private enum Keys: String, CodingKey {
+        case schema, server, feedId, entries, immichUploads, trashedDuplicates, hiddenDuplicates
+    }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
@@ -128,6 +138,7 @@ public struct ImportState: Codable, Equatable, Sendable, CustomStringConvertible
         immichUploads = try c.decode([String: String].self, forKey: .immichUploads)
         // Absent in a state file from before the field: none.
         trashedDuplicates = try c.decodeIfPresent([String: String].self, forKey: .trashedDuplicates) ?? [:]
+        hiddenDuplicates = try c.decodeIfPresent([String: String].self, forKey: .hiddenDuplicates) ?? [:]
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -138,10 +149,12 @@ public struct ImportState: Codable, Equatable, Sendable, CustomStringConvertible
         try c.encode(entries, forKey: .entries)
         try c.encode(immichUploads, forKey: .immichUploads)
         try c.encode(trashedDuplicates, forKey: .trashedDuplicates)
+        try c.encode(hiddenDuplicates, forKey: .hiddenDuplicates)
     }
 
     public var description: String {
-        "ImportState(entries: \(entries.count), uploads: \(immichUploads.count), inTrash: \(trashedDuplicates.count))"
+        "ImportState(entries: \(entries.count), uploads: \(immichUploads.count), inTrash: \(trashedDuplicates.count), "
+            + "hidden: \(hiddenDuplicates.count))"
     }
     public var debugDescription: String { description }
     public var customMirror: Mirror { Mirror(self, children: []) }

@@ -165,7 +165,9 @@ public struct ImportReport: Codable, Equatable, Sendable, CustomStringConvertibl
     }
 
     private static func note(_ reason: ReportReason) -> String {
-        reason == .duplicateInTrash ? " (in the Immich trash: restore them there, then run the import again)" : ""
+        reason == .duplicateInTrash
+            ? " (in the Immich trash or Locked Folder: restore them, or move them out, then run the import again with --upload-unmatched)"
+            : ""
     }
 
     private static func note(_ outcome: EntryOutcome) -> String {
