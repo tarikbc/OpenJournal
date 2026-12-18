@@ -336,6 +336,7 @@ enum ReviewPage {
             box.appendChild(title(it.title));
             box.appendChild(el('p', 'reason', it.reason));
             box.appendChild(strip(it.photos, 'Entry photo'));
+            if (it.choice === 'other') { box.appendChild(el('p', 'reason', 'Already answered: decisions.json moves this to another day. A click here replaces that answer.')); }
             var choices = el('div', 'choices');
             var move = el('button', 'primary' + (it.choice === 'move' ? ' chosen' : ''));
             move.type = 'button';
@@ -357,6 +358,7 @@ enum ReviewPage {
             box.appendChild(el('div', 'kicker', 'Wrong day?'));
             box.appendChild(el('h2', null, 'Which entry belongs to ' + it.empty + '?'));
             box.appendChild(el('p', 'reason', it.reason));
+            if (it.choice === 'other') { box.appendChild(el('p', 'reason', 'Already answered: decisions.json moves this to another day. A click here replaces that answer.')); }
             var cards = el('div', 'cards');
             it.entries.forEach(function (e, i) {
               var c = el('button', 'card' + (it.choice === 'e' + i ? ' chosen' : ''));

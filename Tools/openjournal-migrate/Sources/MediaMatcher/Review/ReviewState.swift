@@ -60,6 +60,9 @@ public enum ReviewError: Error, Equatable, Sendable {
     case badChoice
 }
 
+/// The review items and the choices made so far. A date item whose entries already have day answers
+/// that are none of its options (written into `decisions.json` by another tool, for example a check of
+/// whole runs of days) reads as `other`: it counts as answered, and a click on the page replaces it.
 /// The review items and the choices made so far. Choices are strings, as the page sends them:
 /// a photo takes `c0`…`c4` (a candidate), `none` (not in Immich) or `omit` (leave out); a
 /// move takes `move` or `keep`; a which-one question takes `e0`… (the entry for the empty
@@ -148,16 +151,19 @@ public struct ReviewState: Sendable {
         case .move(let m):
             guard let d = decisions.days.last(where: { $0.entryFile == m.entryFile && $0.from == m.from })
             else { return nil }
-            return d.to == m.to ? "move" : d.to == m.from ? "keep" : nil
+            return d.to == m.to ? "move" : d.to == m.from ? "keep" : "other"
         case .which(let w):
             var kept = 0
+            var decided = 0
             for (i, e) in w.entries.enumerated() {
                 guard let d = decisions.days.last(where: { $0.entryFile == e.entryFile && $0.from == e.from })
                 else { continue }
                 if d.to == w.emptyDay { return "e\(i)" }
+                decided += 1
                 if d.to == e.from { kept += 1 }
             }
-            return kept == w.entries.count ? "keep" : nil
+            guard decided == w.entries.count else { return nil }
+            return kept == w.entries.count ? "keep" : "other"
         }
     }
 

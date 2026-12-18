@@ -119,6 +119,37 @@ private struct Book {
         #expect(throws: ReviewError.self) { try s.decide(item: 0, choice: "e2") }
     }
 
+    @Test func dayAnswersFromElsewhereCountAsAnswered() throws {
+        // The move item: an answer to a third day reads as "other" and is not left open.
+        var move = Book().state(DecisionsFile(matches: "sha", days: [
+            DayDecision(entryFile: "Entries/2026-03-03_Late.html", from: "2026-03-03", to: "2026-03-01"),
+        ]))
+        #expect(move.choice(for: 0) == "other")
+        #expect(move.counts.datesLeft == 0)
+        // An answer made for another day of the entry (a different `from`) still leaves it open.
+        let stale = Book().state(DecisionsFile(matches: "sha", days: [
+            DayDecision(entryFile: "Entries/2026-03-03_Late.html", from: "2026-03-04", to: "2026-03-01"),
+        ]))
+        #expect(stale.choice(for: 0) == nil)
+        // A click replaces it.
+        try move.decide(item: 0, choice: "keep")
+        #expect(move.choice(for: 0) == "keep")
+        // The which item: every entry answered, none to the empty day, one moved elsewhere → "other";
+        // only some entries answered → still open.
+        let a = ExportEntry(sourceFile: "Entries/2026-03-03_A.html", day: "2026-03-03", title: "A", assets: [])
+        let b = ExportEntry(sourceFile: "Entries/2026-03-03_B.html", day: "2026-03-03", title: nil, assets: [])
+        let x = ExportEntry(sourceFile: "Entries/2026-03-01.html", day: "2026-03-01", title: nil, assets: [])
+        let both = ReviewState(entries: [x, a, b], results: [], decisions: DecisionsFile(matches: "sha", days: [
+            DayDecision(entryFile: a.sourceFile, from: "2026-03-03", to: "2026-03-04"),
+            DayDecision(entryFile: b.sourceFile, from: "2026-03-03", to: "2026-03-03"),
+        ]))
+        #expect(both.choice(for: 0) == "other")
+        let one = ReviewState(entries: [x, a, b], results: [], decisions: DecisionsFile(matches: "sha", days: [
+            DayDecision(entryFile: a.sourceFile, from: "2026-03-03", to: "2026-03-04"),
+        ]))
+        #expect(one.choice(for: 0) == nil)
+    }
+
     @Test func decisionsFileIsSchema2AndAtomic() throws {
         let out = tempFolder("oj-review")
         var s = Book().state(DecisionsFile(matches: "abc"))
