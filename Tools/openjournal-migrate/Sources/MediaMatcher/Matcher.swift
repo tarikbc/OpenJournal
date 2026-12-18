@@ -39,8 +39,11 @@ public struct MatchResult: Codable, Sendable, Equatable {
 public struct MatcherConfig: Sendable {
     public var timeTolerance: TimeInterval = 2
     public var aspectTolerance: Double = 0.03
-    public var acceptDistance: Float = 0.35
-    public var reviewDistance: Float = 0.6
+    // Tuned on one real journal (export copies vs Immich `.thumbnail` prints, Vision revision 2):
+    // the same picture scored 0.30–0.60 (median 0.51), different pictures 0.94 and up at the 5th
+    // percentile (rarely down to 0.5). A lone exact-time match is kept up to `reviewDistance`.
+    public var acceptDistance: Float = 0.62
+    public var reviewDistance: Float = 0.85
     public var dayRadius: Int = 1
 
     public init() {}

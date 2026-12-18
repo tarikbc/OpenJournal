@@ -97,7 +97,7 @@ struct Harness {
 
     func run(
         _ entries: [ExportEntry], source: FakeSource, comparer: FakeComparer,
-        already: [String: MatchResult] = [:], config: MatcherConfig = MatcherConfig(),
+        already: [String: MatchResult] = [:], config: MatcherConfig = testConfig(),
         session: MatchSession = MatchSession()
     ) async throws -> [MatchResult] {
         let infos = self.infos
@@ -112,11 +112,28 @@ struct Harness {
     }
 }
 
+/// Pins the thresholds the fake distances were written for, so tests do not follow the tuned defaults.
+func testConfig() -> MatcherConfig {
+    var c = MatcherConfig()
+    c.acceptDistance = 0.35
+    c.reviewDistance = 0.6
+    return c
+}
+
 func todaySource(_ a: [ImmichAsset]) -> FakeSource { FakeSource([dayString: a]) }
 
 // MARK: Tests
 
 @Suite struct MatcherTests {
+    @Test func defaultsAreTuned() {
+        let c = MatcherConfig()
+        #expect(c.acceptDistance == 0.62)
+        #expect(c.reviewDistance == 0.85)
+        #expect(c.timeTolerance == 2)
+        #expect(c.aspectTolerance == 0.03)
+        #expect(c.dayRadius == 1)
+    }
+
     @Test func exactTimeIsMatched() async throws {
         var h = Harness()
         let a = h.asset("a")

@@ -95,8 +95,8 @@ The browser downloads `decisions.json`:
 
 - Built for and tuned on one real journal; other exports may need changes.
 - A photo that was edited, cropped or screenshotted may look different enough to go to review.
-- The picture thresholds (`MatcherConfig`) are first guesses; check a run's report before you
-  trust the automatic matches.
+- The picture thresholds (`MatcherConfig`: accept 0.62, review 0.85) were tuned on one journal;
+  check a run's report before you trust the automatic matches.
 
 ## License
 
