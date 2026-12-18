@@ -1,0 +1,143 @@
+import AppleJournalExport
+import CryptoKit
+import Foundation
+
+/// `openjournal-migrate review --out <folder> [--export <folder>] [--no-open]`.
+public struct ReviewOptions: Sendable {
+    public var out: URL
+    /// The extracted export; nil to use the one the last match recorded in `run.json`.
+    public var export: URL?
+    /// Open the page in the default browser.
+    public var open: Bool
+    /// From `IMMICH_API_KEY` only, for large previews. Never printed, never written.
+    public var apiKey: String?
+
+    public static let usage = """
+        Usage: openjournal-migrate review --out <folder> [--export <folder>] [--no-open]
+        Set IMMICH_API_KEY for large Immich previews; without it the review shows small thumbnails.
+        """
+
+    public static func parse(_ arguments: [String], environment: [String: String]) throws -> ReviewOptions {
+        guard arguments.first == "review" else { throw UsageError(usage) }
+        var values: [String: String] = [:]
+        var open = true
+        var rest = arguments.dropFirst()
+        while let arg = rest.popFirst() {
+            if arg == "--no-open" {
+                open = false
+                continue
+            }
+            let name: String
+            let value: String
+            if let eq = arg.firstIndex(of: "="), arg.hasPrefix("--") {
+                name = String(arg[..<eq])
+                value = String(arg[arg.index(after: eq)...])
+            } else {
+                guard let next = rest.popFirst() else { throw UsageError("\(arg) needs a value.\n\(usage)") }
+                name = arg
+                value = next
+            }
+            guard ["--out", "--export"].contains(name) else {
+                throw UsageError("Unknown option \(name).\n\(usage)")
+            }
+            values[name] = value
+        }
+        guard let out = values["--out"], !out.isEmpty else { throw UsageError(usage) }
+        if let e = values["--export"], e.isEmpty { throw UsageError(usage) }
+        func folder(_ path: String) -> URL {
+            URL(fileURLWithPath: (path as NSString).expandingTildeInPath, isDirectory: true)
+        }
+        let key = (environment["IMMICH_API_KEY"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return ReviewOptions(
+            out: folder(out), export: values["--export"].map(folder), open: open,
+            apiKey: key.isEmpty ? nil : key)
+    }
+}
+
+extension ReviewOptions: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    public var description: String {
+        "ReviewOptions(out: \(out.path), export: \(export?.path ?? "from run.json"), open: \(open), "
+            + "apiKey: \(apiKey == nil ? "none" : "<redacted>"))"
+    }
+
+    public var debugDescription: String { description }
+
+    public var customMirror: Mirror {
+        Mirror(
+            self,
+            children: [
+                "out": out, "export": export as Any, "open": open,
+                "apiKey": apiKey == nil ? "none" : "<redacted>",
+            ])
+    }
+}
+
+/// Everything the review needs, read from the out folder of a match run. Reads `matches.json`
+/// and never changes it; writes `decisions.json` only to carry choices over from a
+/// `decisions.json` made for an earlier `matches.json`.
+public struct ReviewSetup: Sendable {
+    public let state: ReviewState
+    public let export: ExportParseResult
+    /// The Immich server of the match run, from `run.json`.
+    public let immich: URL?
+    /// The SHA-256 of `matches.json`.
+    public let matches: String
+    /// Lines to print (no titles, names or ids).
+    public let notes: [String]
+
+    public static func prepare(_ options: ReviewOptions) throws -> ReviewSetup {
+        let out = options.out
+        let matchesURL = MatchStore.file(out: out)
+        guard let data = try? Data(contentsOf: matchesURL) else {
+            throw UsageError("No matches.json in the out folder. Run match first (see README).")
+        }
+        let file: MatchFile
+        do {
+            guard let loaded = try MatchStore.load(out: out) else { throw CocoaError(.fileNoSuchFile) }
+            file = loaded
+        } catch {
+            throw UsageError("matches.json in the out folder is damaged. Run match again.")
+        }
+        guard file.schema == MatchFile.currentSchema, file.matcherVersion >= 4 else {
+            throw UsageError(
+                "matches.json was made by an older version of the tool. Run match again first: it reuses the downloads, so it is faster.")
+        }
+        let sha = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+
+        guard let exportFolder = try options.export ?? MatchOptions.recordedExport(out: out) else {
+            throw UsageError("Give --export <folder>: the extracted Apple Journal export.")
+        }
+        let export: ExportParseResult
+        do {
+            export = try ExportParser.parse(folder: exportFolder)
+        } catch {
+            throw UsageError("No Entries folder in the export folder. Give --export <folder>: the extracted export.")
+        }
+
+        let loaded: DecisionStore.Loaded
+        do {
+            loaded = try DecisionStore.load(out: out, matches: sha)
+        } catch {
+            throw UsageError("decisions.json in the out folder is damaged. Move it away to start again.")
+        }
+        var notes: [String] = []
+        var decisions = loaded.decisions
+        if !loaded.sameMatches {
+            decisions = DecisionStore.fitting(loaded.decisions, entries: export.entries, results: file.results)
+            let before = loaded.decisions.media.count + loaded.decisions.days.count
+            let after = decisions.media.count + decisions.days.count
+            do {
+                try DecisionStore.save(decisions, out: out)
+            } catch {
+                throw UsageError("Cannot write decisions.json in the out folder.")
+            }
+            notes.append(
+                "decisions.json was made for an earlier matches.json: kept \(after) of \(before) choices that still fit. "
+                    + "The old file is \(loaded.backup?.lastPathComponent ?? "kept").")
+        }
+        let state = ReviewState(entries: export.entries, results: file.results, decisions: decisions)
+        return ReviewSetup(
+            state: state, export: export, immich: try MatchOptions.recordedServer(out: out),
+            matches: sha, notes: notes)
+    }
+}

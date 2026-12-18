@@ -92,6 +92,11 @@ public final class ReviewServer: Sendable {
         for await _ in doneStream { return }
     }
 
+    /// The counts of the choices so far.
+    public func counts() async -> ReviewCounts {
+        await book.state.counts
+    }
+
     public func stop() {
         listener.cancel()
         doneContinuation.finish()

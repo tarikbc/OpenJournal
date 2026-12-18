@@ -226,6 +226,7 @@ public struct ReportWriter: Sendable {
             <body data-filter="all" data-report-id="\(e(stamp.reportId))" data-matches="\(e(stamp.matches))">
             <header>
             <h1>Journal media matches</h1>
+            <p class="tip">To decide only the uncertain items and the day fixes, one click each, run <code>openjournal-migrate review --out &lt;this folder&gt;</code> in Terminal.</p>
             <ul class="summary">\(stat(counts.total, "assets"))\(stat(counts.matched, "matched", "c-matched"))\(stat(checks, "to check", "c-review"))\(stat(counts.review, "review", "c-review"))\(stat(counts.unmatched, "unmatched", "c-unmatched"))\(stat(counts.skipped, "skipped"))</ul>
             <ul class="summary">\(stat(counts.byTime, "by time"))\(stat(counts.byTimeAndPicture, "by time and picture"))\(stat(counts.byTimeShifted, "by shifted time"))\(stat(counts.byPicture, "by picture"))\(stat(noDate, "no sidecar date"))\(stat(parseIssues, "parse issues"))</ul>
             <nav>
@@ -358,6 +359,8 @@ public struct ReportWriter: Sendable {
         body{margin:0;font:14px/1.4 -apple-system,system-ui,sans-serif;background:var(--bg);color:var(--fg)}
         header{position:sticky;top:0;z-index:1;background:var(--bg);border-bottom:1px solid var(--line);padding:12px 20px}
         h1{font-size:18px;margin:0 0 6px}
+        .tip{margin:0 0 6px;color:var(--muted);font-size:13px}
+        .tip code{font:12px ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--fg)}
         .summary{display:flex;flex-wrap:wrap;gap:2px 16px;list-style:none;margin:0 0 4px;padding:0;color:var(--muted)}
         .summary .n{color:var(--fg);font-weight:600;font-variant-numeric:tabular-nums}
         .c-matched .n{color:var(--ok)}.c-review .n{color:var(--warn)}.c-unmatched .n{color:var(--bad)}
