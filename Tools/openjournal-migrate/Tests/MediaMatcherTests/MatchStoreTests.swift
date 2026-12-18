@@ -79,17 +79,98 @@ final class ProgressLog: @unchecked Sendable {
                 candidates: ["A", "B"]),
             MatchResult(entryFile: "Entries/2026-01-01.html", assetId: "a", status: .unmatched),
         ]
-        try MatchStore.save(results, out: out)
+        try MatchStore.save(MatchFile(config: MatcherConfig(), results: results), out: out)
         // Sorted by entry file; assets keep their order inside an entry.
-        #expect(try MatchStore.load(out: out) == [results[1], results[2], results[0]])
+        #expect(try MatchStore.load(out: out)?.results == [results[1], results[2], results[0]])
         // Written atomically: no temporary file is left behind.
         #expect(try FileManager.default.contentsOfDirectory(atPath: out.path) == ["matches.json"])
         // No file yet: nothing to resume.
-        #expect(try MatchStore.load(out: tempFolder("oj-out")) == [])
+        #expect(try MatchStore.load(out: tempFolder("oj-out")) == nil)
         // A damaged file is an error, never silently replaced.
         let bad = tempFolder("oj-out")
-        try Data("[{".utf8).write(to: bad.appendingPathComponent("matches.json"))
+        try Data("{\"schema\": 1, \"results\": [{".utf8).write(to: bad.appendingPathComponent("matches.json"))
         #expect(throws: (any Error).self) { try MatchStore.load(out: bad) }
+    }
+
+    @Test func matchesFileHasSchemaAndHeader() throws {
+        let out = tempFolder("oj-out")
+        let r = MatchResult(
+            entryFile: "Entries/2026-01-01.html", assetId: "a", status: .matched, immichAssetId: "X",
+            method: .time, distance: 0.25, timeDiff: 1, file: "Resources/a.heic")
+        try MatchStore.save(MatchFile(config: MatcherConfig(), results: [r]), out: out)
+        let data = try Data(contentsOf: MatchStore.file(out: out))
+        let json = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        #expect(json["schema"] as? Int == 1)
+        #expect(json["matcherVersion"] as? Int == 2 && Matcher.version == 2)
+        // No report yet: the key is there, with null.
+        #expect(json.keys.contains("reportId") && json["reportId"] is NSNull)
+        let config = try #require(json["config"] as? [String: Any])
+        #expect(Set(config.keys) == [
+            "timeTolerance", "aspectTolerance", "acceptDistance", "reviewDistance",
+            "pictureReviewAbove", "dayRadius",
+        ])
+        #expect(config["acceptDistance"] as? Double == 0.62)
+        let first = try #require((json["results"] as? [[String: Any]])?.first)
+        #expect(first["retry"] as? Bool == false)
+        #expect(first["timeDiff"] as? Double == 1)
+        #expect(first["file"] as? String == "Resources/a.heic")
+        let loaded = try #require(try MatchStore.load(out: out))
+        #expect(loaded.results == [r] && loaded.sameRules(MatcherConfig()))
+        // An older file (a bare list) loads, but its results are never reused.
+        try Data("[]".utf8).write(to: MatchStore.file(out: out))
+        let old = try #require(try MatchStore.load(out: out))
+        #expect(old.results.isEmpty && !old.sameRules(MatcherConfig()))
+    }
+
+    @Test func configChangeRescores() async throws {
+        var h = Harness()
+        let a = h.asset("a"), u = h.asset("u", date: nil)
+        let export = ExportParseResult(
+            root: h.folder,
+            entries: [ExportEntry(sourceFile: "Entries/2026-12-11.html", day: dayString, title: nil, assets: [a, u])],
+            issues: [])
+        let infos = h.infos
+        let out = tempFolder("oj-out")
+        func run(_ config: MatcherConfig, _ cmp: FakeComparer) async throws -> MatchRun {
+            let source = todaySource([immich("I1"), immich("I2", at: base.addingTimeInterval(600))])
+            let runner = MatchRunner(
+                matcher: Matcher(source: source, comparer: cmp, config: config), out: out,
+                probe: { url in
+                    guard let i = infos[url.lastPathComponent] else { throw MediaProbeError.unreadable("") }
+                    return i
+                })
+            return try await runner.run(export, entries: export.entries, progress: { _ in })
+        }
+        let table: [String: Float] = ["a.heic|I1": 0.1, "a.heic|I2": 0.9, "u.heic|I1": 0.9, "u.heic|I2": 0.9]
+        let r1 = try await run(testConfig(), FakeComparer(table))
+        #expect(r1.results.map(\.status) == [.matched, .unmatched] && !r1.rescoredAll)
+        // Same rules: the match is reused, the unmatched item is matched again.
+        let second = FakeComparer(table)
+        let r2 = try await run(testConfig(), second)
+        #expect(!r2.rescoredAll && r2.results == r1.results)
+        #expect(!second.calls.isEmpty && second.calls.allSatisfy { $0.hasPrefix("u.heic") })
+        // Another threshold: nothing is reused, and the file records the new rules.
+        var looser = testConfig()
+        looser.acceptDistance = 0.4
+        let third = FakeComparer(table)
+        let r3 = try await run(looser, third)
+        #expect(r3.rescoredAll && third.calls.contains("a.heic|I1"))
+        let saved = try #require(try MatchStore.load(out: out))
+        #expect(saved.config == looser && saved.matcherVersion == Matcher.version)
+        // Another matcher version: nothing is reused either.
+        var older = saved
+        older.matcherVersion = Matcher.version - 1
+        try MatchStore.save(older, out: out)
+        let fourth = FakeComparer(table)
+        let r4 = try await run(looser, fourth)
+        #expect(r4.rescoredAll && fourth.calls.contains("a.heic|I1"))
+        // An empty export still leaves a matches.json for the report.
+        let empty = tempFolder("oj-out")
+        let none = try await MatchRunner(
+            matcher: Matcher(source: todaySource([]), comparer: FakeComparer(), config: looser), out: empty
+        ).run(ExportParseResult(root: h.folder, entries: [], issues: []), entries: [], progress: { _ in })
+        let emptyFile = try MatchStore.load(out: empty)
+        #expect(none.results.isEmpty && emptyFile != nil)
     }
 
     @Test func chunksSplitOnlyAtDayBoundaries() {
@@ -131,7 +212,8 @@ final class ProgressLog: @unchecked Sendable {
         let first = fakeImmich()
         let log = ProgressLog()
         let r1 = try await runner(first, out: out).run(
-            export, entries: Array(export.entries.prefix(1)), progress: { log.add($0) })
+            export, entries: Array(export.entries.prefix(1)), progress: { log.add($0) }
+        ).results
         #expect(r1.map(\.status) == [.matched, .matched])
         #expect(r1.map(\.immichAssetId) == ["I0", "I1"])
         #expect(first.thumbnailRequests.count == 2)
@@ -142,13 +224,14 @@ final class ProgressLog: @unchecked Sendable {
         // thumbnails are not fetched again.
         let second = fakeImmich()
         let r2 = try await runner(second, out: out).run(
-            export, entries: export.entries, progress: { _ in })
+            export, entries: export.entries, progress: { _ in }
+        ).results
         #expect(Array(r2.prefix(2)) == r1)
         #expect(second.thumbnailRequests.isEmpty)
         // P3 looks like I1, which P2 already holds: it goes to review.
         #expect(r2.count == 3)
         #expect(r2[2].assetId == "P3" && r2[2].status == .review && r2[2].candidates.first == "I1")
-        #expect(try MatchStore.load(out: out) == r2)
+        #expect(try MatchStore.load(out: out)?.results == r2)
     }
 
     @Test func cancelledRunKeepsFinishedChunks() async throws {
@@ -176,6 +259,6 @@ final class ProgressLog: @unchecked Sendable {
             })
         let task = Task { try await runner.run(export, entries: export.entries, progress: { _ in }) }
         await #expect(throws: CancellationError.self) { _ = try await task.value }
-        #expect(try MatchStore.load(out: out).map(\.assetId) == ["m"])
+        #expect(try MatchStore.load(out: out)?.results.map(\.assetId) == ["m"])
     }
 }

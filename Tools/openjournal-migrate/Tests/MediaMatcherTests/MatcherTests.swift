@@ -323,8 +323,22 @@ func todaySource(_ a: [ImmichAsset]) -> FakeSource { FakeSource([dayString: a]) 
         let src = todaySource([immich("I1")])
         let cmp = FakeComparer()
         let r = try await h.run([h.entry([a, b, c])], source: src, comparer: cmp, already: already)
-        #expect(r == [prev("a", .matched), prev("b", .review), prev("c", .unmatched)])
-        #expect(src.calls.isEmpty && cmp.calls.isEmpty)
+        #expect(Array(r.prefix(2)) == [prev("a", .matched), prev("b", .review)])
+        // Only the unmatched item is matched again.
+        #expect(r[2].status == .matched && r[2].immichAssetId == "I1")
+        #expect(cmp.calls == ["c.heic|I1"])
+    }
+
+    @Test func unmatchedIsRescored() async throws {
+        var h = Harness()
+        let a = h.asset("a")
+        let key = Matcher.key(entryFile: "2026-12-11.html", assetId: "a")
+        // Immich had nothing for it last time; the photo was uploaded since.
+        let before = MatchResult(entryFile: "2026-12-11.html", assetId: "a", status: .unmatched, file: "a.heic")
+        let src = todaySource([immich("New")])
+        let r = try await h.run([h.entry([a])], source: src, comparer: FakeComparer(), already: [key: before])
+        #expect(!src.calls.isEmpty)
+        #expect(r[0].status == .matched && r[0].immichAssetId == "New")
     }
 
     @Test func filtersRunBeforeComparison() async throws {

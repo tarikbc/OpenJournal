@@ -41,6 +41,8 @@ import Testing
         #expect(clean.lines.contains("0 items failed temporarily."))
         #expect(clean.lines.contains("0 Immich thumbnails are missing."))
         #expect(!clean.lines.contains { $0.contains("matched again") })
+        let changed = RunSummary(export: export, results: [results[0]], missingThumbnails: 0, rescoredAll: true)
+        #expect(changed.lines.first == "Matching rules or thresholds changed since the last run: every item was matched again.")
     }
 
     @Test func preflightRejectsNonImage() async {

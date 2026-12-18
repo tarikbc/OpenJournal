@@ -112,7 +112,12 @@ public struct MatchOptions: Sendable {
         return "\(url.scheme?.lowercased() ?? "")://\(url.host?.lowercased() ?? "")\(port)\(path)"
     }
 
-    private struct RunRecord: Codable { let immich: String }
+    /// `run.json`. The rules fields are absent in a file from an older version.
+    private struct RunRecord: Codable {
+        let immich: String
+        var matcherVersion: Int?
+        var config: MatcherConfig?
+    }
 
     private static func runFile(_ out: URL) -> URL { out.appendingPathComponent("run.json") }
 
@@ -128,12 +133,17 @@ public struct MatchOptions: Sendable {
         }
     }
 
-    /// Writes `run.json` with the server address (never the key) when the folder has none.
-    public static func recordServer(out: URL, immich: URL) throws {
-        guard !FileManager.default.fileExists(atPath: runFile(out).path) else { return }
+    /// Writes `run.json`: the server address (never the key; the first one recorded is kept)
+    /// and the matcher version and thresholds of this run.
+    public static func recordRun(out: URL, immich: URL, config: MatcherConfig) throws {
+        let earlier = (try? Data(contentsOf: runFile(out)))
+            .flatMap { try? JSONDecoder().decode(RunRecord.self, from: $0) }
+        let record = RunRecord(
+            immich: earlier?.immich ?? serverKey(immich), matcherVersion: Matcher.version,
+            config: config)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        try encoder.encode(RunRecord(immich: serverKey(immich))).write(to: runFile(out), options: .atomic)
+        try encoder.encode(record).write(to: runFile(out), options: .atomic)
     }
 
     /// True when the folder looks synced (iCloud Drive, a cloud storage provider, Dropbox).

@@ -16,8 +16,13 @@ public struct RunSummary: Sendable {
     /// Results that could not be compared because a candidate has no Immich thumbnail.
     public let noThumbnail: Int
     public let parseIssues: Int
+    /// Earlier results were made under other rules or thresholds and were all matched again.
+    public let rescoredAll: Bool
 
-    public init(export: ExportParseResult, results: [MatchResult], missingThumbnails: Int) {
+    public init(
+        export: ExportParseResult, results: [MatchResult], missingThumbnails: Int,
+        rescoredAll: Bool = false
+    ) {
         let byKey = MatchStore.index(results)
         var mine: [MatchResult] = []
         var undated = 0
@@ -36,11 +41,16 @@ public struct RunSummary: Sendable {
         noThumbnail = mine.filter { $0.note == "thumbnail missing" }.count
         self.missingThumbnails = missingThumbnails
         parseIssues = export.issues.count
+        self.rescoredAll = rescoredAll
     }
 
     public var lines: [String] {
         let c = counts
-        return [
+        let rules =
+            rescoredAll
+            ? ["Matching rules or thresholds changed since the last run: every item was matched again."]
+            : []
+        return rules + [
             "Assets: \(c.total)  matched \(c.matched)  review \(c.review)  unmatched \(c.unmatched)  skipped \(c.skipped)",
             "Matched by time \(c.byTime), by time and picture \(c.byTimeAndPicture), by picture \(c.byPicture)",
             "No sidecar date: \(undated)",

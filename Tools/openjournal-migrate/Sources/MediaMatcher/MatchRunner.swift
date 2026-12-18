@@ -8,6 +8,15 @@ public struct MatchProgress: Sendable {
     public let counts: MatchCounts
 }
 
+/// The outcome of `MatchRunner.run`.
+public struct MatchRun: Sendable {
+    /// Every saved result, in export order.
+    public let results: [MatchResult]
+    /// True when `matches.json` held results made by another matcher version or with other
+    /// thresholds: none of them was reused, every item was matched again.
+    public let rescoredAll: Bool
+}
+
 /// Runs the matcher over an export in chunks and saves `matches.json` after each chunk, so
 /// a run of hours can stop at any time and resume where it stopped.
 public struct MatchRunner: Sendable {
@@ -45,14 +54,18 @@ public struct MatchRunner: Sendable {
         return parts
     }
 
-    /// Matches `entries` of `export`. Results already in `matches.json` are reused (failed
-    /// ones are tried again) and keep their Immich assets. Returns every saved result.
+    /// Matches `entries` of `export`. Results already in `matches.json` are reused only when
+    /// they were made by this matcher version with the same thresholds; then matched and
+    /// review results keep their Immich assets, and unmatched or failed ones are tried again.
+    /// Otherwise every earlier result is dropped and everything is matched again.
     /// On cancellation the finished chunks stay saved and `CancellationError` is thrown.
     public func run(
         _ export: ExportParseResult, entries: [ExportEntry],
         progress: @Sendable (MatchProgress) -> Void
-    ) async throws -> [MatchResult] {
-        var all = MatchStore.index(try MatchStore.load(out: out))
+    ) async throws -> MatchRun {
+        let earlier = try MatchStore.load(out: out)
+        let reuse = earlier?.sameRules(matcher.config) == true
+        var all = reuse ? MatchStore.index(earlier?.results ?? []) : [:]
         var files: [String: URL] = [:]
         for entry in export.entries {
             for asset in entry.assets {
@@ -63,6 +76,11 @@ public struct MatchRunner: Sendable {
         let session = MatchSession()
         for (key, result) in all { session.claim(result, file: files[key]) }
 
+        func save() throws {
+            try MatchStore.save(
+                MatchFile(config: matcher.config, results: Self.ordered(all, export.entries)),
+                out: out)
+        }
         let parts = Self.chunks(entries, target: chunkSize)
         var done: [MatchResult] = []
         for (i, part) in parts.enumerated() {
@@ -71,10 +89,12 @@ public struct MatchRunner: Sendable {
                 part, exportFolder: export.root, probe: probe, already: all, session: session)
             for r in results { all[Matcher.key(entryFile: r.entryFile, assetId: r.assetId)] = r }
             done += results
-            try MatchStore.save(Self.ordered(all, export.entries), out: out)
+            try save()
             progress(MatchProgress(chunk: i + 1, chunks: parts.count, counts: MatchCounts(done)))
         }
-        return Self.ordered(all, export.entries)
+        // The report needs a matches.json, even for an export without entries.
+        if parts.isEmpty { try save() }
+        return MatchRun(results: Self.ordered(all, export.entries), rescoredAll: earlier != nil && !reuse)
     }
 
     /// Entry order first, then results for assets the export no longer has (kept, not lost).

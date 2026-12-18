@@ -89,15 +89,15 @@ if let day = entries.first?.day,
 {
     fail(problem, code: 1)
 }
+let config = MatcherConfig()
 do {
-    try MatchOptions.recordServer(out: options.out, immich: options.immich)
+    try MatchOptions.recordRun(out: options.out, immich: options.immich, config: config)
 } catch {
     fail("Cannot write to the out folder.", code: 1)
 }
 
 let runner = MatchRunner(
-    matcher: Matcher(source: source, comparer: comparer, config: MatcherConfig()),
-    out: options.out)
+    matcher: Matcher(source: source, comparer: comparer, config: config), out: options.out)
 let start = Date()
 let work = Task {
     try await runner.run(export, entries: entries) { p in
@@ -124,10 +124,10 @@ interrupt.setEventHandler {
 }
 interrupt.resume()
 
-let results: [MatchResult]
+let run: MatchRun
 switch await work.result {
-case .success(let all):
-    results = all
+case .success(let outcome):
+    run = outcome
 case .failure(let error) where error is CancellationError:
     endActivity()
     say("Stopped after \(clock(Date().timeIntervalSince(start))). Finished chunks are saved in matches.json.")
@@ -143,8 +143,9 @@ signal(SIGINT, SIG_DFL)
 
 // The summary and the report cover every saved result of this export.
 let summary = RunSummary(
-    export: export, results: results,
-    missingThumbnails: VisionComparer.missingThumbnails(cache: cache).count)
+    export: export, results: run.results,
+    missingThumbnails: VisionComparer.missingThumbnails(cache: cache).count,
+    rescoredAll: run.rescoredAll)
 
 say("Writing the report.")
 let report: URL

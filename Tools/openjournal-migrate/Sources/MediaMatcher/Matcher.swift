@@ -52,7 +52,9 @@ public struct MatchResult: Codable, Sendable, Equatable {
     }
 }
 
-public struct MatcherConfig: Sendable {
+/// The thresholds of a run. Recorded in `matches.json` and `run.json`: earlier results are
+/// reused only under the same values and the same `Matcher.version`.
+public struct MatcherConfig: Codable, Sendable, Equatable {
     public var timeTolerance: TimeInterval = 2
     public var aspectTolerance: Double = 0.03
     // Tuned on one real journal (export copies vs Immich `.thumbnail` prints, Vision revision 2):
@@ -126,6 +128,10 @@ public final class MatchSession: Sendable {
 }
 
 public struct Matcher: Sendable {
+    /// Bump whenever the matching rules change (filters, constants, what goes to review), so a
+    /// rerun matches everything again instead of reusing results made under the old rules.
+    public static let version = 2
+
     let source: CandidateSource
     let comparer: PictureComparer
     let config: MatcherConfig
@@ -174,8 +180,9 @@ public struct Matcher: Sendable {
     }
 
     /// Matches the assets of `entries`. Throws only `CancellationError`; every other problem
-    /// is recorded on the asset. `already` results are reused (unless they failed) and win
-    /// clashes; so do the matches that earlier calls recorded in `session`.
+    /// is recorded on the asset. `already` results are reused when `matched` or `review` and
+    /// not marked `retry`, and win clashes; so do the matches that earlier calls recorded in
+    /// `session`. `unmatched` results are always matched again: Immich may have the asset now.
     public func match(
         _ entries: [ExportEntry], exportFolder: URL,
         probe: (URL) async throws -> MediaInfo, already: [String: MatchResult],
@@ -195,9 +202,7 @@ public struct Matcher: Sendable {
                 try Task.checkCancellation()
                 let key = Matcher.key(entryFile: entry.sourceFile, assetId: asset.id)
                 let file = asset.file.map { exportFolder.appendingPathComponent($0) }
-                if let prev = already[key],
-                    [.matched, .review, .unmatched].contains(prev.status), !prev.retry
-                {
+                if let prev = already[key], [.matched, .review].contains(prev.status), !prev.retry {
                     scored.append(
                         Scored(
                             index: scored.count, key: key, result: prev, file: file,

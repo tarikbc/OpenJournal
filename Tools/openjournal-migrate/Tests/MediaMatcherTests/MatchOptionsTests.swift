@@ -94,12 +94,17 @@ import Testing
     @Test func differentServerRefused() throws {
         let out = tempFolder("oj-outdir")
         let a = URL(string: "https://photos.example.org")!
-        // A new out folder takes any server, and remembers it without the key.
+        // A new out folder takes any server, and remembers it without the key, with the
+        // matcher version and thresholds of the run.
         try MatchOptions.checkServer(out: out, immich: a)
-        try MatchOptions.recordServer(out: out, immich: a)
+        try MatchOptions.recordRun(out: out, immich: a, config: MatcherConfig())
         let saved = try String(contentsOf: out.appendingPathComponent("run.json"), encoding: .utf8)
         #expect(saved.contains("photos.example.org"))
         #expect(!saved.lowercased().contains("key"))
+        let record = try #require(
+            try JSONSerialization.jsonObject(with: Data(saved.utf8)) as? [String: Any])
+        #expect(record["matcherVersion"] as? Int == Matcher.version)
+        #expect((record["config"] as? [String: Any])?["acceptDistance"] as? Double == 0.62)
         // The same server, written another way, is fine.
         try MatchOptions.checkServer(out: out, immich: URL(string: "https://PHOTOS.example.org/")!)
         try MatchOptions.checkServer(out: out, immich: URL(string: "https://photos.example.org/api")!)
@@ -110,8 +115,15 @@ import Testing
         } catch let e as UsageError {
             #expect(e.message.contains("another Immich server"))
         }
-        // Recording again keeps the first server.
-        try MatchOptions.recordServer(out: out, immich: URL(string: "https://photos.example.org/")!)
+        // Recording again keeps the first server, and records the new thresholds.
+        try MatchOptions.recordRun(out: out, immich: URL(string: "https://photos.example.org/")!, config: MatcherConfig())
         #expect(try String(contentsOf: out.appendingPathComponent("run.json"), encoding: .utf8) == saved)
+        try MatchOptions.recordRun(out: out, immich: a, config: MatcherConfig(acceptDistance: 0.5, reviewDistance: 0.8))
+        let changed = try String(contentsOf: out.appendingPathComponent("run.json"), encoding: .utf8)
+        #expect(changed.contains("photos.example.org") && changed.contains("0.8"))
+        try MatchOptions.checkServer(out: out, immich: a)
+        // An older run.json (the server only) is still read.
+        try Data(#"{"immich": "https://photos.example.org"}"#.utf8).write(to: out.appendingPathComponent("run.json"))
+        try MatchOptions.checkServer(out: out, immich: a)
     }
 }
