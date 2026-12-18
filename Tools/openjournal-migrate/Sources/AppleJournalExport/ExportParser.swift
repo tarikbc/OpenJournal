@@ -65,9 +65,7 @@ public enum ExportParser {
         }
         let doc: XMLDocument
         do {
-            doc = try XMLDocument(
-                data: normalizeHTML(html),
-                options: [.documentTidyHTML, .nodeLoadExternalEntitiesNever])
+            doc = try document(html)
         } catch {
             return (nil, [ParseIssue(file: sourceFile, kind: .invalidHTML, detail: "\(error)")])
         }
@@ -129,6 +127,14 @@ public enum ExportParser {
             return (nil, issues)
         }
         return (ExportEntry(sourceFile: sourceFile, day: day, fileDay: fileDay, title: title, assets: assets), issues)
+    }
+
+    /// The tidy tree of an entry page: the DOCTYPE stripped and the media tags rewritten
+    /// (`normalizeHTML`), then parsed with libxml's tidy, external entities never loaded.
+    static func document(_ html: Data) throws -> XMLDocument {
+        try XMLDocument(
+            data: normalizeHTML(html),
+            options: [.documentTidyHTML, .nodeLoadExternalEntitiesNever])
     }
 
     // MARK: - Helpers
@@ -258,6 +264,22 @@ public enum ExportParser {
     private static func readSidecar(
         id: String, file: String?, root: URL, sourceFile: String, issues: inout [ParseIssue]
     ) -> Sidecar? {
+        let found = lookupSidecar(id: id, file: file, root: root) {
+            try? JSONDecoder().decode(Sidecar.self, from: $0)
+        }
+        if found.value == nil, let failed = found.failed {
+            issues.append(ParseIssue(file: sourceFile, kind: .badSidecar, detail: failed))
+        }
+        return found.value
+    }
+
+    /// The sidecar lookup shared by every reader of `Resources/*.json`. Candidates in order:
+    /// `Resources/<id>.json` (the id cut to its last path component, so it cannot leave
+    /// `Resources`), then `Resources/<file base name>.json`. Returns the first candidate that
+    /// `decode` accepts; `failed` is the first candidate that exists but did not decode.
+    static func lookupSidecar<T>(
+        id: String, file: String?, root: URL, decode: (Data) -> T?
+    ) -> (value: T?, failed: String?) {
         var candidates: [String] = []
         let cleanId = (id as NSString).lastPathComponent
         if !cleanId.isEmpty { candidates.append(cleanId) }
@@ -267,14 +289,11 @@ public enum ExportParser {
         }
         var failed: String?
         for name in candidates {
-            let url = root.appendingPathComponent("Resources/\(name).json")
-            guard let data = try? Data(contentsOf: url) else { continue }
-            if let sidecar = try? JSONDecoder().decode(Sidecar.self, from: data) { return sidecar }
-            failed = failed ?? "Resources/\(name).json"
+            let path = "Resources/\(name).json"
+            guard let data = try? Data(contentsOf: root.appendingPathComponent(path)) else { continue }
+            if let value = decode(data) { return (value, failed) }
+            failed = failed ?? path
         }
-        if let failed {
-            issues.append(ParseIssue(file: sourceFile, kind: .badSidecar, detail: failed))
-        }
-        return nil
+        return (nil, failed)
     }
 }
