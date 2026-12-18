@@ -20,6 +20,9 @@ public struct LocalRecord: Codable, Equatable, Sendable {
 
 public enum LocalStoreError: Error, Equatable, Sendable {
     case unknownEntry(UUID)
+    /// `state.json` has another schema than this app version reads (a later version wrote it). The store does not
+    /// open, and the file is left as it is.
+    case unsupportedSchema(Int)
 }
 
 /// The on-disk copy of the journal: sealed entry blobs exactly as the server stores them,
@@ -48,6 +51,11 @@ public actor LocalStore {
         var records: [String: Stored]
     }
 
+    /// Only the schema field, read before the rest: a later schema can have another shape.
+    private struct Header: Decodable {
+        var schema: Int?
+    }
+
     private static let schema = 1
     /// How many content hashes a record keeps (`knownContent(_:)`).
     public static let knownContentLimit = 64
@@ -58,6 +66,8 @@ public actor LocalStore {
 
     /// Opens the store, creating the folder if needed. A missing `state.json` is a new empty
     /// store; an unreadable one throws, so a damaged file never silently empties the journal.
+    /// A `state.json` with another schema (written by a later app version) throws
+    /// `LocalStoreError.unsupportedSchema` before anything in the folder changes.
     /// Blob files no record points at (left by a crash) are deleted.
     public init(directory: URL) throws {
         let fm = FileManager.default
@@ -66,7 +76,10 @@ public actor LocalStore {
         try fm.createDirectory(at: entriesURL, withIntermediateDirectories: true)
         let loaded: State
         if fm.fileExists(atPath: stateURL.path) {
-            loaded = try JournalJSON.decode(State.self, from: try Data(contentsOf: stateURL))
+            let data = try Data(contentsOf: stateURL)
+            let schema = try JournalJSON.decode(Header.self, from: data).schema ?? 0
+            guard schema == Self.schema else { throw LocalStoreError.unsupportedSchema(schema) }
+            loaded = try JournalJSON.decode(State.self, from: data)
         } else {
             loaded = State(schema: Self.schema, cursor: 0, feedId: nil, records: [:])
         }

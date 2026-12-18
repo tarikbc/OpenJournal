@@ -239,3 +239,31 @@ private func blobFiles(_ dir: URL) throws -> [String] {
         #expect(throws: (any Error).self) { try LocalStore(directory: dir) }
     }
 }
+
+@Test func newerSchemaIsRefused() async throws {
+    try await withTempDirectory { dir in
+        let store = try LocalStore(directory: dir)
+        try await store.put(id: UUID(), revision: 1, baseRevision: 1, blob: Data([1]), dirty: false)
+        let state = dir.appendingPathComponent("state.json")
+        // A later app version wrote schema 2 (here with an unknown field too).
+        var object = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: state)) as? [String: Any])
+        object["schema"] = 2
+        object["newField"] = true
+        let newer = try JSONSerialization.data(withJSONObject: object)
+        try newer.write(to: state)
+        // A blob file no record points at: a store that does not open must not clean it up.
+        let stray = dir.appendingPathComponent("entries/stray.blob")
+        try Data([9]).write(to: stray)
+
+        #expect(throws: LocalStoreError.unsupportedSchema(2)) { try LocalStore(directory: dir) }
+        // Nothing was rewritten or deleted.
+        #expect(try Data(contentsOf: state) == newer)
+        #expect(FileManager.default.fileExists(atPath: stray.path))
+        #expect(try blobFiles(dir).count == 2)
+
+        // A state with no schema at all is refused too, as schema 0.
+        object.removeValue(forKey: "schema")
+        try JSONSerialization.data(withJSONObject: object).write(to: state)
+        #expect(throws: LocalStoreError.unsupportedSchema(0)) { try LocalStore(directory: dir) }
+    }
+}
