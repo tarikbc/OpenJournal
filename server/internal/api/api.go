@@ -30,7 +30,7 @@ type server struct {
 
 // New returns the HTTP handler for the OpenJournal API.
 func New(st *store.Store, version string) http.Handler {
-	s := &server{store: st, version: version, proofLimit: newRateLimiter(proofLimitPerMinute, time.Minute)}
+	s := &server{store: st, version: version, proofLimit: newRateLimiter(proofFailuresPerMinute, time.Minute, maxTrackedClients)}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/health", s.health)
 	mux.HandleFunc("POST /v1/pair", s.pair)

@@ -117,24 +117,39 @@ func TestProofRefusesUnknownRevokedAndMalformed(t *testing.T) {
 	}
 }
 
-func TestProofRateLimitPerIP(t *testing.T) {
+func TestProofRateLimitCountsFailures(t *testing.T) {
 	h, st := newAPI(t)
 	id, _ := pairDevice(t, st)
-	for i := 0; i < 30; i++ {
+	// Good proofs never use the budget: many devices behind one proxy address share it.
+	for i := 0; i < 100; i++ {
 		if rec := postProof(h, proofJSON(id, testNonce), "198.51.100.7:4000"); rec.Code != 200 {
-			t.Fatalf("request %d: %d", i, rec.Code)
+			t.Fatalf("good proof %d: %d", i, rec.Code)
 		}
 	}
-	rec := postProof(h, proofJSON(id, testNonce), "198.51.100.7:4001")
+	unknown := proofJSON("0123456789abcdef0123456789abcdef", testNonce)
+	for i := 0; i < 30; i++ {
+		body := unknown
+		if i%2 == 1 {
+			body = `not json`
+		}
+		if rec := postProof(h, body, "198.51.100.7:4001"); rec.Code != 404 {
+			t.Fatalf("failure %d: %d", i, rec.Code)
+		}
+	}
+	// After 30 failures in the minute, even a good proof from that client is refused.
+	rec := postProof(h, proofJSON(id, testNonce), "198.51.100.7:4002")
 	if rec.Code != 429 || strings.TrimSpace(rec.Body.String()) != `{"error":"rate_limited"}` {
-		t.Fatalf("31st: %d %s", rec.Code, rec.Body)
+		t.Fatalf("after the limit: %d %s", rec.Code, rec.Body)
 	}
-	// Refused requests count too, and other clients are not limited.
-	if rec := postProof(h, `not json`, "198.51.100.7:4002"); rec.Code != 429 {
-		t.Fatalf("malformed after limit: %d", rec.Code)
-	}
+	// Other clients are not limited; IPv6 clients are grouped by /64.
 	if rec := postProof(h, proofJSON(id, testNonce), "198.51.100.8:4000"); rec.Code != 200 {
 		t.Fatalf("other client: %d", rec.Code)
+	}
+	for i := 0; i < 30; i++ {
+		postProof(h, unknown, fmt.Sprintf("[2001:db8:1:2::%x]:4000", i+1))
+	}
+	if rec := postProof(h, proofJSON(id, testNonce), "[2001:db8:1:2::ffff]:4000"); rec.Code != 429 {
+		t.Fatalf("same /64: %d", rec.Code)
 	}
 	// The pairing lock does not apply to proofs.
 	for i := 0; i < 10; i++ {

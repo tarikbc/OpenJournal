@@ -6,7 +6,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"net"
 	"net/http"
 	"regexp"
 	"time"
@@ -17,8 +16,8 @@ import (
 const (
 	// proofContext starts every proof message, so a proof is never valid for another purpose.
 	proofContext = "openjournal-proof-v1"
-	// proofLimitPerMinute is how many proof requests one client IP may send in a minute.
-	proofLimitPerMinute = 30
+	// proofFailuresPerMinute is how many failed proof requests one client may make in a minute.
+	proofFailuresPerMinute = 30
 	// maxProofBody is the largest proof request body. A larger body is refused like a malformed one.
 	maxProofBody = 1024
 )
@@ -32,21 +31,27 @@ type proofRequest struct {
 
 // proof lets a paired device check that this server is its own server, without sending its token: the answer is an
 // HMAC-SHA256 of the device's nonce, keyed with the token hash stored at pairing. The device computes the same key
-// from the token it holds. Unknown, revoked and malformed requests all get the same 404, with no detail.
+// from the token it holds. Unknown, revoked and malformed requests all get the same 404, with no detail, and count
+// toward the client's failure limit; good proofs do not.
 func (s *server) proof(w http.ResponseWriter, r *http.Request) {
-	if !s.proofLimit.allow(clientIP(r), time.Now()) {
+	client, now := clientKey(r), time.Now()
+	if !s.proofLimit.allow(client, now) {
 		writeError(w, http.StatusTooManyRequests, "rate_limited")
 		return
+	}
+	refuse := func() {
+		s.proofLimit.fail(client, now)
+		writeError(w, http.StatusNotFound, "not_found")
 	}
 	var req proofRequest
 	err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxProofBody)).Decode(&req)
 	if err != nil || !hex32Re.MatchString(req.DeviceID) || !hex32Re.MatchString(req.Nonce) {
-		writeError(w, http.StatusNotFound, "not_found")
+		refuse()
 		return
 	}
 	key, err := s.store.TokenHashForDevice(req.DeviceID)
 	if errors.Is(err, store.ErrNotFound) {
-		writeError(w, http.StatusNotFound, "not_found")
+		refuse()
 		return
 	}
 	if err != nil {
@@ -56,13 +61,4 @@ func (s *server) proof(w http.ResponseWriter, r *http.Request) {
 	mac := hmac.New(sha256.New, key)
 	mac.Write([]byte(proofContext + "|" + req.Nonce + "|" + req.DeviceID))
 	writeJSON(w, http.StatusOK, map[string]string{"proof": base64.StdEncoding.EncodeToString(mac.Sum(nil))})
-}
-
-// clientIP is the address the request came from, without the port.
-func clientIP(r *http.Request) string {
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
-	}
-	return host
 }
