@@ -6,7 +6,8 @@ import OpenJournalCore
 /// `asset.read`).
 ///
 /// The file name Immich keeps is the export file's own name (a UUID and the extension). The
-/// upload names no device and no app. Immich answers a file it already has with the existing
+/// upload's form fields name no device and no app; its User-Agent is URLSession's default, which
+/// names the tool (Immich does not store it). Immich answers a file it already has with the existing
 /// asset's id (a duplicate), for example after an upload whose answer was lost: the entry then
 /// links that asset, and Immich never gets a second copy.
 ///

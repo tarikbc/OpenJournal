@@ -174,7 +174,8 @@ public struct ImportReport: Codable, Equatable, Sendable, CustomStringConvertibl
         switch outcome {
         case .created, .updated, .unchanged: ""
         case .uploadedAgain: " (missing on the server: stored again)"
-        case .changedInApp: " (edited in the app: the app's version stays)"
+        case .changedInApp:
+            " (edited in the app: the app's version stays; it may also mean the state file was lost, see README)"
         case .deletedInApp: " (deleted in the app: stays deleted)"
         case .cannotOpen: " (the server copy does not open: left as is)"
         case .conflict: " (left as is: run the import again later)"

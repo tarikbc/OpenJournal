@@ -58,9 +58,9 @@ public enum ReportReason: String, Codable, Sendable, CaseIterable {
     case missingFile
     /// An audio file larger than an attachment can be.
     case attachmentTooLarge
-    /// An audio file whose attachment id the server already holds with another size (an earlier
-    /// import stored another file under it; an id names one attachment only): its entry is not
-    /// sent (outcome `conflict`).
+    /// An audio file whose attachment id the server already holds with other bytes (an earlier
+    /// import stored another file under it, or the stored bytes do not open; an id names one
+    /// attachment only): its entry is not sent (outcome `conflict`).
     case attachmentChanged
 }
 
@@ -160,6 +160,13 @@ public struct PlanProblem: Codable, Equatable, Sendable {
         case dayDecisionBadDay
         /// A review item without a choice (without `--allow-undecided`).
         case undecided
+        /// The entry would change although `matches.json`, `decisions.json` and the time zone
+        /// are those of its last import (a new or incomplete export, or another tool version);
+        /// without `--allow-content-change` (see `ImportInputs`).
+        case contentChanged
+        /// The export has more parse issues of some kind than at the last commit run (for
+        /// example missing media files); without `--allow-content-change`.
+        case exportIssuesGrew
     }
 
     public let kind: Kind

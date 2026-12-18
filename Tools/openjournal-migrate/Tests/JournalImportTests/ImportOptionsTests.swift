@@ -1,6 +1,7 @@
 import Foundation
 import JournalImport
 import MediaMatcher
+import OpenJournalCore
 import Testing
 
 private func parse(_ arguments: [String], environment: [String: String] = [:]) throws -> ImportOptions {
@@ -133,13 +134,68 @@ private func usageMessage(_ arguments: [String], environment: [String: String] =
 
     @Test func descriptionRedactsKeys() throws {
         let options = try parse(
-            ["--out", "/tmp/o", "--commit", "--server", "https://journal.test", "--invite", "INVITE-CODE-9"],
+            ["--out", "/tmp/o", "--commit", "--server", "https://journal.test", "--invite", "ZXCV-BNM9"],
             environment: ["IMMICH_API_KEY": "the-read-key-123"])
         for text in [String(describing: options), String(reflecting: options), dumped(options)] {
             #expect(!text.contains("the-read-key-123"))
-            #expect(!text.contains("INVITE-CODE-9"))
+            #expect(!text.contains("ZXCV-BNM9"))
             #expect(text.contains("<redacted>"))
         }
+    }
+
+    @Test func inviteMustBeAnInviteCode() throws {
+        let commit = ["--out", "/tmp/o", "--commit", "--server", "https://journal.test", "--invite"]
+        // 8 Crockford Base32 characters in any case; "-" and spaces are ignored, as the server does.
+        for good in ["ABCD-1234", "abcd-efgh", "ABCD EFGH", "01234567", "Z9Z9-Z9Z9"] {
+            #expect(try parse(commit + [good]).invite == good, "\(good.count)")
+        }
+        // Wrong length, letters outside the alphabet (I, L, O, U), other characters.
+        let bad = [
+            "INV-1", "ABCDEFGHJ", "ABCD-EFG", "ABCD-EFGO", "ABCD-EFGU", "ABCD-EFGI", "ABCD-EFGL", "ABCD_EFGH",
+            "ABCD.EFGH", "ABCD-EFGÉ",
+        ]
+        for value in bad {
+            let message = usageMessage(commit + [value])
+            #expect(message?.hasPrefix("--invite needs the 8-character code") == true, "\(value.count)")
+            #expect(message?.contains(value) == false)
+        }
+        // The recovery key given by mistake: its own message, and never shown.
+        let recovery = RecoveryKey.generate().displayText
+        for value in [recovery, recovery.lowercased().replacingOccurrences(of: "-", with: " ")] {
+            let message = usageMessage(commit + [value])
+            #expect(message?.hasPrefix("That --invite value is a recovery key.") == true)
+            #expect(message?.contains(value) == false)
+            #expect(message?.contains(String(recovery.prefix(5))) == false)
+        }
+    }
+
+    @Test func uploadKeyItemIsNeverTheDeviceToken() throws {
+        let base = ["--out", "/tmp/o", "--commit", "--server", "https://journal.test", "--upload-unmatched"]
+        for item in ["OpenJournal import device", "openjournal IMPORT device", " OpenJournal import device "] {
+            #expect(
+                usageMessage(base + ["--upload-key-item", item])?.hasPrefix(
+                    "--upload-key-item names the Keychain item of the OpenJournal device token.") == true)
+        }
+        #expect(try parse(base + ["--upload-key-item", "immich-upload"]).uploadKeyItem == "immich-upload")
+    }
+
+    @Test func retryHiddenDuplicatesNeedsCommitAndUploads() throws {
+        let commit = ["--out", "/tmp/o", "--commit", "--server", "https://journal.test"]
+        #expect(usageMessage(["--out", "/tmp/o", "--retry-hidden-duplicates"]) != nil)
+        #expect(usageMessage(["--out", "/tmp/o", "--upload-unmatched", "--retry-hidden-duplicates"]) != nil)
+        #expect(usageMessage(commit + ["--retry-hidden-duplicates"]) != nil)
+        let options = try parse(commit + ["--upload-unmatched", "--retry-hidden-duplicates"])
+        #expect(options.retryHiddenDuplicates)
+        #expect(!(try parse(commit + ["--upload-unmatched"])).retryHiddenDuplicates)
+    }
+
+    @Test func allowContentChangeInBothModes() throws {
+        #expect(try parse(["--out", "/tmp/o", "--allow-content-change"]).allowContentChange)
+        #expect(!(try parse(["--out", "/tmp/o"])).allowContentChange)
+        let commit = try parse([
+            "--out", "/tmp/o", "--commit", "--server", "https://journal.test", "--allow-content-change",
+        ])
+        #expect(commit.allowContentChange)
     }
 
     @Test func usageListsImport() {

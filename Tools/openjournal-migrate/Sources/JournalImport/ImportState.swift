@@ -40,21 +40,30 @@ public struct ImportState: Codable, Equatable, Sendable, CustomStringConvertible
     /// would send the whole file on every rerun). A rerun looks it up: readable and out of the
     /// trash → linked (moved to `immichUploads`); in the trash → moved to `trashedDuplicates`.
     public var hiddenDuplicates: [String: String]
+    /// The inputs of the last commit run (nil before the first one): its parse-issue counts are
+    /// the ones a rerun compares with (see `ImportInputs`).
+    public var inputs: ImportInputs?
 
     /// One stored entry: its id, the revision the import stored or adopted, and the
-    /// `ImportHash` of that version.
+    /// `ImportHash` of that version. `inputs` (the `ImportInputs.digest` of the run that stored or
+    /// adopted it) and `content` (`ImportInputs.contentHash` of the entry then) let a rerun with the
+    /// same inputs see that the export changed; nil in a record from before the fields.
     public struct Record: Codable, Equatable, Sendable {
         public var id: UUID
         public var revision: UInt64
         public var hash: String
+        public var inputs: String?
+        public var content: String?
 
-        public init(id: UUID, revision: UInt64, hash: String) {
+        public init(id: UUID, revision: UInt64, hash: String, inputs: String? = nil, content: String? = nil) {
             self.id = id
             self.revision = revision
             self.hash = hash
+            self.inputs = inputs
+            self.content = content
         }
 
-        private enum Keys: String, CodingKey { case id, revision, hash }
+        private enum Keys: String, CodingKey { case id, revision, hash, inputs, content }
 
         public init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: Keys.self)
@@ -64,6 +73,8 @@ public struct ImportState: Codable, Equatable, Sendable, CustomStringConvertible
             self.id = id
             revision = try c.decode(UInt64.self, forKey: .revision)
             hash = try c.decode(String.self, forKey: .hash)
+            inputs = try c.decodeIfPresent(String.self, forKey: .inputs)
+            content = try c.decodeIfPresent(String.self, forKey: .content)
         }
 
         /// The id is written as the server writes ids: a lowercase UUID.
@@ -72,12 +83,15 @@ public struct ImportState: Codable, Equatable, Sendable, CustomStringConvertible
             try c.encode(id.uuidString.lowercased(), forKey: .id)
             try c.encode(revision, forKey: .revision)
             try c.encode(hash, forKey: .hash)
+            try c.encodeIfPresent(inputs, forKey: .inputs)
+            try c.encodeIfPresent(content, forKey: .content)
         }
     }
 
     public init(
         server: String, feedId: String? = nil, entries: [String: Record] = [:], immichUploads: [String: String] = [:],
-        trashedDuplicates: [String: String] = [:], hiddenDuplicates: [String: String] = [:]
+        trashedDuplicates: [String: String] = [:], hiddenDuplicates: [String: String] = [:],
+        inputs: ImportInputs? = nil
     ) {
         self.server = server
         self.feedId = feedId
@@ -85,6 +99,7 @@ public struct ImportState: Codable, Equatable, Sendable, CustomStringConvertible
         self.immichUploads = immichUploads
         self.trashedDuplicates = trashedDuplicates
         self.hiddenDuplicates = hiddenDuplicates
+        self.inputs = inputs
     }
 
     /// The keys of `trashedDuplicates` and `hiddenDuplicates`: uploads that got a duplicate the
@@ -124,7 +139,7 @@ public struct ImportState: Codable, Equatable, Sendable, CustomStringConvertible
     }
 
     private enum Keys: String, CodingKey {
-        case schema, server, feedId, entries, immichUploads, trashedDuplicates, hiddenDuplicates
+        case schema, server, feedId, entries, immichUploads, trashedDuplicates, hiddenDuplicates, inputs
     }
 
     public init(from decoder: Decoder) throws {
@@ -139,6 +154,7 @@ public struct ImportState: Codable, Equatable, Sendable, CustomStringConvertible
         // Absent in a state file from before the field: none.
         trashedDuplicates = try c.decodeIfPresent([String: String].self, forKey: .trashedDuplicates) ?? [:]
         hiddenDuplicates = try c.decodeIfPresent([String: String].self, forKey: .hiddenDuplicates) ?? [:]
+        inputs = try c.decodeIfPresent(ImportInputs.self, forKey: .inputs)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -150,6 +166,7 @@ public struct ImportState: Codable, Equatable, Sendable, CustomStringConvertible
         try c.encode(immichUploads, forKey: .immichUploads)
         try c.encode(trashedDuplicates, forKey: .trashedDuplicates)
         try c.encode(hiddenDuplicates, forKey: .hiddenDuplicates)
+        try c.encodeIfPresent(inputs, forKey: .inputs)
     }
 
     public var description: String {

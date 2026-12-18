@@ -199,7 +199,8 @@ public actor ImmichClient {
 
     /// Uploads `file` as a new asset: `POST /api/assets` (Immich 3.x, the key needs `asset.upload`). The
     /// `multipart/form-data` body has, in this order, `fileCreatedAt` and `fileModifiedAt` (both `createdAt`),
-    /// `filename`, then `assetData` (the file). It names no device and no app: Immich 3.x has no device fields.
+    /// `filename`, then `assetData` (the file). Its fields name no device and no app (Immich 3.x has no device
+    /// fields); the User-Agent is the session's (URLSession's default names the process).
     ///
     /// Immich answers a file it already has (the same SHA-1 for this user) with that asset's id and
     /// `isDuplicate`. Note that this asset can be in Immich's trash.

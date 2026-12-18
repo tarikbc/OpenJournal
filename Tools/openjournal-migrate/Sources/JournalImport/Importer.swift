@@ -45,8 +45,10 @@ public enum ImporterError: Error, Equatable, Sendable {
 /// version (also after a lost state): it is updated, not `unchanged`. Then come its attachments
 /// (each `exists` is checked against the stored bytes), then the sealed entry. The state is
 /// saved after every upload and every entry, so a rerun after a crash at any point never uploads
-/// twice, never duplicates an entry and never overwrites one edited in the app. A record whose id
-/// is not the derived id (another journal key) is ignored.
+/// again a file the state records, never duplicates an entry and never overwrites one edited in
+/// the app. (A crash between an upload and its state save, a Locked Folder duplicate and a purged
+/// trash duplicate send a file again; Immich deduplicates, so it never stores it twice.) A record
+/// whose id is not the derived id (another journal key) is ignored.
 ///
 /// Any error other than `conflict` and `tooLarge` stops the run: the state is saved and the
 /// error is rethrown (a network error, `unauthorized`, `feedChanged` when a `PUT` answers with
@@ -59,6 +61,12 @@ public enum ImporterError: Error, Equatable, Sendable {
 /// restored server can hold an older version, or none, of an entry an app has edited or deleted
 /// since; a write before that app syncs would bring the entry back or make a conflict copy. The
 /// first run, and an accepted run, store the feed id.
+///
+/// With `inputs`, the state records them, and every record stored or adopted carries their
+/// `digest` and the entry's `ImportInputs.contentHash` (see `ImportInputs.changes`).
+///
+/// Progress: `progress` gets a count-only line after every 50 entries ("Imported 150 of 845") and
+/// after every 10 files uploaded ("Uploaded 10 files to Immich").
 public struct Importer: Sendable {
     private let server: any ImportServer
     private let key: JournalKey
@@ -66,6 +74,8 @@ public struct Importer: Sendable {
     private let uploader: (any MediaUploading)?
     private let out: URL
     private let acceptRestoredServer: Bool
+    private let inputs: ImportInputs?
+    private let progress: @Sendable (String) -> Void
     private let now: @Sendable () -> Date
 
     /// `builder.ids` must be made from `key`. `out` is the out folder (it must exist).
@@ -73,7 +83,8 @@ public struct Importer: Sendable {
     /// app has synced with the restored server).
     public init(
         server: any ImportServer, key: JournalKey, builder: EntryBuilder, uploader: (any MediaUploading)?, out: URL,
-        acceptRestoredServer: Bool = false, now: @escaping @Sendable () -> Date = { Date() }
+        acceptRestoredServer: Bool = false, inputs: ImportInputs? = nil,
+        progress: @escaping @Sendable (String) -> Void = { _ in }, now: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.server = server
         self.key = key
@@ -81,8 +92,20 @@ public struct Importer: Sendable {
         self.uploader = uploader
         self.out = out
         self.acceptRestoredServer = acceptRestoredServer
+        self.inputs = inputs
+        self.progress = progress
         self.now = now
     }
+
+    /// A progress line after this many entries, and after this many uploads.
+    static let entriesPerLine = 50
+    static let uploadsPerLine = 10
+
+    /// The progress line after `done` entries of `total` (counts only).
+    public static func importedLine(_ done: Int, of total: Int) -> String { "Imported \(done) of \(total)" }
+
+    /// The progress line after `count` uploaded files (counts only).
+    public static func uploadedLine(_ count: Int) -> String { "Uploaded \(count) files to Immich" }
 
     /// Runs the plan, saves the state after every step and the report at the end, and returns
     /// the report (`mode = .commit`).
@@ -109,12 +132,20 @@ public struct Importer: Sendable {
             latest[change.id] = change
         }
 
+        // Saved with the first entry or upload: the issue counts a rerun compares with.
+        if let inputs { state.inputs = inputs }
+
         var tally = ReportTally(mode: .commit, plan: plan)
-        for resolved in plan.entries {
+        var uploads = 0
+        for (index, resolved) in plan.entries.enumerated() {
             let id = builder.ids.entryID(sourceFile: resolved.entry.sourceFile)
             let result = try await importEntry(
-                resolved, id: id, copy: latest[id].map(classify), feedId: pull.feedId, state: &state)
+                resolved, id: id, copy: latest[id].map(classify), feedId: pull.feedId, state: &state,
+                uploads: &uploads)
             tally.add(resolved.entry.sourceFile, result.outcome, result.built, extra: result.extra)
+            if (index + 1) % Self.entriesPerLine == 0 {
+                progress(Self.importedLine(index + 1, of: plan.entries.count))
+            }
         }
         try state.save(out: out)
         try tally.report.save(out: out)
@@ -130,10 +161,14 @@ public struct Importer: Sendable {
     }
 
     private func importEntry(
-        _ resolved: ResolvedEntry, id: UUID, copy: ServerCopy?, feedId: String, state: inout ImportState
+        _ resolved: ResolvedEntry, id: UUID, copy: ServerCopy?, feedId: String, state: inout ImportState,
+        uploads: inout Int
     ) async throws -> EntryResult {
         let file = resolved.entry.sourceFile
         let record = state.record(for: file).flatMap { $0.id == id ? $0 : nil }
+        // The marks of a record this run stores or adopts.
+        let mark = inputs?.digest
+        let content = try inputs.map { _ in try ImportInputs.contentHash(resolved, builder: builder) }
 
         var built = try builder.build(resolved, uploaded: state.immichUploads, inTrash: state.trashedKeys)
         var hash = try ImportHash.of(built.entry)
@@ -192,7 +227,10 @@ public struct Importer: Sendable {
                     }
                 }
                 let createdAt = builder.uploadDate(for: upload.asset, day: resolved.day)
-                switch try await uploader.upload(file: upload.file, createdAt: createdAt) {
+                let uploaded = try await uploader.upload(file: upload.file, createdAt: createdAt)
+                uploads += 1
+                if uploads % Self.uploadsPerLine == 0 { progress(Self.uploadedLine(uploads)) }
+                switch uploaded {
                 case .asset(let immichId): state.immichUploads[upload.key] = immichId
                 case .inTrash(let immichId) where immichId == notFound:
                     // Immich still has it, under the same id, where the key cannot read it.
@@ -215,7 +253,8 @@ public struct Importer: Sendable {
         case .skip(let skipped):
             return EntryResult(outcome: skipped, built: built)
         case .adopt(let serverRevision):
-            let adopted = ImportState.Record(id: id, revision: serverRevision, hash: hash)
+            let adopted = ImportState.Record(
+                id: id, revision: serverRevision, hash: hash, inputs: mark, content: content)
             if state.record(for: file) != adopted {
                 state.setRecord(adopted, for: file)
                 try state.save(out: out)
@@ -254,7 +293,8 @@ public struct Importer: Sendable {
         } catch OpenJournalAPIError.tooLarge {
             return EntryResult(outcome: .tooLarge, built: built)
         }
-        state.setRecord(ImportState.Record(id: id, revision: revision, hash: hash), for: file)
+        state.setRecord(
+            ImportState.Record(id: id, revision: revision, hash: hash, inputs: mark, content: content), for: file)
         try state.save(out: out)
         // Another feed id: the server was restored after the pull, so the rest of the pull is
         // stale. This entry is stored; the next run pulls again.

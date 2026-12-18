@@ -1,5 +1,5 @@
 import AppleJournalExport
-import CryptoKit
+import Darwin
 import Foundation
 import MediaMatcher
 import OpenJournalCore
@@ -76,26 +76,41 @@ public enum ImportRunError: Error, Equatable, Sendable {
     case immichUnreachable
     /// The Immich address of `run.json` is not https (or http to this Mac): no key is sent to it.
     case immichAddressRefused
+    /// Another import run holds the lock of the out folder (`import.lock`).
+    case busy
 }
 
 /// An import run: load the out folder, plan, then a dry run or a commit run.
 ///
-/// Order: (1) the out folder's files and the export, the out folder set to 700; (2) the plan
-/// without the Immich lookup, so that a refusal list is always shown (a lookup or network error
-/// can never hide it); (3) only then, when there are picks from "Show more from Immich", the plan
-/// with the lookup (a commit requires it). A plan that cannot run saves its report and throws
-/// `refused` before any OpenJournal call. (4) A dry run makes no OpenJournal call and saves its
-/// report. (5) A commit checks the state's server, pairs once (device "Mac import", the token
-/// kept in the Keychain), unlocks the journal with the recovery key typed at a hidden prompt, and
-/// stores the plan with `Importer`.
+/// Order: (1) the out folder's files and the export, the out folder set to 700, then the lock of
+/// the out folder (`import.lock`: one run at a time); (2) the plan without the Immich lookup, so
+/// that a refusal list is always shown (a lookup or network error can never hide it); (3) only
+/// then, when there are picks from "Show more from Immich", the plan with the lookup (a commit
+/// requires it). (4) Unless `--allow-content-change`, the check of `ImportInputs.changes` against
+/// the state: a rerun whose export changed is refused like a plan with problems. A plan that
+/// cannot run saves its report and throws `refused` before any OpenJournal call. (5) A dry run
+/// makes no OpenJournal call and saves its report. (6) A commit checks the state's server and
+/// reads a Keychain upload key, pairs once (device "Mac import", the token kept in the Keychain),
+/// unlocks the journal with the recovery key typed at a hidden prompt, and stores the plan with
+/// `Importer`.
 public struct ImportRunner: Sendable {
     /// The Keychain service of the device token (the account is the server key).
     public static let deviceService = "OpenJournal import device"
     /// The device name the import pairs as.
     public static let deviceName = "Mac import"
-    /// The last console line of a commit run.
+    /// The last console line of a commit run that left nothing only in the export.
     public static let finalSteps =
         "Check the journal in the app. Then revoke the device \"Mac import\" on the server (openjournal devices, then openjournal revoke <id>), and delete the export folder and the out folder."
+    /// The next to last console line of a commit run that left items only in the export.
+    public static let finalCheck =
+        "Check the journal in the app. Then revoke the device \"Mac import\" on the server (openjournal devices, then openjournal revoke <id>)."
+    /// The last console line of a commit run that left `count` items only in the export.
+    public static func keepExport(_ count: Int) -> String {
+        "Keep the export folder: \(count) items are stored nowhere else (see import-report.json)"
+    }
+    /// The console line after a commit when the device token is in the Keychain.
+    public static let tokenStays =
+        "The device token stays in the Keychain (\(deviceService)) for a rerun. Delete it when you are done: security delete-generic-password -s \"\(deviceService)\""
     public static let recoveryPrompt = "Recovery key: "
     public static let uploadKeyPrompt = "Immich API key with asset.upload and asset.read: "
     static let typo = "That is not a recovery key: check for a typo."
@@ -114,10 +129,25 @@ public struct ImportRunner: Sendable {
 
     public func run() async throws -> ImportReport {
         let inputs = try loadInputs()
-        let plan = try await makePlan(inputs)
+        let lock = try OutFolderLock(out: options.out)
+        defer { lock.release() }
+        var plan = try await makePlan(inputs)
         let state = try loadState()
+        if !options.allowContentChange {
+            // A throwaway key: the content hash does not use the ids.
+            let changes = try inputs.fingerprint.changes(
+                plan, builder: makeBuilder(inputs, key: JournalKey.generate()), state: state)
+            if !changes.isEmpty {
+                plan.problems += changes
+                try refuse(plan)
+            }
+        }
         guard options.commit else { return try dryRun(plan, inputs: inputs, state: state) }
         return try await commit(plan, inputs: inputs, state: state)
+    }
+
+    private func makeBuilder(_ inputs: Inputs, key: JournalKey) -> EntryBuilder {
+        EntryBuilder(exportRoot: inputs.export.root, timeZone: options.timeZone, ids: ImportIDs(key: key))
     }
 
     // MARK: (1) Inputs
@@ -127,6 +157,8 @@ public struct ImportRunner: Sendable {
         var matches: MatchFile
         var matchesSHA: String
         var decisions: DecisionsFile?
+        /// What the state records of this run (`ImportInputs`).
+        var fingerprint: ImportInputs
         /// The Immich address a key may go to (`--immich`, else `run.json`'s under the address
         /// rule), or nil.
         var immich: URL?
@@ -162,16 +194,18 @@ public struct ImportRunner: Sendable {
             }
             throw ImportRunError.damagedFile("matches.json")
         }
-        let sha = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        let sha = ImportInputs.sha256(data)
 
         // Decoded as it is: `DecisionStore.load` would write a backup.
         var decisions: DecisionsFile?
+        var decisionsSHA: String?
         let decisionsURL = DecisionStore.file(out: out)
         if fm.fileExists(atPath: decisionsURL.path) {
             guard let bytes = try? Data(contentsOf: decisionsURL),
                 let decoded = try? JSONDecoder().decode(DecisionsFile.self, from: bytes)
             else { throw ImportRunError.damagedFile("decisions.json") }
             decisions = decoded
+            decisionsSHA = ImportInputs.sha256(bytes)
         }
 
         let recordedServer: URL?
@@ -202,7 +236,11 @@ public struct ImportRunner: Sendable {
         } else if let recordedServer {
             immich = MatchOptions.immichAddress(recordedServer.absoluteString)
         }
-        return Inputs(export: export, matches: matches, matchesSHA: sha, decisions: decisions, immich: immich)
+        let fingerprint = ImportInputs(
+            matchesSHA: sha, decisionsSHA: decisionsSHA, timeZone: options.timeZone, issues: export.issues)
+        return Inputs(
+            export: export, matches: matches, matchesSHA: sha, decisions: decisions, fingerprint: fingerprint,
+            immich: immich)
     }
 
     private func loadState() throws -> ImportState? {
@@ -293,6 +331,10 @@ public struct ImportRunner: Sendable {
         hint(
             [.undecided],
             "Decide the open items in review, or add --allow-undecided to import them without a link.")
+        hint(
+            [.contentChanged, .exportIssuesGrew],
+            "The export gives other entries than at their last import with the same matches.json, decisions.json and time zone, or it has more parse issues: give the complete export of the last run (--export). To store the change anyway, add --allow-content-change."
+        )
         return lines
     }
 
@@ -300,8 +342,7 @@ public struct ImportRunner: Sendable {
 
     private func dryRun(_ plan: ImportPlan, inputs: Inputs, state: ImportState?) throws -> ImportReport {
         // A throwaway key: the dry run seals only to check sizes, and the hash does not use the ids.
-        let builder = EntryBuilder(
-            exportRoot: inputs.export.root, timeZone: options.timeZone, ids: ImportIDs(key: JournalKey.generate()))
+        let builder = makeBuilder(inputs, key: JournalKey.generate())
         let report = try DryRunner.run(plan, builder: builder, state: state, uploadUnmatched: options.uploadUnmatched)
         try report.save(out: options.out)
         for line in report.summary { say(line) }
@@ -318,36 +359,50 @@ public struct ImportRunner: Sendable {
         let serverKey = MatchOptions.serverKey(server)
         // Bodies of uploads that a killed run left in the temp folder.
         ImmichClient.removeStaleUploadBodies()
-        // Before any call, so a refusal never spends an invite.
+        // Before any call, so these refusals never spend an invite. (A refusal after pairing keeps
+        // the device token in the Keychain: the rerun needs no new invite.)
         var state = loaded ?? ImportState(server: serverKey)
         guard state.server == serverKey else { throw ImportRunError.serverMismatch }
         var uploadAddress: URL?
+        var itemKey: String?
         if options.uploadUnmatched {
             guard let address = inputs.immich else { throw ImportRunError.immichAddressRefused }
             uploadAddress = address
+            // A Keychain upload key is read before pairing: a missing item spends no invite.
+            if let item = options.uploadKeyItem { itemKey = try uploadKey(item: item) }
+        }
+        if options.retryHiddenDuplicates {
+            // Looked up again as duplicates in the trash: linked once readable, uploaded again once
+            // purged, hidden again when Immich still gives the same id.
+            state.trashedDuplicates.merge(state.hiddenDuplicates) { _, hidden in hidden }
+            state.hiddenDuplicates = [:]
         }
 
-        let token = try await deviceToken(server: server, serverKey: serverKey)
+        let (token, tokenKept) = try await deviceToken(server: server, serverKey: serverKey)
         let client = dependencies.connect(server, token)
         do {
             guard let keyring = try await client.keyring() else { throw ImportRunError.noKeyring }
             let key = try unlock(keyring)
             var uploader: (any MediaUploading)?
             if let uploadAddress {
-                uploader = ImmichMediaUploader(client: dependencies.immich(uploadAddress, try uploadKey()))
+                let uploadKey = try itemKey ?? promptedUploadKey()
+                uploader = ImmichMediaUploader(client: dependencies.immich(uploadAddress, uploadKey))
             }
-            let builder = EntryBuilder(
-                exportRoot: inputs.export.root, timeZone: options.timeZone, ids: ImportIDs(key: key))
             let importer = Importer(
-                server: client, key: key, builder: builder, uploader: uploader, out: options.out,
-                acceptRestoredServer: options.acceptRestoredServer)
+                server: client, key: key, builder: makeBuilder(inputs, key: key), uploader: uploader, out: options.out,
+                acceptRestoredServer: options.acceptRestoredServer, inputs: inputs.fingerprint,
+                progress: dependencies.say)
             let report = try await importer.commit(plan, state: &state)
             try report.save(out: options.out)
             for line in report.summary { say(line) }
-            say(
-                "The device token stays in the Keychain (\(Self.deviceService)) for a rerun. Delete it when you are done: security delete-generic-password -s \"\(Self.deviceService)\""
-            )
-            say(Self.finalSteps)
+            if tokenKept { say(Self.tokenStays) }
+            let kept = Self.keptOnlyInExport(report)
+            if kept == 0 {
+                say(Self.finalSteps)
+            } else {
+                say(Self.finalCheck)
+                say(Self.keepExport(kept))
+            }
             return report
         } catch OpenJournalAPIError.unauthorized {
             // The device was revoked: a token that no longer works is of no use.
@@ -356,12 +411,23 @@ public struct ImportRunner: Sendable {
         }
     }
 
+    /// The items of a commit that the export holds and the server and Immich do not: an entry
+    /// not stored (`tooLarge`, `conflict`, `cannotOpen`), a photo or video not linked
+    /// (`notInImmich`, `duplicateInTrash` (also a hidden duplicate in the Locked Folder),
+    /// `undecided`), and an item not carried (`attachmentTooLarge`, `unknownKind`). Zero: the export
+    /// may be deleted.
+    public static func keptOnlyInExport(_ report: ImportReport) -> Int {
+        let reasons: [ReportReason] = [.notInImmich, .duplicateInTrash, .undecided, .attachmentTooLarge, .unknownKind]
+        let outcomes: [EntryOutcome] = [.tooLarge, .conflict, .cannotOpen]
+        return reasons.map(report.count).reduce(0, +) + outcomes.map(report.count).reduce(0, +)
+    }
+
     /// The stored device token of the server, or a new one from the invite (paired as "Mac
-    /// import" and kept in the Keychain).
-    private func deviceToken(server: URL, serverKey: String) async throws -> String {
+    /// import" and kept in the Keychain). `kept`: the token is in the Keychain for a rerun.
+    private func deviceToken(server: URL, serverKey: String) async throws -> (token: String, kept: Bool) {
         if let token = try dependencies.secrets.read(service: Self.deviceService, account: serverKey), !token.isEmpty {
             if options.invite != nil { say("This Mac is already paired with this server: the invite is not used.") }
-            return token
+            return (token, true)
         }
         guard let invite = options.invite else { throw ImportRunError.needsInvite }
         let paired: PairResult
@@ -370,9 +436,11 @@ public struct ImportRunner: Sendable {
         } catch OpenJournalAPIError.invalidInvite, OpenJournalAPIError.pairingLocked {
             throw ImportRunError.inviteRejected
         }
+        var kept = true
         do {
             try dependencies.secrets.write(paired.token, service: Self.deviceService, account: serverKey)
         } catch {
+            kept = false
             say("The device token cannot be kept in the Keychain: a later run needs a new invite.")
         }
         // The id comes from the server: it is shown only when it looks like one.
@@ -386,7 +454,7 @@ public struct ImportRunner: Sendable {
         } else {
             say("Paired as the device \"\(Self.deviceName)\". Revoke it when the import is done (openjournal devices).")
         }
-        return paired.token
+        return (paired.token, kept)
     }
 
     /// The journal key, from a recovery key typed at a hidden prompt (at most 3 tries).
@@ -409,17 +477,47 @@ public struct ImportRunner: Sendable {
         throw ImportRunError.recoveryKeyRejected
     }
 
-    /// The Immich upload key: the Keychain item (`--upload-key-item`), or a hidden prompt.
-    private func uploadKey() throws -> String {
-        let key: String?
-        if let item = options.uploadKeyItem {
-            key = try dependencies.secrets.read(service: item, account: nil)
-        } else {
-            key = try dependencies.readSecret(Self.uploadKeyPrompt)
-        }
+    /// The Immich upload key from the Keychain item (`--upload-key-item`).
+    private func uploadKey(item: String) throws -> String {
+        try Self.checkedUploadKey(try dependencies.secrets.read(service: item, account: nil))
+    }
+
+    /// The Immich upload key typed at a hidden prompt.
+    private func promptedUploadKey() throws -> String {
+        try Self.checkedUploadKey(try dependencies.readSecret(Self.uploadKeyPrompt))
+    }
+
+    private static func checkedUploadKey(_ key: String?) throws -> String {
         let trimmed = (key ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw ImportRunError.uploadKeyMissing }
         return trimmed
+    }
+}
+
+/// The lock of an out folder: `flock` on `<out>/import.lock` (created with mode 600, never
+/// through a link) for the length of a run, so two runs never write the state or the report at
+/// once. `release()` drops it; the system drops it when the process ends, so a killed run leaves
+/// no stale lock (the empty file stays).
+struct OutFolderLock {
+    static let fileName = "import.lock"
+    private let fd: Int32
+
+    /// Throws `ImportRunError.busy` when another run holds the lock.
+    init(out: URL) throws {
+        let path = out.appendingPathComponent(Self.fileName).path
+        let fd = open(path, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { throw ImportFileError.cannotWrite(Self.fileName) }
+        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
+            let busy = errno == EWOULDBLOCK
+            close(fd)
+            throw busy ? ImportRunError.busy : ImportFileError.cannotWrite(Self.fileName)
+        }
+        self.fd = fd
+    }
+
+    func release() {
+        flock(fd, LOCK_UN)
+        close(fd)
     }
 }
 
@@ -496,6 +594,8 @@ public enum ImportMessages {
         case .immichAddressRefused:
             return
                 "The Immich address in run.json is not https (or http to this Mac), so no key is sent to it. Nothing was sent."
+        case .busy:
+            return "Another import run uses this out folder. Nothing was sent. Wait until it ends, then run again."
         }
     }
 

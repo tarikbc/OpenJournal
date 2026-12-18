@@ -80,6 +80,9 @@ actor FakeImportServer: ImportServer {
 
     func count(_ kind: Kind) -> Int { numbers[kind] ?? 0 }
 
+    /// The journal is set up (or reset) in the app meanwhile: the server's keyring.
+    func setKeyring(_ keyring: Keyring?) { storedKeyring = keyring }
+
     /// The ids of the `putEntry` calls, in order.
     var putEntryIds: [UUID] {
         calls.compactMap {
@@ -220,15 +223,20 @@ final class MemorySecretStore: SecretStore, @unchecked Sendable {
     private var items: [(service: String, account: String, value: String)] = []
     /// What was deleted, as `service|account`.
     private var deletions: [String] = []
+    /// Thrown by every `write` (a Keychain that refuses).
+    private var writeFailure: (any Error)?
 
     init(_ items: [(service: String, account: String, value: String)] = []) { self.items = items }
+
+    func failWrites(with error: any Error) { lock.withLock { writeFailure = error } }
 
     func read(service: String, account: String?) throws -> String? {
         lock.withLock { items.first { $0.service == service && (account == nil || $0.account == account) }?.value }
     }
 
     func write(_ value: String, service: String, account: String) throws {
-        lock.withLock {
+        try lock.withLock {
+            if let writeFailure { throw writeFailure }
             if let index = items.firstIndex(where: { $0.service == service && $0.account == account }) {
                 items[index].value = value
             } else {

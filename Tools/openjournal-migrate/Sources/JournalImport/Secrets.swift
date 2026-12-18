@@ -21,8 +21,11 @@ public enum SecretStoreError: Error, Equatable, Sendable {
     case keychain(OSStatus)
 }
 
-/// Generic passwords in the login Keychain, readable only while the Mac is unlocked and never
-/// moved to another device (`kSecAttrAccessibleWhenUnlockedThisDeviceOnly`).
+/// Generic passwords in the login Keychain. On macOS that is a file-based keychain: the
+/// accessibility class set here (`kSecAttrAccessibleWhenUnlockedThisDeviceOnly`) applies only to
+/// the data protection keychain, not to it. An item is not synced to iCloud, is readable while the
+/// login keychain is unlocked, and moves with the keychain file (backups, Migration Assistant):
+/// delete the device token when the import is done.
 public struct KeychainSecretStore: SecretStore {
     public init() {}
 

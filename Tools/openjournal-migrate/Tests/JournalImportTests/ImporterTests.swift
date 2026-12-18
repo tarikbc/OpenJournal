@@ -109,7 +109,49 @@ func permissions(_ url: URL) -> Int? {
     (try? FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? NSNumber)?.intValue
 }
 
+/// Console lines in order (thread-safe).
+final class LineLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var lines: [String] = []
+
+    func append(_ line: String) { lock.withLock { lines.append(line) } }
+    var all: [String] { lock.withLock { lines } }
+}
+
 @Suite struct ImporterTests {
+    @Test func progressLinesAreCountsOnly() async throws {
+        let rig = try await ImportRig.make()
+        defer { rig.f.remove() }
+        // 120 entries; each of the first 25 has one photo to upload.
+        var entries: [ResolvedEntry] = []
+        for n in 1...120 {
+            let file = "Entries/2026-01-01_Many_\(n).html"
+            let html = #"<html><body><div class="bodyText"><p>Day \#(n)</p></div></body></html>"#
+            try Data(html.utf8).write(to: rig.f.exportFolder.appendingPathComponent(file))
+            var assets: [ResolvedAsset] = []
+            if n <= 25 {
+                let resource = "Resources/MANY-\(n).jpeg"
+                try Data("photo \(n)".utf8).write(to: rig.f.exportFolder.appendingPathComponent(resource))
+                let asset = ExportAsset(id: "U\(n)", kind: .photo, file: resource, sidecar: nil)
+                assets.append(ResolvedAsset(asset: asset, action: .upload(type: .photo)))
+            }
+            let entry = ExportEntry(sourceFile: file, day: "2026-01-01", title: nil, assets: assets.map(\.asset))
+            entries.append(ResolvedEntry(entry: entry, day: "2026-01-01", assets: assets))
+        }
+        let log = LineLog()
+        let importer = Importer(
+            server: rig.server, key: rig.key, builder: rig.builder, uploader: FakeUploader(), out: rig.out,
+            progress: { log.append($0) })
+        var state = ImportState(server: ImportRig.serverKey)
+        let report = try await importer.commit(ImportPlan(entries: entries), state: &state)
+        #expect(report.count(.created) == 120)
+        #expect(report.count(.uploaded) == 25)
+        #expect(
+            log.all == [
+                "Uploaded 10 files to Immich", "Uploaded 20 files to Immich", "Imported 50 of 120",
+                "Imported 100 of 120",
+            ])
+    }
     @Test func createsEachEntryOnceWithDeterministicId() async throws {
         let rig = try await ImportRig.make()
         defer { rig.f.remove() }

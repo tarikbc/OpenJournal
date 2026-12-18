@@ -1,9 +1,11 @@
 import Foundation
 import MediaMatcher
+import OpenJournalCore
 
 /// `openjournal-migrate import --out <folder> [--export <folder>] [--time-zone <IANA id>]
-/// [--allow-undecided] [--immich <url>] [--commit --server <url> [--invite <code>]
-/// [--accept-restored-server]] [--upload-unmatched [--upload-key-item <Keychain service>]]`.
+/// [--allow-undecided] [--allow-content-change] [--immich <url>] [--commit --server <url>
+/// [--invite <code>] [--accept-restored-server]] [--upload-unmatched [--upload-key-item <Keychain
+/// service>] [--retry-hidden-duplicates]]`.
 ///
 /// A dry run unless `--commit`. No secret is ever an option: the recovery key and the upload key
 /// come from a hidden prompt (or the upload key from a Keychain item), the device token from the
@@ -26,10 +28,17 @@ public struct ImportOptions: Sendable, CustomStringConvertible, CustomDebugStrin
     /// Continue after the server was restored (with `--commit` only; only after every app has
     /// synced with the restored server).
     public var acceptRestoredServer: Bool
+    /// Store entries that would change although `matches.json`, `decisions.json` and the time
+    /// zone are those of their last import, and an export with more parse issues (see
+    /// `ImportInputs`). Without it, such a run refuses.
+    public var allowContentChange: Bool
     /// Upload to Immich the media it does not have (a commit uploads; a dry run counts them).
     public var uploadUnmatched: Bool
     /// The Keychain service of the Immich upload key; nil to type it at a hidden prompt.
     public var uploadKeyItem: String?
+    /// Look up the duplicates recorded as hidden (Locked Folder) again, as duplicates in the trash:
+    /// a purged one is uploaded again (with `--commit --upload-unmatched` only).
+    public var retryHiddenDuplicates: Bool
     /// The Immich address; when given it must be the one `match` recorded in `run.json`.
     public var immich: URL?
     /// From `IMMICH_API_KEY` only (read only: checks the picks from "Show more from Immich").
@@ -38,7 +47,8 @@ public struct ImportOptions: Sendable, CustomStringConvertible, CustomDebugStrin
     public init(
         out: URL, export: URL? = nil, timeZone: TimeZone = Self.defaultTimeZone, allowUndecided: Bool = false,
         commit: Bool = false, server: URL? = nil, invite: String? = nil, acceptRestoredServer: Bool = false,
-        uploadUnmatched: Bool = false, uploadKeyItem: String? = nil, immich: URL? = nil, immichReadKey: String? = nil
+        allowContentChange: Bool = false, uploadUnmatched: Bool = false, uploadKeyItem: String? = nil,
+        retryHiddenDuplicates: Bool = false, immich: URL? = nil, immichReadKey: String? = nil
     ) {
         self.out = out
         self.export = export
@@ -48,8 +58,10 @@ public struct ImportOptions: Sendable, CustomStringConvertible, CustomDebugStrin
         self.server = server
         self.invite = invite
         self.acceptRestoredServer = acceptRestoredServer
+        self.allowContentChange = allowContentChange
         self.uploadUnmatched = uploadUnmatched
         self.uploadKeyItem = uploadKeyItem
+        self.retryHiddenDuplicates = retryHiddenDuplicates
         self.immich = immich
         self.immichReadKey = immichReadKey
     }
@@ -58,17 +70,23 @@ public struct ImportOptions: Sendable, CustomStringConvertible, CustomDebugStrin
 
     public static let usage = """
         Usage: openjournal-migrate import --out <folder> [--export <folder>] [--time-zone <IANA id>] [--allow-undecided]
-                 [--immich <url>] [--commit --server <url> [--invite <code>] [--accept-restored-server]]
-                 [--upload-unmatched [--upload-key-item <Keychain service>]]
+                 [--allow-content-change] [--immich <url>] [--commit --server <url> [--invite <code>]
+                 [--accept-restored-server]] [--upload-unmatched [--upload-key-item <Keychain service>]
+                 [--retry-hidden-duplicates]]
         A dry run unless --commit: it sends nothing. --commit stores the entries on the OpenJournal server; the
-        recovery key is typed at a hidden prompt. --invite is needed on the first commit run only.
+        recovery key is typed at a hidden prompt. --invite (the 8-character code of openjournal invite) is needed on
+        the first commit run only. Give the same --server address on every rerun.
         IMMICH_API_KEY (asset.read) checks the picks from "Show more from Immich"; a commit needs it when there are any.
         --upload-unmatched uploads the media Immich does not have; the upload key needs asset.upload and asset.read.
+        --retry-hidden-duplicates: look up the duplicates in the Locked Folder again (a purged one is uploaded again).
+        --allow-content-change: store entries that changed although matches.json, decisions.json and the time zone
+        did not (a new or incomplete export?). A plain rerun must show updated: 0 in its dry run.
         --accept-restored-server: use it ONLY after every app has synced with the restored server.
         """
 
     private static let flags: Set<String> = [
-        "--allow-undecided", "--commit", "--accept-restored-server", "--upload-unmatched",
+        "--allow-undecided", "--commit", "--accept-restored-server", "--upload-unmatched", "--allow-content-change",
+        "--retry-hidden-duplicates",
     ]
     private static let valued: Set<String> = [
         "--out", "--export", "--time-zone", "--server", "--invite", "--upload-key-item", "--immich",
@@ -131,6 +149,17 @@ public struct ImportOptions: Sendable, CustomStringConvertible, CustomDebugStrin
             guard !invite.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw UsageError("--invite needs the code that openjournal invite gave.")
             }
+            // Never shown: a secret can be given here by mistake.
+            if (try? RecoveryKey(parsing: invite)) != nil {
+                throw UsageError(
+                    "That --invite value is a recovery key. Never put the recovery key in the command line: the import asks for it at a hidden prompt. Remove the command from the shell history, then give the invite code."
+                )
+            }
+            guard Self.isInviteCode(invite.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+                throw UsageError(
+                    "--invite needs the 8-character code that openjournal invite gave (letters and digits; \"-\" and spaces are ignored)."
+                )
+            }
         }
         if set.contains("--accept-restored-server"), !commit {
             throw UsageError("--accept-restored-server goes with --commit.")
@@ -140,6 +169,16 @@ public struct ImportOptions: Sendable, CustomStringConvertible, CustomDebugStrin
         if let item = values["--upload-key-item"] {
             guard uploadUnmatched else { throw UsageError("--upload-key-item goes with --upload-unmatched.") }
             guard !item.isEmpty else { throw UsageError("--upload-key-item needs a Keychain service name.") }
+            // The device token must never go to Immich.
+            let service = item.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard service.caseInsensitiveCompare(ImportRunner.deviceService) != .orderedSame else {
+                throw UsageError(
+                    "--upload-key-item names the Keychain item of the OpenJournal device token. Give the Keychain item of the Immich upload key."
+                )
+            }
+        }
+        if set.contains("--retry-hidden-duplicates"), !(commit && uploadUnmatched) {
+            throw UsageError("--retry-hidden-duplicates goes with --commit --upload-unmatched.")
         }
 
         var immich: URL?
@@ -158,15 +197,29 @@ public struct ImportOptions: Sendable, CustomStringConvertible, CustomDebugStrin
             out: folder(out), export: values["--export"].map(folder), timeZone: timeZone,
             allowUndecided: set.contains("--allow-undecided"), commit: commit, server: server,
             invite: values["--invite"]?.trimmingCharacters(in: .whitespacesAndNewlines),
-            acceptRestoredServer: set.contains("--accept-restored-server"), uploadUnmatched: uploadUnmatched,
-            uploadKeyItem: values["--upload-key-item"], immich: immich, immichReadKey: key.isEmpty ? nil : key)
+            acceptRestoredServer: set.contains("--accept-restored-server"),
+            allowContentChange: set.contains("--allow-content-change"), uploadUnmatched: uploadUnmatched,
+            uploadKeyItem: values["--upload-key-item"],
+            retryHiddenDuplicates: set.contains("--retry-hidden-duplicates"),
+            immich: immich, immichReadKey: key.isEmpty ? nil : key)
+    }
+
+    /// The Crockford Base32 alphabet of `openjournal invite` codes.
+    private static let inviteAlphabet = Set("0123456789ABCDEFGHJKMNPQRSTVWXYZ")
+
+    /// An invite code as `openjournal invite` makes it: 8 Crockford Base32 characters, in any case;
+    /// "-" and spaces are ignored (as the server ignores them).
+    static func isInviteCode(_ text: String) -> Bool {
+        let code = text.uppercased().filter { $0 != "-" && $0 != " " }
+        return code.count == 8 && code.allSatisfy { inviteAlphabet.contains($0) }
     }
 
     public var description: String {
         "ImportOptions(out: \(out.path), export: \(export?.path ?? "from run.json"), timeZone: \(timeZone.identifier), "
             + "allowUndecided: \(allowUndecided), commit: \(commit), server: \(server?.absoluteString ?? "none"), "
             + "invite: \(invite == nil ? "none" : "<redacted>"), acceptRestoredServer: \(acceptRestoredServer), "
-            + "uploadUnmatched: \(uploadUnmatched), uploadKeyItem: \(uploadKeyItem ?? "none"), "
+            + "allowContentChange: \(allowContentChange), uploadUnmatched: \(uploadUnmatched), "
+            + "uploadKeyItem: \(uploadKeyItem ?? "none"), retryHiddenDuplicates: \(retryHiddenDuplicates), "
             + "immich: \(immich?.absoluteString ?? "from run.json"), "
             + "immichReadKey: \(immichReadKey == nil ? "none" : "<redacted>"))"
     }
@@ -179,8 +232,9 @@ public struct ImportOptions: Sendable, CustomStringConvertible, CustomDebugStrin
             children: [
                 "out": out, "export": export as Any, "timeZone": timeZone.identifier, "allowUndecided": allowUndecided,
                 "commit": commit, "server": server as Any, "invite": invite == nil ? "none" : "<redacted>",
-                "acceptRestoredServer": acceptRestoredServer, "uploadUnmatched": uploadUnmatched,
-                "uploadKeyItem": uploadKeyItem as Any, "immich": immich as Any,
+                "acceptRestoredServer": acceptRestoredServer, "allowContentChange": allowContentChange,
+                "uploadUnmatched": uploadUnmatched, "uploadKeyItem": uploadKeyItem as Any,
+                "retryHiddenDuplicates": retryHiddenDuplicates, "immich": immich as Any,
                 "immichReadKey": immichReadKey == nil ? "none" : "<redacted>",
             ])
     }
