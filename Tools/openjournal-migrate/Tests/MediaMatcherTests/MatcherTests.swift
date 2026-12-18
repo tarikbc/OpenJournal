@@ -13,10 +13,13 @@ final class FakeSource: CandidateSource, @unchecked Sendable {
     private(set) var calls: [String] = []
     var failingDays: Set<String> = []
     var cancellingDays: Set<String> = []
+    /// Answers as Immich does for a wrong key.
+    var refusingDays: Set<String> = []
     init(_ byDay: [String: [ImmichAsset]]) { self.byDay = byDay }
     func assets(day: String) async throws -> [ImmichAsset] {
         lock.withLock { calls.append(day) }
         if failingDays.contains(day) { throw URLError(.badServerResponse) }
+        if refusingDays.contains(day) { throw ImmichError.unauthorized }
         if cancellingDays.contains(day) { throw URLError(.cancelled) }
         return byDay[day] ?? []
     }
@@ -31,6 +34,8 @@ final class FakeComparer: PictureComparer, @unchecked Sendable {
     var missing: Set<String> = []
     /// Throws `URLError(.cancelled)` for these ids.
     var cancelling: Set<String> = []
+    /// Throws `VisionComparerError.http(403)` for these ids, as for a key without asset.view.
+    var refusing: Set<String> = []
     /// Cancels the calling task on the first call, then answers normally.
     var cancelTaskOnCall = false
     private(set) var calls: [String] = []
@@ -44,6 +49,7 @@ final class FakeComparer: PictureComparer, @unchecked Sendable {
         if cancelTaskOnCall { withUnsafeCurrentTask { $0?.cancel() } }
         if failing.contains(immichAssetId) { throw URLError(.fileDoesNotExist) }
         if missing.contains(immichAssetId) { throw VisionComparerError.thumbnailMissing }
+        if refusing.contains(immichAssetId) { throw VisionComparerError.http(403) }
         if cancelling.contains(immichAssetId) { throw URLError(.cancelled) }
         return table["\(exportFile.lastPathComponent)|\(immichAssetId)"] ?? table[immichAssetId]
             ?? 0.1
@@ -590,6 +596,25 @@ func todaySource(_ a: [ImmichAsset]) -> FakeSource { FakeSource([dayString: a]) 
         src.cancellingDays = [dayString]
         let r2 = try await h.run([h.entry([a])], source: src, comparer: FakeComparer())
         #expect(r2[0].status != .matched && r2[0].note == "candidates failed")
+    }
+
+    @Test func refusedKeyStopsTheMatch() async throws {
+        var h = Harness()
+        let a = h.asset("a")
+        let h2 = h
+        // A thumbnail refused with 403.
+        let cmp = FakeComparer()
+        cmp.refusing = ["I1"]
+        await #expect(throws: ImmichRefusedError.self) {
+            _ = try await h2.run([h2.entry([a])], source: todaySource([immich("I1")]), comparer: cmp)
+        }
+        // A day search refused with 401.
+        let src = todaySource([immich("I1")])
+        src.refusingDays = ["2026-12-12"]
+        await #expect(throws: ImmichRefusedError.self) {
+            _ = try await h2.run([h2.entry([a])], source: src, comparer: FakeComparer())
+        }
+        #expect(ImmichRefusedError.message == "Immich refused the key. Check the key and run again.")
     }
 
     @Test func partialReadGivesNoHash() throws {

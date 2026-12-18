@@ -179,8 +179,9 @@ public struct Matcher: Sendable {
         error is CancellationError || Task.isCancelled
     }
 
-    /// Matches the assets of `entries`. Throws only `CancellationError`; every other problem
-    /// is recorded on the asset. `already` results are reused when `matched` or `review` and
+    /// Matches the assets of `entries`. Throws only `CancellationError`, and
+    /// `ImmichRefusedError` when Immich answers 401 or 403; every other problem is recorded
+    /// on the asset. `already` results are reused when `matched` or `review` and
     /// not marked `retry`, and win clashes; so do the matches that earlier calls recorded in
     /// `session`. `unmatched` results are always matched again: Immich may have the asset now.
     public func match(
@@ -328,6 +329,7 @@ public struct Matcher: Sendable {
                     state.days[day] = list
                 } catch {
                     if Matcher.isCancellation(error) { throw CancellationError() }
+                    if ImmichRefusedError.matches(error) { throw ImmichRefusedError() }
                     state.failedDays.insert(day)
                     failure = "candidates failed"
                     continue
@@ -372,6 +374,7 @@ public struct Matcher: Sendable {
                 return v
             } catch {
                 if Matcher.isCancellation(error) { throw CancellationError() }
+                if ImmichRefusedError.matches(error) { throw ImmichRefusedError() }
                 if case .thumbnailMissing? = error as? VisionComparerError {
                     noThumbnail = true
                 } else {

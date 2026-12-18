@@ -1,3 +1,4 @@
+import AppleJournalExport
 import Foundation
 import OpenJournalCore
 import Testing
@@ -82,6 +83,39 @@ import Testing
             try await next.distance(exportFile: exportFile, immichAssetId: "gone")
         }
         #expect(immich.thumbnailRequests.count == 1)
+    }
+
+    @Test func refusedThumbnailOrSearchStopsTheMatcher() async throws {
+        let dir = tempFolder("oj-vision")
+        try TestPictures.jpeg(seed: 0, width: 400, height: 300).write(to: dir.appendingPathComponent("a.jpg"))
+        let noon = Date(timeIntervalSince1970: 1_796_990_400)
+        let search = try JSONSerialization.data(withJSONObject: [
+            "assets": [
+                "items": [FakeImmich.asset("I0", at: noon, localDay: "2026-12-11", width: 400, height: 300)],
+                "nextCursor": NSNull(),
+            ]
+        ])
+        let asset = ExportAsset(id: "a", kind: .photo, file: "a.jpg", sidecar: Sidecar(date: noon))
+        let entry = ExportEntry(sourceFile: "Entries/2026-12-11.html", day: "2026-12-11", title: nil, assets: [asset])
+        for (searchStatus, thumbStatus) in [(200, 403), (200, 401), (401, 200), (403, 200)] {
+            let (host, session) = StubURLProtocol.install { request in
+                if request.url?.path.hasSuffix("/search/metadata") == true {
+                    return StubReply(status: searchStatus, body: search)
+                }
+                return StubReply(status: thumbStatus, body: TestPictures.jpeg(seed: 0, width: 160, height: 120))
+            }
+            let client = ImmichClient(baseURL: URL(string: "https://\(host)")!, apiKey: "k", session: session)
+            let matcher = Matcher(
+                source: ImmichCandidateSource(client: client),
+                comparer: VisionComparer(
+                    client: client, cache: dir.appendingPathComponent("cache-\(searchStatus)-\(thumbStatus)"),
+                    session: session),
+                config: MatcherConfig())
+            await #expect(throws: ImmichRefusedError.self, "search \(searchStatus), thumbnail \(thumbStatus)") {
+                _ = try await matcher.match(
+                    [entry], exportFolder: dir, probe: { try await MediaProbe.probe($0) }, already: [:])
+            }
+        }
     }
 
     @Test func prepareFetchesEachThumbnailOnce() async throws {

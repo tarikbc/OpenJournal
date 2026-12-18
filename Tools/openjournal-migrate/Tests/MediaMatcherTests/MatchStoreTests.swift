@@ -234,6 +234,37 @@ final class ProgressLog: @unchecked Sendable {
         #expect(try MatchStore.load(out: out)?.results == r2)
     }
 
+    @Test func refusedKeyStopsRunAfterSaving() async throws {
+        var h = Harness()
+        let a = h.asset("a", date: base.addingTimeInterval(-86400)), b = h.asset("b")
+        let export = ExportParseResult(
+            root: h.folder,
+            entries: [
+                ExportEntry(sourceFile: "Entries/2026-12-10.html", day: "2026-12-10", title: nil, assets: [a]),
+                ExportEntry(sourceFile: "Entries/2026-12-11.html", day: dayString, title: nil, assets: [b]),
+            ], issues: [])
+        // The key is revoked during the second chunk.
+        let cmp = FakeComparer()
+        cmp.refusing = ["I1"]
+        let source = FakeSource([
+            "2026-12-10": [immich("I0", at: base.addingTimeInterval(-86400))], dayString: [immich("I1")],
+        ])
+        let infos = h.infos
+        let out = tempFolder("oj-out")
+        let runner = MatchRunner(
+            matcher: Matcher(source: source, comparer: cmp, config: testConfig()), out: out, chunkSize: 1,
+            probe: { url in
+                guard let i = infos[url.lastPathComponent] else { throw MediaProbeError.unreadable("") }
+                return i
+            })
+        await #expect(throws: ImmichRefusedError.self) {
+            _ = try await runner.run(export, entries: export.entries, progress: { _ in })
+        }
+        // The first chunk is saved; nothing of the refused chunk is.
+        let saved = try #require(try MatchStore.load(out: out)).results
+        #expect(saved.map(\.assetId) == ["a"] && saved[0].status == .matched)
+    }
+
     @Test func cancelledRunKeepsFinishedChunks() async throws {
         var h = Harness()
         let m = h.asset("m", kind: .multiPinMap, ext: "png")

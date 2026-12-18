@@ -1,11 +1,28 @@
 import AppleJournalExport
 import Foundation
+import OpenJournalCore
 
 /// Where a run is: the chunk just saved and the counts of this run so far.
 public struct MatchProgress: Sendable {
     public let chunk: Int
     public let chunks: Int
     public let counts: MatchCounts
+}
+
+/// Immich answered 401 or 403 during a run: the key is wrong, revoked or lacks a
+/// permission. Every later request would fail too, so the run stops.
+public struct ImmichRefusedError: Error, Equatable, Sendable {
+    public static let message = "Immich refused the key. Check the key and run again."
+
+    public init() {}
+
+    static func matches(_ error: Error) -> Bool {
+        switch error {
+        case ImmichError.unauthorized, ImmichError.forbidden: return true
+        case VisionComparerError.http(401), VisionComparerError.http(403): return true
+        default: return false
+        }
+    }
 }
 
 /// The outcome of `MatchRunner.run`.
@@ -58,7 +75,8 @@ public struct MatchRunner: Sendable {
     /// they were made by this matcher version with the same thresholds; then matched and
     /// review results keep their Immich assets, and unmatched or failed ones are tried again.
     /// Otherwise every earlier result is dropped and everything is matched again.
-    /// On cancellation the finished chunks stay saved and `CancellationError` is thrown.
+    /// On cancellation the finished chunks stay saved and `CancellationError` is thrown; the
+    /// same when Immich refuses the key, with `ImmichRefusedError`.
     public func run(
         _ export: ExportParseResult, entries: [ExportEntry],
         progress: @Sendable (MatchProgress) -> Void

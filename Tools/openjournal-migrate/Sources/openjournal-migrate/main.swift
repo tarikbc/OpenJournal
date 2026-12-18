@@ -133,6 +133,9 @@ case .failure(let error) where error is CancellationError:
     say("Stopped after \(clock(Date().timeIntervalSince(start))). Finished chunks are saved in matches.json.")
     say("Run the same command to continue.")
     exit(130)
+case .failure(let error) where error is ImmichRefusedError:
+    // Finished chunks are saved in matches.json; the same command continues after the fix.
+    fail(ImmichRefusedError.message, code: 1)
 case .failure(let error) where error is DecodingError:
     fail("matches.json in the out folder is damaged. Move it away to start again.", code: 1)
 case .failure(let error):
