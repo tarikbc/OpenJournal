@@ -53,7 +53,7 @@ public struct RunSummary: Sendable {
             : []
         return rules + [
             "Assets: \(c.total)  matched \(c.matched)  review \(c.review)  unmatched \(c.unmatched)  skipped \(c.skipped)",
-            "Matched by time \(c.byTime), by time and picture \(c.byTimeAndPicture), by picture \(c.byPicture)",
+            "Matched by time \(c.byTime), by time and picture \(c.byTimeAndPicture), by shifted time \(c.byTimeShifted), by picture \(c.byPicture)",
             "No sidecar date: \(undated)",
             "Parse issues: \(parseIssues) (parse-issues.json)",
             retryable > 0

@@ -185,7 +185,10 @@ private func occurrences(of needle: String, in text: String) -> Int {
             let found = html.range(of: #"data-asset-id="\#(id)""#)!
             let open = html[..<found.lowerBound].range(of: "<", options: .backwards)!.lowerBound
             let rest = html[found.upperBound...]
-            let end = rest.range(of: "data-asset-id=")?.lowerBound ?? rest.range(of: "</main>")!.lowerBound
+            // Up to the opening tag of the next item, or the end of the list.
+            let end = rest.range(of: "data-asset-id=").map {
+                html[..<$0.lowerBound].range(of: "<", options: .backwards)!.lowerBound
+            } ?? rest.range(of: "</main>")!.lowerBound
             return String(html[open..<end])
         }
         // The filter, its rule, and its count.
@@ -298,6 +301,44 @@ private func occurrences(of needle: String, in text: String) -> Int {
         #expect(parts.first!.contains("data-none") && parts.dropFirst().first!.contains("data-none"))
         // The matched item says which asset it holds, so a loaded choice of the same asset fits.
         #expect(parts.first!.contains(#"data-immich-asset-id="I1""#))
+    }
+
+    @Test func reportLabelsShiftedTime() async throws {
+        let f = try ReportFixture(pictures: ["A", "B", "C"], immich: ["I1", "I2", "I3"])
+        let file = "Entries/2026-12-11.html"
+        let entries = [
+            ExportEntry(sourceFile: file, day: "2026-12-11", title: nil, assets: ["A", "B", "C"].map { f.asset($0) }),
+        ]
+        let results = [
+            MatchResult(
+                entryFile: file, assetId: "A", status: .matched, immichAssetId: "I1", method: .timeShifted,
+                distance: 0.3, timeDiff: 10800),
+            MatchResult(
+                entryFile: file, assetId: "B", status: .matched, immichAssetId: "I2", method: .timeShifted,
+                distance: 0.7, timeDiff: 7201),
+            MatchResult(
+                entryFile: file, assetId: "C", status: .matched, immichAssetId: "I3",
+                method: .timeShiftedAndPicture, distance: 0.2, timeDiff: 3599),
+        ]
+        let html = try await f.write(entries, results)
+        func block(_ id: String) -> String {
+            let found = html.range(of: #"data-asset-id="\#(id)""#)!
+            let open = html[..<found.lowerBound].range(of: "<", options: .backwards)!.lowerBound
+            let rest = html[found.upperBound...]
+            // Up to the opening tag of the next item, or the end of the list.
+            let end = rest.range(of: "data-asset-id=").map {
+                html[..<$0.lowerBound].range(of: "<", options: .backwards)!.lowerBound
+            } ?? rest.range(of: "</main>")!.lowerBound
+            return String(html[open..<end])
+        }
+        #expect(block("A").contains("Matched by time · distance 0.300 · same second, 3 h shifted"))
+        #expect(block("B").contains("same second, 2 h shifted"))
+        #expect(block("C").contains("Matched by time and picture · distance 0.200 · same second, 1 h shifted"))
+        #expect(!html.contains("taken 3 h apart"))
+        // As strong as an exact time: listed under Check only above acceptDistance.
+        #expect(!block("A").contains("chk") && block("B").contains("s-matched chk") && !block("C").contains("chk"))
+        #expect(html.contains(#"<span class="n">1</span> to check"#))
+        #expect(html.contains(#"<span class="n">3</span> by shifted time"#))
     }
 
     @Test func timeApartWording() {

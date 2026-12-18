@@ -691,10 +691,11 @@ func todaySource(_ a: [ImmichAsset]) -> FakeSource { FakeSource([dayString: a]) 
 @Suite struct MatchResultFieldTests {
     @Test func timeDiffIsRecorded() async throws {
         var h = Harness()
-        let a = h.asset("a"), b = h.asset("b", date: nil), c = h.asset("c", date: base.addingTimeInterval(7200))
+        // c is not a whole number of hours from I1 or I2, so they are no shifted time for it.
+        let a = h.asset("a"), b = h.asset("b", date: nil), c = h.asset("c", date: base.addingTimeInterval(7000))
         let src = todaySource([
             immich("I1", at: base.addingTimeInterval(1)), immich("I2"),
-            immich("I3", at: base.addingTimeInterval(7200 + 300)),
+            immich("I3", at: base.addingTimeInterval(7000 + 300)),
         ])
         let cmp = FakeComparer([
             "a.heic|I1": 0.1, "a.heic|I2": 0.9, "b.heic|I1": 0.9, "b.heic|I2": 0.1, "b.heic|I3": 0.9,
@@ -829,5 +830,96 @@ func todaySource(_ a: [ImmichAsset]) -> FakeSource { FakeSource([dayString: a]) 
         let a = h.asset("a"), m = h.asset("m", kind: .multiPinMap, ext: "png"), g = h.asset("g", create: false)
         let r = try await h.run([h.entry([a, m, g])], source: todaySource([immich("I1")]), comparer: FakeComparer())
         #expect(r.map(\.file) == ["a.heic", "m.png", "g.heic"])
+    }
+}
+
+// MARK: Capture times shifted by whole hours (time zones)
+
+@Suite struct ShiftedTimeTests {
+    let hour: TimeInterval = 3600
+
+    @Test func shiftedTimeIsMatched() async throws {
+        var h = Harness()
+        // Immich holds the photo 3 h later: the capture time was stored in another time zone.
+        let a = h.asset("a")
+        let r1 = try await h.run(
+            [h.entry([a])], source: todaySource([immich("I1", at: base.addingTimeInterval(3 * hour))]),
+            comparer: FakeComparer(["I1": 0.5]))
+        #expect(r1[0].status == .matched && r1[0].immichAssetId == "I1" && r1[0].method == .timeShifted)
+        #expect(r1[0].distance == 0.5 && r1[0].timeDiff == 3 * hour)
+        // Earlier, with a second of drift: still a shifted time match; timeDiff is the real gap.
+        let r2 = try await h.run(
+            [h.entry([a])], source: todaySource([immich("I2", at: base.addingTimeInterval(-3 * hour + 1))]),
+            comparer: FakeComparer(["I2": 0.5]))
+        #expect(r2[0].status == .matched && r2[0].method == .timeShifted && r2[0].timeDiff == 3 * hour - 1)
+        // One picture check, as for an exact time: too different goes to review.
+        let r3 = try await h.run(
+            [h.entry([a])], source: todaySource([immich("I1", at: base.addingTimeInterval(3 * hour))]),
+            comparer: FakeComparer(["I1": 0.7]))
+        #expect(r3[0].status == .review && r3[0].candidates == ["I1"])
+        // Several at the shifted second: the burst rules pick by picture.
+        let burst = todaySource([
+            immich("B1", at: base.addingTimeInterval(2 * hour)), immich("B2", at: base.addingTimeInterval(2 * hour + 1)),
+        ])
+        let r4 = try await h.run([h.entry([a])], source: burst, comparer: FakeComparer(["B1": 0.1, "B2": 0.5]))
+        #expect(r4[0].status == .matched && r4[0].immichAssetId == "B1" && r4[0].method == .timeShiftedAndPicture)
+        #expect(MatchCounts(r1 + r4).byTimeShifted == 2)
+    }
+
+    @Test func exactTimeBeatsShifted() async throws {
+        var h = Harness()
+        let a = h.asset("a"), b = h.asset("b", date: base.addingTimeInterval(-3 * hour))
+        let src = { todaySource([immich("I1"), immich("I2", at: base.addingTimeInterval(3 * hour))]) }
+        // I1 is at a's second, I2 three hours off: the exact one wins, even with a worse picture.
+        let r = try await h.run([h.entry([a])], source: src(), comparer: FakeComparer(["I1": 0.3, "I2": 0.1]))
+        #expect(r[0].status == .matched && r[0].immichAssetId == "I1" && r[0].method == .time)
+        // Two journal photos want I1: a at its second, b three hours off (with a closer picture).
+        // The exact one keeps it.
+        let both = try await h.run(
+            [h.entry([a, b])], source: src(),
+            comparer: FakeComparer(["a.heic|I1": 0.3, "a.heic|I2": 0.9, "b.heic|I1": 0.1, "b.heic|I2": 0.9]))
+        #expect(both[0].status == .matched && both[0].immichAssetId == "I1")
+        #expect(both[1].status == .review && both[1].immichAssetId == nil)
+    }
+
+    @Test func shiftedHalfHourIsNotTimeMatch() async throws {
+        var h = Harness()
+        let a = h.asset("a")
+        let r = try await h.run(
+            [h.entry([a])], source: todaySource([immich("I1", at: base.addingTimeInterval(1.5 * hour))]),
+            comparer: FakeComparer(["I1": 0.2]))
+        // Not a whole hour: the picture decides.
+        #expect(r[0].status == .matched && r[0].method == .picture)
+        let r2 = try await h.run(
+            [h.entry([a])], source: todaySource([immich("I1", at: base.addingTimeInterval(3 * hour + 3))]),
+            comparer: FakeComparer(["I1": 0.5]))
+        // Three hours and 3 s: outside the 2 s tolerance, so no time match.
+        #expect(r2[0].status == .review && r2[0].method == nil)
+    }
+
+    @Test func shiftedBeyond14hIgnored() async throws {
+        var h = Harness()
+        let a = h.asset("a")
+        let next = "2026-12-12"
+        let r14 = try await h.run(
+            [h.entry([a])], source: FakeSource([next: [immich("I14", at: base.addingTimeInterval(14 * hour))]]),
+            comparer: FakeComparer(["I14": 0.2]))
+        #expect(r14[0].status == .matched && r14[0].method == .timeShifted)
+        let r15 = try await h.run(
+            [h.entry([a])], source: FakeSource([next: [immich("I15", at: base.addingTimeInterval(15 * hour))]]),
+            comparer: FakeComparer(["I15": 0.2]))
+        #expect(r15[0].status == .matched && r15[0].method == .picture)
+    }
+
+    @Test func shiftedFailingAspectGoesToReview() async throws {
+        var h = Harness()
+        // A square crop; Immich holds the 4:3 original 3 h off, and a square look-alike.
+        let a = h.asset("a", info: MediaInfo(isVideo: false, width: 3000, height: 3000, duration: nil))
+        let src = todaySource([
+            immich("Orig", at: base.addingTimeInterval(3 * hour)),
+            immich("Other", at: base.addingTimeInterval(600), w: 3000, h: 3000),
+        ])
+        let r = try await h.run([h.entry([a])], source: src, comparer: FakeComparer(["Orig": 0.7, "Other": 0.1]))
+        #expect(r[0].status == .review && r[0].candidates == ["Orig", "Other"] && r[0].note == "edited copy?")
     }
 }

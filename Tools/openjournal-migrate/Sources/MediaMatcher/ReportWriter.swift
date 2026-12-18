@@ -32,7 +32,8 @@ public struct ReportWriter: Sendable {
         guard r.status == .matched else { return false }
         switch r.method {
         case .picture?: return true
-        case .time?: return (r.distance ?? 0) > config.acceptDistance
+        // A shifted time is as strong as an exact one.
+        case .time?, .timeShifted?: return (r.distance ?? 0) > config.acceptDistance
         default: return false
         }
     }
@@ -157,6 +158,11 @@ public struct ReportWriter: Sendable {
 
     // MARK: Page
 
+    /// For a time match across time zones: the whole hours between the two clocks.
+    static func shifted(_ seconds: TimeInterval) -> String {
+        "same second, \(Int((seconds / 3600).rounded())) h shifted"
+    }
+
     /// How far apart the journal photo and the Immich asset were taken.
     static func apart(_ seconds: TimeInterval) -> String {
         let s = Int(seconds.rounded())
@@ -221,7 +227,7 @@ public struct ReportWriter: Sendable {
             <header>
             <h1>Journal media matches</h1>
             <ul class="summary">\(stat(counts.total, "assets"))\(stat(counts.matched, "matched", "c-matched"))\(stat(checks, "to check", "c-review"))\(stat(counts.review, "review", "c-review"))\(stat(counts.unmatched, "unmatched", "c-unmatched"))\(stat(counts.skipped, "skipped"))</ul>
-            <ul class="summary">\(stat(counts.byTime, "by time"))\(stat(counts.byTimeAndPicture, "by time and picture"))\(stat(counts.byPicture, "by picture"))\(stat(noDate, "no sidecar date"))\(stat(parseIssues, "parse issues"))</ul>
+            <ul class="summary">\(stat(counts.byTime, "by time"))\(stat(counts.byTimeAndPicture, "by time and picture"))\(stat(counts.byTimeShifted, "by shifted time"))\(stat(counts.byPicture, "by picture"))\(stat(noDate, "no sidecar date"))\(stat(parseIssues, "parse issues"))</ul>
             <nav>
             <button type="button" class="on" data-filter-button="all">All</button>
             <button type="button" data-filter-button="check">Check</button>
@@ -282,7 +288,8 @@ public struct ReportWriter: Sendable {
             #"class="\#(cls)" data-asset-id="\#(e(r.assetId))" data-entry-file="\#(e(r.entryFile))"\#(held)"#
         let note = r.note.map { " · " + e($0) } ?? ""
         let flag = check ? #"<span class="flag">Check</span> "# : ""
-        let apart = r.timeDiff.map { " · " + Self.apart($0) } ?? ""
+        let isShifted = r.method == .timeShifted || r.method == .timeShiftedAndPicture
+        let apart = r.timeDiff.map { " · " + e(isShifted ? Self.shifted($0) : Self.apart($0)) } ?? ""
         switch r.status {
         case .matched:
             let theirs = figure(r.immichAssetId.flatMap { pictures.immich[$0] }, caption: "Immich")
@@ -291,6 +298,8 @@ public struct ReportWriter: Sendable {
             case .time?: method = "time"
             case .timeAndPicture?: method = "time and picture"
             case .picture?: method = "picture"
+            case .timeShifted?: method = "time"
+            case .timeShiftedAndPicture?: method = "time and picture"
             case nil: method = "earlier decision"
             }
             let distance = r.distance.map { String(format: " · distance %.3f", $0) } ?? ""

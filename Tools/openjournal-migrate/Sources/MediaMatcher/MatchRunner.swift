@@ -110,9 +110,26 @@ public struct MatchRunner: Sendable {
             try save()
             progress(MatchProgress(chunk: i + 1, chunks: parts.count, counts: MatchCounts(done)))
         }
-        // The report needs a matches.json, even for an export without entries.
-        if parts.isEmpty { try save() }
+        // A suggestion is pre-selected in the report: across the whole run, never an asset that
+        // another item holds, nor one that two items would get. Saved even for an export
+        // without entries: the report needs a matches.json.
+        Self.clearStaleSuggestions(&all)
+        try save()
         return MatchRun(results: Self.ordered(all, export.entries), rescoredAll: earlier != nil && !reuse)
+    }
+
+    static func clearStaleSuggestions(_ all: inout [String: MatchResult]) {
+        var holders: [String: Set<String>] = [:]
+        var suggested: [String: Int] = [:]
+        for (key, r) in all {
+            if r.status == .matched, let id = r.immichAssetId { holders[id, default: []].insert(key) }
+            if let id = r.suggested { suggested[id, default: 0] += 1 }
+        }
+        for (key, r) in all {
+            guard let id = r.suggested else { continue }
+            let held = holders[id]?.contains { $0 != key } == true
+            if held || suggested[id, default: 0] > 1 { all[key]?.suggested = nil }
+        }
     }
 
     /// Entry order first, then results for assets the export no longer has (kept, not lost).

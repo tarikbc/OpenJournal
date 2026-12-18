@@ -10,6 +10,11 @@ It works in this order for each photo or video of an entry:
    An Immich asset taken within 2 seconds, of the same type and shape, is the candidate.
    An asset at the same second with another shape or length (a crop, a trimmed video) is never
    matched automatically: it goes to review first, with the note "edited copy?".
+   When nothing was taken at that second, the tool also accepts an asset a whole number of
+   hours away (1 to 14 hours, earlier or later, within the same 2 seconds): the capture time was
+   stored in another time zone, for example on a trip. Such a match is as strong as one at the
+   same second and gets the same picture check; the report shows it as "same second, 3 h
+   shifted". An asset at the exact second always wins over a shifted one.
 2. **Picture.** When the time is missing or more than one asset fits, the tool compares the
    pictures with Apple's Vision feature prints (the export file against the Immich thumbnail).
    A match by picture alone is automatic only when the pictures are very close (distance 0.50 or
@@ -107,7 +112,7 @@ In the `--out` folder:
 ```json
 {
   "schema": 1,
-  "matcherVersion": 2,
+  "matcherVersion": 3,
   "config": { "acceptDistance": 0.62, "reviewDistance": 0.85, "pictureReviewAbove": 0.5,
               "timeTolerance": 2, "aspectTolerance": 0.03, "dayRadius": 1 },
   "reportId": "…",
@@ -120,7 +125,8 @@ In the `--out` folder:
 ```
 
 `status` is `matched`, `review`, `unmatched` or `skipped`. `method` is `time`,
-`timeAndPicture` or `picture`. `candidates` holds up to 5 Immich ids: the choices of a review
+`timeAndPicture`, `timeShifted`, `timeShiftedAndPicture` (the same at a whole-hour time zone
+shift) or `picture`; the import treats every `matched` result the same, whatever the method. `candidates` holds up to 5 Immich ids: the choices of a review
 item, or the other assets a match could be corrected to. `distance` and `timeDiff` (seconds
 between the two capture times) belong to the matched asset, or to the first candidate of a
 review item. `suggested` is the candidate the review page selects first. `retry` is true when
@@ -129,7 +135,7 @@ a rerun may change the result. `reportId` is set when the review page is built.
 On the review page:
 
 - **Check** lists the automatic matches most worth a look: matches by picture alone, and time
-  matches whose pictures differ more than usual.
+  matches (exact or shifted) whose pictures differ more than usual.
 - **Review only** lists the items to decide: pick the matching picture, "Not in Immich", or
   "Leave out". An item with a suggestion starts with it selected.
 - An automatic match that is wrong can be corrected: open **Wrong match or leave out** under it.

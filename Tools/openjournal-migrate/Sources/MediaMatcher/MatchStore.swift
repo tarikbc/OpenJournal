@@ -132,6 +132,8 @@ public struct MatchCounts: Sendable, Equatable {
     public var byTime = 0
     public var byTimeAndPicture = 0
     public var byPicture = 0
+    /// Both shifted time methods (a capture time stored in another time zone).
+    public var byTimeShifted = 0
 
     public init() {}
 
@@ -147,6 +149,7 @@ public struct MatchCounts: Sendable, Equatable {
             case .time?: byTime += 1
             case .timeAndPicture?: byTimeAndPicture += 1
             case .picture?: byPicture += 1
+            case .timeShifted?, .timeShiftedAndPicture?: byTimeShifted += 1
             case nil: break
             }
         }

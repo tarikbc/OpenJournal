@@ -101,7 +101,7 @@ final class ProgressLog: @unchecked Sendable {
         let data = try Data(contentsOf: MatchStore.file(out: out))
         let json = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
         #expect(json["schema"] as? Int == 1)
-        #expect(json["matcherVersion"] as? Int == 2 && Matcher.version == 2)
+        #expect(json["matcherVersion"] as? Int == 3 && Matcher.version == 3)
         // No report yet: the key is there, with null.
         #expect(json.keys.contains("reportId") && json["reportId"] is NSNull)
         let config = try #require(json["config"] as? [String: Any])
@@ -263,6 +263,43 @@ final class ProgressLog: @unchecked Sendable {
         // The first chunk is saved; nothing of the refused chunk is.
         let saved = try #require(try MatchStore.load(out: out)).results
         #expect(saved.map(\.assetId) == ["a"] && saved[0].status == .matched)
+    }
+
+    @Test func staleSuggestionCleared() async throws {
+        var h = Harness()
+        // Day 12-10 (chunk 1): a looks like X, c looks like Y, both in the overlap zone.
+        // Day 12-11 (chunk 2): b was taken at X's second (matched); d also looks like Y.
+        let a = h.asset("a", date: nil), c = h.asset("c", date: nil)
+        let b = h.asset("b"), d = h.asset("d", date: nil)
+        let export = ExportParseResult(
+            root: h.folder,
+            entries: [
+                ExportEntry(sourceFile: "Entries/2026-12-10.html", day: "2026-12-10", title: nil, assets: [a, c]),
+                ExportEntry(sourceFile: "Entries/2026-12-11.html", day: dayString, title: nil, assets: [b, d]),
+            ], issues: [])
+        let source = FakeSource([dayString: [immich("X"), immich("Y", at: base.addingTimeInterval(1800))]])
+        let cmp = FakeComparer([
+            "a.heic|X": 0.55, "a.heic|Y": 0.95, "c.heic|X": 0.95, "c.heic|Y": 0.55,
+            "b.heic|X": 0.1, "d.heic|X": 0.95, "d.heic|Y": 0.56,
+        ])
+        let infos = h.infos
+        let out = tempFolder("oj-out")
+        let runner = MatchRunner(
+            matcher: Matcher(source: source, comparer: cmp, config: MatcherConfig()), out: out, chunkSize: 1,
+            probe: { url in
+                guard let i = infos[url.lastPathComponent] else { throw MediaProbeError.unreadable("") }
+                return i
+            })
+        let run = try await runner.run(export, entries: export.entries, progress: { _ in })
+        let saved = try #require(try MatchStore.load(out: out)).results
+        #expect(saved == run.results)
+        let byId = Dictionary(uniqueKeysWithValues: saved.map { ($0.assetId, $0) })
+        #expect(byId["b"]?.status == .matched && byId["b"]?.immichAssetId == "X")
+        // X is held by b (a later chunk), Y was suggested to two items: nothing is pre-selected.
+        #expect(byId["a"]?.status == .review && byId["a"]?.candidates.first == "X")
+        #expect(byId["a"]?.suggested == nil)
+        #expect(byId["c"]?.status == .review && byId["c"]?.suggested == nil)
+        #expect(byId["d"]?.status == .review && byId["d"]?.suggested == nil)
     }
 
     @Test func cancelledRunKeepsFinishedChunks() async throws {

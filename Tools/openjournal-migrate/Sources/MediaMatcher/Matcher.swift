@@ -4,7 +4,12 @@ import Foundation
 import OpenJournalCore
 import Synchronization
 
-public enum MatchMethod: String, Codable, Sendable { case time, timeAndPicture, picture }
+/// `timeShifted` and `timeShiftedAndPicture` are the time methods for a capture time stored in
+/// another time zone: the Immich asset is a whole number of hours (1 to 14) away, within
+/// `timeTolerance`. They are as strong as `time` and `timeAndPicture`.
+public enum MatchMethod: String, Codable, Sendable {
+    case time, timeAndPicture, picture, timeShifted, timeShiftedAndPicture
+}
 public enum MatchStatus: String, Codable, Sendable { case matched, review, unmatched, skipped }
 
 public struct MatchResult: Codable, Sendable, Equatable {
@@ -130,12 +135,14 @@ public final class MatchSession: Sendable {
 public struct Matcher: Sendable {
     /// Bump whenever the matching rules change (filters, constants, what goes to review), so a
     /// rerun matches everything again instead of reusing results made under the old rules.
-    public static let version = 2
+    public static let version = 3
 
     let source: CandidateSource
     let comparer: PictureComparer
     let config: MatcherConfig
 
+    /// Time zones lie between UTC-12 and UTC+14, so no two clocks differ by more than this.
+    static let maxZoneShiftHours = 14
     static let maxPictureCandidates = 300
     static let maxReviewCandidates = 5
     static let clearMargin: Float = 0.05
@@ -162,6 +169,8 @@ public struct Matcher: Sendable {
         var file: URL?
         /// The sidecar date of the export asset.
         var date: Date?
+        /// For a clash: the time gap of the match (for a shifted time, the gap left after the
+        /// whole hours).
         var timeDiff: TimeInterval?
         /// Other plausible Immich ids, best first.
         var alternatives: [String]
@@ -441,9 +450,24 @@ public struct Matcher: Sendable {
         if let date {
             // Time candidates come from the type-only list, so an edited copy's original
             // (a crop, a trimmed video) is still found at its second.
-            let nearAll = typeOnly.filter {
+            var nearAll = typeOnly.filter {
                 abs($0.fileCreatedAt.timeIntervalSince(date)) <= config.timeTolerance
             }
+            /// The gap left after whole hours (1 to 14, either sign), or nil when it is not within
+            /// `timeTolerance`: a capture time stored in another time zone.
+            func shiftGap(_ c: ImmichAsset) -> TimeInterval? {
+                let d = c.fileCreatedAt.timeIntervalSince(date)
+                let hours = (d / 3600).rounded()
+                guard abs(hours) >= 1, abs(hours) <= Double(Matcher.maxZoneShiftHours) else {
+                    return nil
+                }
+                let gap = abs(d - hours * 3600)
+                return gap <= config.timeTolerance ? gap : nil
+            }
+            // An exact time always wins; only without one are shifted times candidates.
+            let shifted = nearAll.isEmpty
+            if shifted { nearAll = typeOnly.filter { shiftGap($0) != nil } }
+            func gap(_ c: ImmichAsset) -> TimeInterval? { shifted ? shiftGap(c) : diff(c) }
             let near = nearAll.filter(shapeAgrees)
             let edited = nearAll.filter { !shapeAgrees($0) }.map(\.id)
             if near.count == 1 {
@@ -458,8 +482,9 @@ public struct Matcher: Sendable {
                         make(
                             MatchResult(
                                 entryFile: entry.sourceFile, assetId: asset.id,
-                                status: .matched, immichAssetId: c.id, method: .time,
-                                distance: d), timeDiff: diff(c), alt: merged([c.id], edited)))
+                                status: .matched, immichAssetId: c.id,
+                                method: shifted ? .timeShifted : .time, distance: d),
+                            timeDiff: gap(c), alt: merged([c.id], edited)))
                 }
                 return finish(reviewOrUnmatched(merged([c.id], edited)))
             }
@@ -471,8 +496,9 @@ public struct Matcher: Sendable {
                             MatchResult(
                                 entryFile: entry.sourceFile, assetId: asset.id,
                                 status: .matched, immichAssetId: s[0].0.id,
-                                method: .timeAndPicture, distance: s[0].1),
-                            timeDiff: diff(s[0].0),
+                                method: shifted ? .timeShiftedAndPicture : .timeAndPicture,
+                                distance: s[0].1),
+                            timeDiff: gap(s[0].0),
                             alt: merged(plausible(s, limit: nil), edited)))
                 }
                 let ids = merged(review(s, limit: nil), edited)
@@ -555,8 +581,18 @@ public struct Matcher: Sendable {
         for (assetId, members) in groups {
             let external = (state.claims[assetId] ?? []).filter { !batchKeys.contains($0.key) }
             guard members.count > 1 || !external.isEmpty else { continue }
-            func key(_ i: Int) -> (Double, Float) {
-                (scored[i].timeDiff ?? .infinity, scored[i].result.distance ?? .infinity)
+            /// An exact time beats a shifted one, which beats a picture; then the time gap, then
+            /// the picture distance.
+            func key(_ i: Int) -> (Int, Double, Float) {
+                let rank: Int
+                switch scored[i].result.method {
+                case .time?, .timeAndPicture?: rank = 0
+                case .timeShifted?, .timeShiftedAndPicture?: rank = 1
+                default: rank = 2
+                }
+                return (
+                    rank, scored[i].timeDiff ?? .infinity, scored[i].result.distance ?? .infinity
+                )
             }
             let fixed = members.filter { scored[$0].fixed }
             var keepers: [Int]
