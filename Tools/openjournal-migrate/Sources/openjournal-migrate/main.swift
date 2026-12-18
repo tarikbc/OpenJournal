@@ -153,7 +153,8 @@ let summary = RunSummary(
 say("Writing the report.")
 let report: URL
 do {
-    report = try await ReportWriter(out: options.out, exportRoot: export.root, cache: cache)
+    report = try await ReportWriter(
+        out: options.out, exportRoot: export.root, cache: cache, config: config)
         .write(entries: export.entries, results: summary.results, parseIssues: summary.parseIssues)
 } catch {
     fail("Cannot write the report: \(error.localizedDescription)", code: 1)

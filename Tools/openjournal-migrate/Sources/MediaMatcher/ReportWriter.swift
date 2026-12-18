@@ -10,14 +10,29 @@ public struct ReportWriter: Sendable {
     public let exportRoot: URL
     /// The comparer's cache folder (`<out>/cache`), where the Immich thumbnails are.
     public let cache: URL
+    /// The thresholds the results were made with: a time match above `acceptDistance` is listed
+    /// under "Check".
+    public let config: MatcherConfig
 
     static let thumbPixels = 320
     static let workers = 4
 
-    public init(out: URL, exportRoot: URL, cache: URL) {
+    public init(out: URL, exportRoot: URL, cache: URL, config: MatcherConfig = MatcherConfig()) {
         self.out = out
         self.exportRoot = exportRoot
         self.cache = cache
+        self.config = config
+    }
+
+    /// The automatic matches most worth a look: picture-only matches, and lone time matches
+    /// whose pictures differ more than `acceptDistance`.
+    func needsCheck(_ r: MatchResult) -> Bool {
+        guard r.status == .matched else { return false }
+        switch r.method {
+        case .picture?: return true
+        case .time?: return (r.distance ?? 0) > config.acceptDistance
+        default: return false
+        }
     }
 
     /// Writes the page for the entries that have results, and returns its URL.
@@ -138,6 +153,18 @@ public struct ReportWriter: Sendable {
 
     // MARK: Page
 
+    /// How far apart the journal photo and the Immich asset were taken.
+    static func apart(_ seconds: TimeInterval) -> String {
+        let s = Int(seconds.rounded())
+        if s < 1 { return "same second" }
+        if s < 60 { return "taken \(s) s apart" }
+        let m = Int((seconds / 60).rounded())
+        if m < 60 { return "taken \(m) min apart" }
+        let h = Int((seconds / 3600).rounded())
+        if h < 48 { return "taken \(h) h apart" }
+        return "taken \(Int((seconds / 86400).rounded())) days apart"
+    }
+
     static func escape(_ text: String) -> String {
         var out = ""
         out.reserveCapacity(text.count)
@@ -164,6 +191,7 @@ public struct ReportWriter: Sendable {
         let counts = MatchCounts(all.map(\.result))
         let noDate = all.filter { $0.result.status != .skipped && $0.asset.sidecar?.date == nil }
             .count
+        let checks = all.filter { needsCheck($0.result) }.count
         func stat(_ n: Int, _ label: String, _ cls: String? = nil) -> String {
             let attr = cls.map { #" class="\#($0)""# } ?? ""
             return #"<li\#(attr)><span class="n">\#(n)</span> \#(label)</li>"#
@@ -186,10 +214,11 @@ public struct ReportWriter: Sendable {
             <body data-filter="all">
             <header>
             <h1>Journal media matches</h1>
-            <ul class="summary">\(stat(counts.total, "assets"))\(stat(counts.matched, "matched", "c-matched"))\(stat(counts.review, "review", "c-review"))\(stat(counts.unmatched, "unmatched", "c-unmatched"))\(stat(counts.skipped, "skipped"))</ul>
+            <ul class="summary">\(stat(counts.total, "assets"))\(stat(counts.matched, "matched", "c-matched"))\(stat(checks, "to check", "c-review"))\(stat(counts.review, "review", "c-review"))\(stat(counts.unmatched, "unmatched", "c-unmatched"))\(stat(counts.skipped, "skipped"))</ul>
             <ul class="summary">\(stat(counts.byTime, "by time"))\(stat(counts.byTimeAndPicture, "by time and picture"))\(stat(counts.byPicture, "by picture"))\(stat(noDate, "no sidecar date"))\(stat(parseIssues, "parse issues"))</ul>
             <nav>
             <button type="button" class="on" data-filter-button="all">All</button>
+            <button type="button" data-filter-button="check">Check</button>
             <button type="button" data-filter-button="review">Review only</button>
             <button type="button" data-filter-button="unmatched">Unmatched only</button>
             <span id="decided"></span>
@@ -237,9 +266,13 @@ public struct ReportWriter: Sendable {
         let ours = figure(
             asset.file.flatMap { pictures.export[$0] },
             caption: asset.kind == .video ? "Journal video" : "Journal")
+        let check = needsCheck(r)
+        let cls = "asset s-\(r.status.rawValue)" + (check ? " chk" : "")
         let attrs =
-            #"class="asset s-\#(r.status.rawValue)" data-asset-id="\#(e(r.assetId))" data-entry-file="\#(e(r.entryFile))""#
+            #"class="\#(cls)" data-asset-id="\#(e(r.assetId))" data-entry-file="\#(e(r.entryFile))""#
         let note = r.note.map { " · " + e($0) } ?? ""
+        let flag = check ? #"<span class="flag">Check</span> "# : ""
+        let apart = r.timeDiff.map { " · " + Self.apart($0) } ?? ""
         switch r.status {
         case .matched:
             let theirs = figure(r.immichAssetId.flatMap { pictures.immich[$0] }, caption: "Immich")
@@ -255,10 +288,16 @@ public struct ReportWriter: Sendable {
             let name = "o\(index)"
             let keep = #"<label class="choice no"><input type="radio" name="\#(name)" value="" data-keep checked><span>Keep the match</span></label>"#
             let override = #"<details class="override" data-decision="override"><summary>Wrong match</summary><div class="pics">\#(keep)\#(choices(r.candidates, name: name, pictures: pictures))</div></details>"#
-            return #"<div \#(attrs)><div class="pics">\#(ours)\#(theirs)</div><p class="meta">Matched by \#(method)\#(distance)\#(note)</p>\#(override)</div>"#
+            return #"<div \#(attrs)><div class="pics">\#(ours)\#(theirs)</div><p class="meta">\#(flag)Matched by \#(method)\#(distance)\#(apart)\#(note)</p>\#(override)</div>"#
         case .review:
             let name = "c\(index)"
-            return #"<fieldset \#(attrs) data-decision="review"><legend>Review</legend><div class="pics">\#(ours)\#(choices(r.candidates, name: name, pictures: pictures))</div><p class="meta">Choose the same picture\#(note)</p></fieldset>"#
+            // Distance and time gap are those of candidate 1.
+            let first =
+                r.candidates.isEmpty || (r.distance == nil && r.timeDiff == nil)
+                ? "" : " · candidate 1:" + (r.distance.map { String(format: " distance %.3f", $0) } ?? "")
+                    + (r.timeDiff.map { (r.distance == nil ? " " : ", ") + Self.apart($0) } ?? "")
+            let suggested = r.suggested == nil ? "" : " · suggested, pre-selected"
+            return #"<fieldset \#(attrs) data-decision="review"><legend>Review</legend><div class="pics">\#(ours)\#(choices(r.candidates, name: name, pictures: pictures, selected: r.suggested))</div><p class="meta">Choose the same picture\#(first)\#(suggested)\#(note)</p></fieldset>"#
         case .unmatched:
             return #"<div \#(attrs)><div class="pics">\#(ours)</div><p class="meta">Not found in Immich\#(note)</p></div>"#
         case .skipped:
@@ -266,13 +305,16 @@ public struct ReportWriter: Sendable {
         }
     }
 
-    /// One radio per candidate (with its picture), then "Not in Immich".
-    private func choices(_ ids: [String], name: String, pictures: Pictures) -> String {
+    /// One radio per candidate (with its picture), then "Not in Immich". `selected` starts checked.
+    private func choices(
+        _ ids: [String], name: String, pictures: Pictures, selected: String? = nil
+    ) -> String {
         let e = Self.escape
         var html = ""
         for (i, id) in ids.prefix(Matcher.maxReviewCandidates).enumerated() {
-            let caption = "Candidate \(i + 1) · \(id.prefix(8))"
-            html += #"<label class="choice"><input type="radio" name="\#(name)" value="\#(e(id))">\#(figure(pictures.immich[id], caption: caption))</label>"#
+            let on = id == selected
+            let caption = "Candidate \(i + 1) · \(id.prefix(8))" + (on ? " · suggested" : "")
+            html += #"<label class="choice"><input type="radio" name="\#(name)" value="\#(e(id))"\#(on ? " checked" : "")>\#(figure(pictures.immich[id], caption: caption))</label>"#
         }
         html += #"<label class="choice no"><input type="radio" name="\#(name)" value=""><span>Not in Immich</span></label>"#
         return html
@@ -316,12 +358,15 @@ public struct ReportWriter: Sendable {
         .choice:has(input:checked){border-color:var(--warn)}
         .choice.no{justify-content:center;min-height:150px}
         .meta{margin:6px 0 0;color:var(--muted);font-size:12px}
+        .flag{color:var(--warn);font-weight:600}
         .override{margin-top:6px}
         .override summary{cursor:pointer;color:var(--muted);font-size:12px}
         .override .pics{margin-top:6px}
         .s-matched:has(.override input:checked:not([data-keep])){border-left-color:var(--bad)}
         body[data-filter="review"] .asset:not(.s-review),body[data-filter="unmatched"] .asset:not(.s-unmatched){display:none}
         body[data-filter="review"] .entry:not(:has(.s-review)),body[data-filter="unmatched"] .entry:not(:has(.s-unmatched)){display:none}
+        body[data-filter="check"] .asset:not(.chk){display:none}
+        body[data-filter="check"] .entry:not(:has(.chk)){display:none}
         """
 
     static let script = """

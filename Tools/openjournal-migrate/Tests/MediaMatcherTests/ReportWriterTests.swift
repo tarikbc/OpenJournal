@@ -147,6 +147,70 @@ private func occurrences(of needle: String, in text: String) -> Int {
         #expect(ReportWriter.script.contains("kind: f.dataset.decision"))
     }
 
+    @Test func reportCheckFilterListsRiskyMatches() async throws {
+        let f = try ReportFixture(pictures: ["A", "B", "C", "D", "E"], immich: ["I1", "I2", "I3", "I4", "I5"])
+        let file = "Entries/2026-12-11.html"
+        let entries = [
+            ExportEntry(
+                sourceFile: file, day: "2026-12-11", title: nil,
+                assets: ["A", "B", "C", "D", "E"].map { f.asset($0) }),
+            ExportEntry(sourceFile: "Entries/2026-12-12.html", day: "2026-12-12", title: nil, assets: [f.asset("C")]),
+        ]
+        let results = [
+            // Picture only: always worth a look.
+            MatchResult(
+                entryFile: file, assetId: "A", status: .matched, immichAssetId: "I1", method: .picture,
+                distance: 0.45, timeDiff: 240),
+            // A lone time match whose picture is above acceptDistance (0.62).
+            MatchResult(
+                entryFile: file, assetId: "B", status: .matched, immichAssetId: "I2", method: .time,
+                distance: 0.7, timeDiff: 0),
+            MatchResult(
+                entryFile: file, assetId: "C", status: .matched, immichAssetId: "I3", method: .time,
+                distance: 0.3, timeDiff: 0.4),
+            MatchResult(
+                entryFile: file, assetId: "D", status: .matched, immichAssetId: "I4",
+                method: .timeAndPicture, distance: 0.4, timeDiff: 1),
+            // The overlap zone: review, with the best candidate pre-selected.
+            MatchResult(
+                entryFile: file, assetId: "E", status: .review, distance: 0.55, candidates: ["I5", "I1"],
+                timeDiff: 300, suggested: "I5"),
+            MatchResult(entryFile: "Entries/2026-12-12.html", assetId: "C", status: .unmatched),
+        ]
+        let html = try await f.write(entries, results)
+        func block(_ id: String) -> String {
+            let found = html.range(of: #"data-asset-id="\#(id)""#)!
+            let open = html[..<found.lowerBound].range(of: "<", options: .backwards)!.lowerBound
+            let rest = html[found.upperBound...]
+            let end = rest.range(of: "data-asset-id=")?.lowerBound ?? rest.endIndex
+            return String(html[open..<end])
+        }
+        // The filter, its rule, and its count.
+        #expect(html.contains(#"data-filter-button="check""#))
+        #expect(ReportWriter.css.contains(#"body[data-filter="check"] .asset:not(.chk)"#))
+        #expect(ReportWriter.css.contains(#"body[data-filter="check"] .entry:not(:has(.chk))"#))
+        #expect(html.contains(#"<span class="n">2</span> to check"#))
+        #expect(block("A").contains("s-matched chk") && block("B").contains("s-matched chk"))
+        #expect(!block("C").contains("chk") && !block("D").contains("chk") && !block("E").contains("chk"))
+        // How far apart the two were taken.
+        #expect(block("A").contains("taken 4 min apart"))
+        #expect(block("C").contains("same second"))
+        #expect(block("E").contains("taken 5 min apart"))
+        // The suggestion is pre-selected, so accepting it is one save.
+        #expect(block("E").contains(#"value="I5" checked"#))
+        #expect(!block("E").contains(#"value="I1" checked"#))
+    }
+
+    @Test func timeApartWording() {
+        #expect(ReportWriter.apart(0) == "same second")
+        #expect(ReportWriter.apart(0.4) == "same second")
+        #expect(ReportWriter.apart(1) == "taken 1 s apart")
+        #expect(ReportWriter.apart(240) == "taken 4 min apart")
+        #expect(ReportWriter.apart(3599) == "taken 1 h apart")
+        #expect(ReportWriter.apart(7200) == "taken 2 h apart")
+        #expect(ReportWriter.apart(3 * 86400) == "taken 3 days apart")
+    }
+
     @Test func reportEscapesTitles() async throws {
         let f = try ReportFixture(pictures: ["A"], immich: [])
         let file = #"Entries/2026-12-11_"x"<b>.html"#
