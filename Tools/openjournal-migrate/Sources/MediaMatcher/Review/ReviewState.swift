@@ -68,6 +68,10 @@ public struct ReviewState: Sendable {
     public let items: [ReviewItem]
     public private(set) var decisions: DecisionsFile
     let entries: [String: ExportEntry]
+    /// Entry file -> the day most of its photos were taken (see `DateProposals.photoDay`).
+    let photoDays: [String: String]
+    /// Day -> the number of entries on it.
+    let dayCounts: [String: Int]
 
     /// Date items first (by day), then the `review` results (by entry day, entry, asset order).
     public init(entries: [ExportEntry], results: [MatchResult], decisions: DecisionsFile) {
@@ -80,6 +84,14 @@ public struct ReviewState: Sendable {
             }
         }
         let index = MatchStore.index(results)
+        var photoDays: [String: String] = [:]
+        var dayCounts: [String: Int] = [:]
+        for e in entries {
+            photoDays[e.sourceFile] = DateProposals.photoDay(of: e, results: index)
+            dayCounts[e.day, default: 0] += 1
+        }
+        self.photoDays = photoDays
+        self.dayCounts = dayCounts
         let sorted = entries.enumerated()
             .sorted { ($0.element.day, $0.element.sourceFile, $0.offset) < ($1.element.day, $1.element.sourceFile, $1.offset) }
             .map(\.element)

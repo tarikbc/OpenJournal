@@ -226,6 +226,16 @@ enum Days {
         return f.string(from: d)
     }
 
+    /// "Fri, Dec 18"; the input when it is not a day.
+    static func short(_ day: String) -> String {
+        guard let d = parse(day) else { return day }
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone(identifier: "UTC")
+        f.dateFormat = "EEE, MMM d"
+        return f.string(from: d)
+    }
+
     /// An Immich `localDateTime` (local wall time with a literal `Z`) read as if it were UTC.
     static func wallClock(_ text: String) -> Date? {
         let f = ISO8601DateFormatter()
