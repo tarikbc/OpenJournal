@@ -105,8 +105,11 @@ enum EntryDay {
 
     /// The time the entry was written ("18:42"), in its own time zone, when that moment fits its journal day: on that
     /// day, or on the next day before `dayEndsAtHour`. Nil otherwise (an entry moved to another day, or an imported
-    /// entry whose time is not known), so the reading view never shows a time from another day.
+    /// entry whose time is not known), so the reading view never shows a time from another day. Nil for an Apple
+    /// Journal entry (`EntryCardContent.isImported`): its `createdAt` is a photo's capture time or 21:00, not when it
+    /// was written.
     static func timeText(of entry: Entry) -> String? {
+        guard !EntryCardContent.isImported(entry) else { return nil }
         let zone = TimeZone(identifier: entry.timeZone) ?? .current
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = zone

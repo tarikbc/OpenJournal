@@ -110,6 +110,24 @@ struct HabitStatsTests {
         #expect(full.crowdedDays.isEmpty && full.state(of: d("2026-12-14")) == .filled(count: 2))
     }
 
+    @Test func conflictCopiesFillTheirDayButNeverCrowdIt() {
+        // An entry and its conflict copy on the 12th, the 11th and 13th empty: filled with 2, not crowded.
+        let s = HabitStats(
+            entryDays: ["2026-12-10", "2026-12-12", "2026-12-14"], today: d("2026-12-15"),
+            conflictCopyDays: ["2026-12-12"])
+        #expect(s.counts[d("2026-12-12")] == 2 && s.state(of: d("2026-12-12")) == .filled(count: 2))
+        #expect(s.crowdedDays.isEmpty)
+        // A day with only a copy (its original deleted) still has an entry: not a day to fill, and in the streaks.
+        let copyOnly = HabitStats(
+            entryDays: ["2026-12-12", "2026-12-14"], today: d("2026-12-15"), conflictCopyDays: ["2026-12-13"])
+        #expect(copyOnly.daysToFill.isEmpty && copyOnly.currentStreak == 3)
+        // Two entries and a copy: crowded.
+        let crowded = HabitStats(
+            entryDays: ["2026-12-10", "2026-12-12", "2026-12-12", "2026-12-14"], today: d("2026-12-15"),
+            conflictCopyDays: ["2026-12-12"])
+        #expect(crowded.crowdedDays == [d("2026-12-12")] && crowded.counts[d("2026-12-12")] == 3)
+    }
+
     // MARK: Habit start
 
     @Test func automaticStartSkipsOldEntriesBeforeALongBreak() {

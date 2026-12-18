@@ -170,6 +170,7 @@ struct JournalListView: View {
 
     private func timeline(_ repository: JournalRepository) -> some View {
         let sections = Timeline.sections(repository.entries, today: today)
+        let notices = SyncNotices(repository: repository)
         return ScrollView {
             LazyVStack(alignment: .leading, spacing: 12) {
                 if let note = model.syncNote {
@@ -179,12 +180,21 @@ struct JournalListView: View {
                         .padding(.horizontal, 8)
                         .accessibilityIdentifier("syncNote")
                 }
+                // Conflict copies of the last sync, entries that do not open.
+                ForEach(notices.timelineLines, id: \.self) { line in
+                    Label(line, systemImage: "info.circle")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 8)
+                        .accessibilityIdentifier("syncNotice")
+                }
                 ForEach(sections) { section in
                     Section {
                         ForEach(section.entries, id: \.id) { entry in
                             EntryCard(
                                 entry: entry, content: EntryCardContent(entry: entry, today: today),
-                                isUnsynced: repository.unsyncedIDs.contains(entry.id),
+                                badges: SyncNotices.badges(
+                                    for: entry, unsyncedIDs: repository.unsyncedIDs, notSent: notices.notSent),
                                 edit: { openEditor(entry) }, delete: { deleteTarget = entry })
                         }
                     } header: {
@@ -252,7 +262,8 @@ struct JournalListView: View {
         case .entry(let id):
             if let repository = model.repository {
                 EntryView(
-                    entryID: id, repository: repository, edit: { openEditor($0) }, deleted: { model.startSync() })
+                    entryID: id, repository: repository, edit: { openEditor($0) }, changed: { model.startSync() },
+                    deleted: { model.startSync() })
             }
         case .calendar:
             if let calendar = model.calendar {

@@ -89,7 +89,15 @@ extension AppModel {
         if arguments.contains("-uitest-habit-journal") {
             seed += DemoJournal.sealed(DemoJournal.habit(now: currentDate()), key: key)
         }
-        let api = InMemoryJournalAPI(seed: seed)
+        // "-uitest-sync-notices": the first sync makes a conflict copy, finds an entry sealed with another key, and the
+        // server refuses one entry (`DemoSyncNotices`).
+        let syncNotices = arguments.contains("-uitest-sync-notices")
+        if syncNotices {
+            seed += DemoSyncNotices.serverSeed(key: key, now: currentDate())
+            DemoSyncNotices.prepareStore(at: directory, key: key, now: currentDate())
+        }
+        let memory = InMemoryJournalAPI(seed: seed)
+        let api: any JournalAPI = syncNotices ? RejectingJournalAPI(memory, refusing: DemoSyncNotices.refused) : memory
         let thumbnails = ThumbnailStore(
             directory: FileManager.default.temporaryDirectory
                 .appendingPathComponent("oj-uitest-thumbnails-\(UUID().uuidString)", isDirectory: true))

@@ -49,10 +49,15 @@ final class CalendarModel {
     }
 
     /// The streaks and the days to fill now. Computed from the repository's entries on each read: read it once per
-    /// screen update.
+    /// screen update. Conflict copies fill their day but never make it crowded.
     var stats: HabitStats {
-        HabitStats(
-            entryDays: repository.entries.map(\.day), today: today, start: chosenStart.flatMap { CalendarDay($0) })
+        var days: [String] = []
+        var copyDays: [String] = []
+        for entry in repository.entries {
+            if entry.conflictOf == nil { days.append(entry.day) } else { copyDays.append(entry.day) }
+        }
+        return HabitStats(
+            entryDays: days, today: today, start: chosenStart.flatMap { CalendarDay($0) }, conflictCopyDays: copyDays)
     }
 
     /// The months the calendar shows: from the month of the habit start or of the first entry up to today (the
@@ -93,6 +98,15 @@ final class CalendarModel {
         var moved = entry
         moved.day = day.text
         return try await repository.replace(entry, with: moved)
+    }
+
+    /// The days `entry` can move to ("Move to <day>"): the empty days next to its day when that day is crowded. None
+    /// for a conflict copy: it is a second version of an entry, not an entry put on the wrong day.
+    static func moveTargets(for entry: Entry, stats: HabitStats) -> [CalendarDay] {
+        guard entry.conflictOf == nil, let day = CalendarDay(entry.day), stats.crowdedDays.contains(day) else {
+            return []
+        }
+        return stats.emptyNeighbours(of: day)
     }
 
     /// An empty day up to today opens a new entry on it; a day with one entry opens that entry; a day with more opens

@@ -80,12 +80,13 @@ struct EntryCardContent: Equatable {
     }
 }
 
-/// One timeline card (screen 1): the collage, chips (mood, "Imported", "Not synced"), the title, a few lines of text,
-/// the day and place, and an actions button. The card opens the reading view; Edit and Delete are in its menu.
+/// One timeline card (screen 1): the collage, chips (mood, "Imported", the sync badges), the title, a few lines of
+/// text, the day and place, and an actions button. The card opens the reading view; Edit and Delete are in its menu.
 struct EntryCard: View {
     let entry: Entry
     let content: EntryCardContent
-    let isUnsynced: Bool
+    /// "Conflict copy", "Not sent", "Not synced" (`SyncNotices.badges(for:unsyncedIDs:notSent:)`).
+    let badges: [EntryBadge]
     let edit: () -> Void
     let delete: () -> Void
 
@@ -159,11 +160,11 @@ struct EntryCard: View {
     }
 
     @ViewBuilder private var chips: some View {
-        if content.mood != nil || content.isImported || isUnsynced {
+        if content.mood != nil || content.isImported || !badges.isEmpty {
             HStack(spacing: 6) {
                 if let mood = content.mood { MoodChip(text: mood) }
                 if content.isImported { OutlineChip(text: "Imported") }
-                if isUnsynced { OutlineChip(text: "Not synced", systemImage: "arrow.triangle.2.circlepath") }
+                ForEach(badges, id: \.self) { BadgeChip(badge: $0) }
             }
             .padding(.bottom, 2)
         }
@@ -201,6 +202,25 @@ struct MoodChip: View {
             .padding(.vertical, 4)
             .background(Color.accentColor.opacity(0.14), in: .capsule)
             .accessibilityLabel("Mood: \(text)")
+    }
+}
+
+/// A sync badge: "Conflict copy" stands out (a copy to merge by hand); "Not sent" and "Not synced" are quiet.
+struct BadgeChip: View {
+    let badge: EntryBadge
+
+    var body: some View {
+        if badge == .conflictCopy {
+            Label(badge.rawValue, systemImage: badge.systemImage)
+                .labelStyle(ChipLabelStyle())
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.primary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background(Color.orange.opacity(0.18), in: .capsule)
+        } else {
+            OutlineChip(text: badge.rawValue, systemImage: badge.systemImage)
+        }
     }
 }
 

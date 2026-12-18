@@ -209,6 +209,39 @@ struct CalendarModelTests {
         #expect(model.entries(on: d("2026-12-16")).isEmpty)
     }
 
+    /// A conflict copy is a second version of an entry, not an entry put on the wrong day: it never makes its day
+    /// crowded and never offers a move.
+    @Test func conflictCopyIsNotCrowded() async throws {
+        let (journal, saved) = try await self.journal(["2026-12-10", "2026-12-12", "2026-12-14"])
+        defer { journal.cleanUp() }
+        let repository = journal.repository
+        let original = saved[1]
+        var copy = entry("2026-12-12")
+        copy.conflictOf = original.id
+        let storedCopy = try await repository.save(copy, original: nil)
+        let model = CalendarModel(
+            repository: repository, config: AppConfig(defaults: Self.defaults()),
+            now: { Self.local("2026-12-15", 20) })
+
+        // The entry and its copy, next to the empty 11th and 13th: two entries on the day, not crowded.
+        let stats = model.stats
+        #expect(stats.state(of: d("2026-12-12")) == .filled(count: 2))
+        #expect(stats.crowdedDays.isEmpty)
+        #expect(stats.daysToFill.map(\.text) == ["2026-12-13", "2026-12-11"])
+        #expect(CalendarModel.moveTargets(for: original, stats: stats).isEmpty)
+        #expect(CalendarModel.moveTargets(for: storedCopy, stats: stats).isEmpty)
+
+        // Two entries and a copy: crowded; only the entries offer a move.
+        let other = try await repository.save(entry("2026-12-12"), original: nil)
+        let crowded = model.stats
+        #expect(crowded.crowdedDays == [d("2026-12-12")])
+        #expect(CalendarModel.moveTargets(for: other, stats: crowded) == [d("2026-12-11"), d("2026-12-13")])
+        #expect(CalendarModel.moveTargets(for: original, stats: crowded) == [d("2026-12-11"), d("2026-12-13")])
+        #expect(CalendarModel.moveTargets(for: storedCopy, stats: crowded).isEmpty)
+        // An entry of a day that is not crowded offers no move.
+        #expect(CalendarModel.moveTargets(for: saved[0], stats: crowded).isEmpty)
+    }
+
     // MARK: Months and the habit start
 
     @Test func habitStartSetting() async throws {

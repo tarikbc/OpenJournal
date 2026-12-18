@@ -2,9 +2,9 @@ import OpenJournalCore
 import SwiftUI
 
 /// The entries of one journal day (a calendar tap on a day with two or more entries). Each row opens the reading
-/// view. On a crowded day (`HabitStats.crowdedDays`: an entry was probably put on the wrong day), each entry offers
-/// "Move to <day>" for each empty day next to it. A move is the same entry with another journal day, after a
-/// confirmation.
+/// view. On a crowded day (`HabitStats.crowdedDays`: an entry was probably put on the wrong day), each entry that is
+/// not a conflict copy offers "Move to <day>" for each empty day next to it (`CalendarModel.moveTargets`). A move is
+/// the same entry with another journal day, after a confirmation.
 struct DayEntriesView: View {
     let day: String
     let model: CalendarModel
@@ -24,7 +24,6 @@ struct DayEntriesView: View {
         let target = CalendarDay(day)
         let stats = model.stats
         let entries = target.map { model.entries(on: $0) } ?? []
-        let neighbours = target.map { stats.crowdedDays.contains($0) ? stats.emptyNeighbours(of: $0) : [] } ?? []
         List {
             ForEach(entries, id: \.id) { entry in
                 Section {
@@ -32,7 +31,7 @@ struct DayEntriesView: View {
                         DayEntryRow(entry: entry, today: stats.today.text)
                     }
                     .accessibilityIdentifier("dayEntryRow")
-                    ForEach(neighbours, id: \.self) { neighbour in
+                    ForEach(CalendarModel.moveTargets(for: entry, stats: stats), id: \.self) { neighbour in
                         Button {
                             moveTarget = MoveTarget(entry: entry, day: neighbour)
                         } label: {

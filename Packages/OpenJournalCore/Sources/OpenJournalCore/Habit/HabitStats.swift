@@ -35,12 +35,22 @@ public struct HabitStats: Equatable, Sendable {
     /// The empty days from `start` to yesterday, newest first.
     public let daysToFill: [CalendarDay]
     /// Days from `start` to yesterday with two or more entries next to an empty day (`.toFill` or `.open`): the
-    /// mistake of an entry put on the wrong day.
+    /// mistake of an entry put on the wrong day. Conflict copies do not count here.
     public let crowdedDays: Set<CalendarDay>
 
-    public init(entryDays: [String], today: CalendarDay, start chosenStart: CalendarDay? = nil) {
+    /// `entryDays`: the journal days of the entries that are not conflict copies. `conflictCopyDays`: the journal days
+    /// of the conflict copies (`Entry.conflictOf` set). A copy fills its day like any entry, but never makes it
+    /// crowded: it is a second version of an entry, not an entry put on the wrong day.
+    public init(
+        entryDays: [String], today: CalendarDay, start chosenStart: CalendarDay? = nil, conflictCopyDays: [String] = []
+    ) {
         var counts: [CalendarDay: Int] = [:]
         for text in entryDays {
+            if let day = CalendarDay(text) { counts[day, default: 0] += 1 }
+        }
+        // The entries that can be on the wrong day: the crowded check counts only these.
+        let movable = counts
+        for text in conflictCopyDays {
             if let day = CalendarDay(text) { counts[day, default: 0] += 1 }
         }
         let todayNumber = today.dayNumber
@@ -84,7 +94,7 @@ public struct HabitStats: Equatable, Sendable {
         daysToFill = toFill
         var crowded: Set<CalendarDay> = []
         if let start {
-            for (day, count) in counts where count >= 2 && day >= start && day < today {
+            for (day, count) in movable where count >= 2 && day >= start && day < today {
                 if Self.isEmpty(day.adding(days: -1), counts: counts, today: today, start: start)
                     || Self.isEmpty(day.adding(days: 1), counts: counts, today: today, start: start)
                 {

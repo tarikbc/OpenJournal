@@ -1,9 +1,9 @@
 import OpenJournalCore
 import SwiftUI
 
-/// Settings (screen 8): a sheet over the timeline (More › Settings) with the sync status, the addresses and the Immich
-/// key, the lock, and the journal's appearance, habit start and reminders. The journal's lock closes it with the
-/// timeline, and every sheet and page on it.
+/// Settings (screen 8): a sheet over the timeline (More › Settings) with the sync status and notices, the addresses
+/// and the Immich key, the lock, and the journal's appearance, habit start and reminders. The journal's lock closes it
+/// with the timeline, and every sheet and page on it.
 struct SettingsView: View {
     let model: AppModel
 
@@ -51,6 +51,7 @@ struct SettingsView: View {
                     "OpenJournal server", value: SyncStatusModel.text(status.server, now: model.currentDate()))
             }
             .accessibilityIdentifier("serverStatusRow")
+            notices
             LabeledContent {
                 Text(SyncStatusModel.text(status.immich))
             } label: {
@@ -73,6 +74,20 @@ struct SettingsView: View {
                 NavigationLink("Change Immich key") { ImmichKeyView(model: keyModel) }
                     .accessibilityIdentifier("immichKeyRow")
             }
+        }
+    }
+
+    /// Conflict copies of the last sync, entries that do not open, entries not sent (`SyncNotices.settingsLines`).
+    @ViewBuilder private var notices: some View {
+        let lines = model.repository.map { SyncNotices(repository: $0).settingsLines } ?? []
+        if !lines.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(lines, id: \.self) { Text($0) }
+            }
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("syncNoticesRow")
         }
     }
 
