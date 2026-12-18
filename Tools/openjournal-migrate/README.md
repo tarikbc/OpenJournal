@@ -145,8 +145,10 @@ without opening the browser.
 
 `review` needs a `matches.json` from this version of the tool (matcher version 4, which keeps
 the photo days). With an older one it asks you to run `match` again (downloads are reused, so a
-rerun is much faster). After a new `match` run, choices that still fit are carried over; the
-old `decisions.json` is kept as `decisions-<date>-<time>.json`.
+rerun is much faster). After a new `match` run, a photo choice is kept only when its item asks
+the same question (the same status, the same candidates, the same match); day questions are
+asked again. The old `decisions.json` is kept as `decisions-<date>-<time>.json`. To compare,
+`review` keeps a copy of each `matches.json` it reads in `cache/review/`.
 
 ## Day fixes
 

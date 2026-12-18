@@ -33,6 +33,14 @@ private struct MatchedFolder {
             export: recordExport ? root : nil)
     }
 
+    /// A new match run: new results, and a new report id (as every run stamps one).
+    func rematch(_ results: [MatchResult]) throws {
+        try MatchStore.save(MatchFile(config: MatcherConfig(), results: results, reportId: UUID().uuidString), out: out)
+    }
+
+    static let late = "Entries/2026-03-03_Late.html", same = "Entries/2026-03-03_Same.html"
+    static let first = "Entries/2026-03-01_First.html"
+
     var sha: String {
         let data = try! Data(contentsOf: MatchStore.file(out: out))
         return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
@@ -90,23 +98,77 @@ private struct MatchedFolder {
         #expect(again.notes.isEmpty)
     }
 
-    @Test func choicesForAnEarlierMatchesFileAreCarriedOver() throws {
+    @Test func afterANewMatchRunOnlyTheSamePhotoQuestionsKeepTheirAnswers() throws {
         let f = try MatchedFolder()
-        let old = DecisionsFile(
-            matches: "earlier",
-            media: [
-                MediaDecision(kind: .review, entryFile: "Entries/2026-03-03_Late.html", assetId: "P1", immichAssetId: "B"),
-                MediaDecision(kind: .review, entryFile: "Entries/2026-03-03_Late.html", assetId: "P1", immichAssetId: "GONE"),
-            ])
-        try DecisionStore.save(old, out: f.out)
-        let setup = try ReviewSetup.prepare(try f.options())
-        #expect(setup.state.choice(for: 1) == "c1")
-        #expect(setup.notes.count == 1 && setup.notes[0].contains("1 of 2"))
+        // Run 1: P1 has candidates A and B; the review picks A.
+        var state = try ReviewSetup.prepare(try f.options()).state
+        try state.decide(item: 1, choice: "c0")
+        try DecisionStore.save(state.decisions, out: f.out)
+        // Run 2: the same candidates in another order: the same question, the answer stays.
+        try f.rematch([
+            MatchResult(entryFile: MatchedFolder.late, assetId: "P1", status: .review, candidates: ["B", "A"], suggested: "B", immichLocalDateTime: "2026-03-02T23:30:00.000Z"),
+            MatchResult(entryFile: MatchedFolder.same, assetId: "P2", status: .matched, immichAssetId: "C", method: .time, immichLocalDateTime: "2026-03-03T10:00:00.000Z"),
+        ])
+        let again = try ReviewSetup.prepare(try f.options())
+        #expect(again.state.choice(for: 1) == "c1")
+        #expect(again.notes.count == 1 && again.notes[0].contains("kept 1 of 1 photo choices"))
+        #expect(again.notes[0].contains("day answers are asked again"))
         // The new file belongs to this matches.json; the old one is kept aside.
         let saved = try DecisionStore.load(out: f.out, matches: f.sha)
-        #expect(saved.sameMatches && saved.decisions.media.count == 1)
-        let names = try FileManager.default.contentsOfDirectory(atPath: f.out.path)
-        #expect(names.contains { $0.hasPrefix("decisions-") })
+        #expect(saved.sameMatches && saved.decisions.media.count == 1 && saved.decisions.days.isEmpty)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: f.out.path).contains { $0.hasPrefix("decisions-") })
+        // Run 3: other candidates: asked again.
+        try f.rematch([
+            MatchResult(entryFile: MatchedFolder.late, assetId: "P1", status: .review, candidates: ["B", "D"]),
+            MatchResult(entryFile: MatchedFolder.same, assetId: "P2", status: .matched, immichAssetId: "C", method: .time, immichLocalDateTime: "2026-03-03T10:00:00.000Z"),
+        ])
+        let third = try ReviewSetup.prepare(try f.options())
+        #expect(third.state.items.allSatisfy { third.state.choice(for: $0.id) == nil })
+        #expect(third.notes.count == 1 && third.notes[0].contains("kept 0 of 1"))
+    }
+
+    @Test func aKeptDayDoesNotAnswerANewMove() throws {
+        // Sequence A. Run 1: Late's photo has no day, so "Which entry belongs to 03-02?" is asked;
+        // the answer is "Keep all".
+        let f = try MatchedFolder()
+        try f.rematch([
+            MatchResult(entryFile: MatchedFolder.late, assetId: "P1", status: .review, candidates: ["A", "B"]),
+            MatchResult(entryFile: MatchedFolder.same, assetId: "P2", status: .matched, immichAssetId: "C", method: .time, immichLocalDateTime: "2026-03-03T10:00:00.000Z"),
+        ])
+        var state = try ReviewSetup.prepare(try f.options()).state
+        guard case .which = state.items[0].kind else { Issue.record("no question in run 1"); return }
+        try state.decide(item: 0, choice: "keep")
+        try DecisionStore.save(state.decisions, out: f.out)
+        // Run 2: Late's photo is now suggested, from 03-02: "Move Late to 03-02" is a new
+        // question, and the old "Keep" must not answer it.
+        try f.rematch([
+            MatchResult(entryFile: MatchedFolder.late, assetId: "P1", status: .review, candidates: ["A", "B"], suggested: "A", immichLocalDateTime: "2026-03-02T23:30:00.000Z"),
+            MatchResult(entryFile: MatchedFolder.same, assetId: "P2", status: .matched, immichAssetId: "C", method: .time, immichLocalDateTime: "2026-03-03T10:00:00.000Z"),
+        ])
+        let run2 = try ReviewSetup.prepare(try f.options())
+        guard case .move(let m) = run2.state.items[0].kind else { Issue.record("no move in run 2"); return }
+        #expect(m.entryFile == MatchedFolder.late && m.to == "2026-03-02")
+        #expect(run2.state.choice(for: 0) == nil && run2.state.decisions.days.isEmpty)
+    }
+
+    @Test func anOldMoveDoesNotStackWithANewOne() throws {
+        // Sequence B. Run 1: "Move Late 03-03 -> 03-02", chosen.
+        let f = try MatchedFolder()
+        var state = try ReviewSetup.prepare(try f.options()).state
+        guard case .move = state.items[0].kind else { Issue.record("no move in run 1"); return }
+        try state.decide(item: 0, choice: "move")
+        try DecisionStore.save(state.decisions, out: f.out)
+        // Run 2: Late's photo is from its own day; First's photo is from 03-02: "Move First
+        // 03-01 -> 03-02". Keeping Late's old move would put two entries on 03-02 unasked.
+        try f.rematch([
+            MatchResult(entryFile: MatchedFolder.late, assetId: "P1", status: .review, candidates: ["A", "B"], suggested: "A", immichLocalDateTime: "2026-03-03T08:00:00.000Z"),
+            MatchResult(entryFile: MatchedFolder.same, assetId: "P2", status: .matched, immichAssetId: "C", method: .time, immichLocalDateTime: "2026-03-03T10:00:00.000Z"),
+            MatchResult(entryFile: MatchedFolder.first, assetId: "P3", status: .matched, immichAssetId: "E", method: .time, immichLocalDateTime: "2026-03-02T09:00:00.000Z"),
+        ])
+        let run2 = try ReviewSetup.prepare(try f.options())
+        guard case .move(let m) = run2.state.items[0].kind else { Issue.record("no move in run 2"); return }
+        #expect(m.entryFile == MatchedFolder.first && m.to == "2026-03-02")
+        #expect(run2.state.decisions.days.isEmpty && run2.state.choice(for: 0) == nil)
     }
 
     @Test func theKeyGoesOnlyToAnAddressMatchWouldAccept() async throws {

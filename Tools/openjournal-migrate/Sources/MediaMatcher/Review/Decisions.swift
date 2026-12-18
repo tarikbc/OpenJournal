@@ -109,6 +109,8 @@ public enum DecisionStore {
         public var sameMatches: Bool
         /// Where the file from another `matches.json` was copied before it is replaced.
         public var backup: URL?
+        /// The SHA-256 the file was made for, when it is another `matches.json`.
+        public var previousMatches: String?
     }
 
     public static func file(out: URL) -> URL {
@@ -125,15 +127,16 @@ public enum DecisionStore {
 
     /// The saved choices for `matches` (the SHA-256 of `matches.json`). No file: nothing
     /// decided. A damaged file or an unknown schema throws (the file is left alone). A file for
-    /// another `matches.json` is copied to `decisions-<time>.json` first.
+    /// another `matches.json` is copied to `decisions-<time>.json` first; keep only the choices
+    /// that still answer the same question (`fitting`).
     public static func load(out: URL, matches: String) throws -> Loaded {
         let url = file(out: out)
         guard FileManager.default.fileExists(atPath: url.path) else {
-            return Loaded(decisions: DecisionsFile(matches: matches), sameMatches: true, backup: nil)
+            return Loaded(decisions: DecisionsFile(matches: matches), sameMatches: true)
         }
         var decisions = try JSONDecoder().decode(DecisionsFile.self, from: Data(contentsOf: url))
         guard decisions.matches != matches else {
-            return Loaded(decisions: decisions, sameMatches: true, backup: nil)
+            return Loaded(decisions: decisions, sameMatches: true)
         }
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
@@ -145,31 +148,62 @@ public enum DecisionStore {
             n += 1
         }
         try FileManager.default.copyItem(at: url, to: backup)
+        let previous = decisions.matches
         decisions.matches = matches
-        return Loaded(decisions: decisions, sameMatches: false, backup: backup)
+        return Loaded(decisions: decisions, sameMatches: false, backup: backup, previousMatches: previous)
     }
 
-    /// The choices that still fit the current results: `omit` for any item; `review` for a
-    /// review item when the asset is still a candidate (or "Not in Immich"); `override` for a
-    /// match when the asset is still a candidate (or none); a day when the entry still has
-    /// that day.
+    /// The choices for an earlier `matches.json` that still answer the same question, given
+    /// its results (`previous`, from its snapshot) and the current ones. A photo choice stays only
+    /// when its item has the same status, and for a review item the same candidates (in any
+    /// order), for a match the same Immich asset. Day choices never stay: the day questions
+    /// depend on every entry's photos, so they are asked again. Without `previous` nothing stays.
     public static func fitting(
-        _ decisions: DecisionsFile, entries: [ExportEntry], results: [MatchResult]
+        _ decisions: DecisionsFile, previous: [MatchResult]?, results: [MatchResult]
     ) -> DecisionsFile {
-        let index = MatchStore.index(results)
-        let days = Dictionary(entries.map { ($0.sourceFile, $0.day) }, uniquingKeysWith: { a, _ in a })
+        guard let previous else { return DecisionsFile(matches: decisions.matches) }
+        let before = MatchStore.index(previous)
+        let now = MatchStore.index(results)
         let media = decisions.media.filter { d in
-            guard let r = index[d.key] else { return false }
-            switch d.kind {
-            case .omit:
-                return true
+            guard let o = before[d.key], let r = now[d.key], o.status == r.status else { return false }
+            switch r.status {
             case .review:
-                return r.status == .review && (d.immichAssetId.map(r.candidates.contains) ?? true)
-            case .override:
-                return r.status == .matched && (d.immichAssetId.map(r.candidates.contains) ?? true)
+                guard Set(o.candidates) == Set(r.candidates) else { return false }
+            case .matched:
+                guard o.immichAssetId == r.immichAssetId else { return false }
+            case .unmatched, .skipped:
+                break
+            }
+            switch d.kind {
+            case .omit: return true
+            case .review: return r.status == .review && (d.immichAssetId.map(r.candidates.contains) ?? true)
+            case .override: return r.status == .matched && (d.immichAssetId.map(r.candidates.contains) ?? true)
             }
         }
-        let kept = decisions.days.filter { days[$0.entryFile] == $0.from }
-        return DecisionsFile(matches: decisions.matches, media: media, days: kept)
+        return DecisionsFile(matches: decisions.matches, media: media, days: [])
+    }
+
+    /// Where the review keeps a copy of a `matches.json` by its SHA-256, so the questions of an
+    /// earlier run can be compared after `match` replaces the file. Nil for anything but 64 hex
+    /// digits, so a value read from a file never makes a path.
+    static func snapshotFile(sha: String, out: URL) -> URL? {
+        guard sha.count == 64, sha.allSatisfy({ $0.isASCII && $0.isHexDigit && !$0.isUppercase }) else { return nil }
+        return out.appendingPathComponent("cache/review/matches-\(sha).json")
+    }
+
+    /// Keeps `data` (the bytes of `matches.json`) as the snapshot for `sha`, once.
+    public static func keepSnapshot(_ data: Data, sha: String, out: URL) throws {
+        guard let url = snapshotFile(sha: sha, out: out),
+            !FileManager.default.fileExists(atPath: url.path)
+        else { return }
+        try FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(), withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700])
+        try data.write(to: url, options: .atomic)
+    }
+
+    /// The snapshot for `sha`, or nil when there is none.
+    public static func snapshot(sha: String, out: URL) -> Data? {
+        snapshotFile(sha: sha, out: out).flatMap { try? Data(contentsOf: $0) }
     }
 }

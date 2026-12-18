@@ -124,11 +124,19 @@ private struct Book {
         var s = Book().state(DecisionsFile(matches: "abc"))
         try s.decide(item: 0, choice: "move")
         try s.decide(item: 1, choice: "none")
+        // A first version of the file, then the real one: the save replaces the whole file at
+        // once (a new file renamed over the old one), never writes into it.
+        try DecisionStore.save(DecisionsFile(matches: "abc"), out: out)
+        let firstInode = try FileManager.default.attributesOfItem(atPath: DecisionStore.file(out: out).path)[.systemFileNumber] as? Int
         try DecisionStore.save(s.decisions, out: out)
-        // Written atomically: no temporary file is left behind.
+        let secondInode = try FileManager.default.attributesOfItem(atPath: DecisionStore.file(out: out).path)[.systemFileNumber] as? Int
+        #expect(firstInode != nil && secondInode != nil && firstInode != secondInode)
+        // No temporary file is left behind.
         #expect(try FileManager.default.contentsOfDirectory(atPath: out.path) == ["decisions.json"])
         let data = try Data(contentsOf: DecisionStore.file(out: out))
         let json = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        // Schema 2: exactly these keys, and no schema-1 "decisions" list.
+        #expect(Set(json.keys) == ["schema", "matches", "media", "days"])
         #expect(json["schema"] as? Int == 2 && json["matches"] as? String == "abc")
         let media = try #require(json["media"] as? [[String: Any]])
         #expect(media.count == 1 && media[0]["kind"] as? String == "review")
@@ -161,6 +169,12 @@ private struct Book {
         #expect(loaded.sameMatches && loaded.decisions.days.isEmpty && loaded.decisions.media.count == 2)
         #expect(loaded.decisions.media[1] == MediaDecision(kind: .omit, entryFile: "Entries/2026-03-04_Walk.html", assetId: "W3", immichAssetId: nil))
         #expect(Book().state(loaded.decisions).choice(for: 1) == "c1")
+        // Saved again, a schema-1 file becomes schema 2.
+        try DecisionStore.save(loaded.decisions, out: out)
+        let rewritten = try #require(
+            try JSONSerialization.jsonObject(with: Data(contentsOf: DecisionStore.file(out: out))) as? [String: Any])
+        #expect(rewritten["schema"] as? Int == 2 && rewritten["decisions"] == nil)
+        #expect((rewritten["media"] as? [Any])?.count == 2 && (rewritten["days"] as? [Any])?.isEmpty == true)
         // A damaged file or an unknown schema is an error, never silently replaced.
         try Data("{\"schema\": 2, \"media\": [".utf8).write(to: DecisionStore.file(out: out))
         #expect(throws: (any Error).self) { try DecisionStore.load(out: out, matches: "abc") }
@@ -168,34 +182,59 @@ private struct Book {
         #expect(throws: (any Error).self) { try DecisionStore.load(out: out, matches: "abc") }
     }
 
-    @Test func choicesFromAnotherMatchesFileCarryOverWhenTheyStillFit() throws {
-        let out = tempFolder("oj-review")
-        let walk = "Entries/2026-03-04_Walk.html"
+    @Test func carryOverKeepsOnlyPhotoChoicesForTheSameQuestion() throws {
+        let file = "Entries/2026-03-04_Walk.html"
+        func review(_ id: String, _ candidates: [String]) -> MatchResult {
+            MatchResult(entryFile: file, assetId: id, status: .review, candidates: candidates)
+        }
+        func matched(_ id: String, _ asset: String, others: [String] = ["Z"]) -> MatchResult {
+            MatchResult(entryFile: file, assetId: id, status: .matched, immichAssetId: asset, method: .time, candidates: others)
+        }
+        func d(_ kind: MediaDecision.Kind, _ id: String, _ asset: String?) -> MediaDecision {
+            MediaDecision(kind: kind, entryFile: file, assetId: id, immichAssetId: asset)
+        }
+        let previous = [
+            review("K1", ["A", "B"]), review("K2", ["A", "B"]), review("K3", ["A"]),
+            matched("K4", "M"), matched("K5", "M"),
+        ]
+        let current = [
+            review("K1", ["B", "A"]),  // same candidates, other order: same question
+            review("K2", ["A", "C"]),  // other candidates
+            matched("K3", "A"),  // now matched
+            matched("K4", "M", others: ["Y"]),  // same match
+            matched("K5", "N"),  // matched to another asset
+            review("K6", ["A"]),  // new item
+        ]
         let old = DecisionsFile(
-            matches: "old",
+            matches: "new",
             media: [
-                MediaDecision(kind: .review, entryFile: walk, assetId: "W1", immichAssetId: "S3"),  // fits
-                MediaDecision(kind: .review, entryFile: walk, assetId: "W2", immichAssetId: "GONE"),  // no longer a candidate
-                MediaDecision(kind: .review, entryFile: walk, assetId: "W3", immichAssetId: nil),  // now matched
-                MediaDecision(kind: .omit, entryFile: walk, assetId: "W3", immichAssetId: nil),  // fits any item
-                MediaDecision(kind: .override, entryFile: walk, assetId: "W3", immichAssetId: nil),  // fits a match
-                MediaDecision(kind: .omit, entryFile: walk, assetId: "NOPE", immichAssetId: nil),  // no such item
+                d(.review, "K1", "A"), d(.review, "K2", "A"), d(.review, "K3", "A"), d(.omit, "K3", nil),
+                d(.override, "K4", nil), d(.omit, "K4", nil), d(.override, "K5", nil), d(.review, "K6", "A"),
             ],
-            days: [
-                DayDecision(entryFile: "Entries/2026-03-03_Late.html", from: "2026-03-03", to: "2026-03-02"),
-                DayDecision(entryFile: "Entries/2026-03-03_Same.html", from: "2026-03-05", to: "2026-03-06"),
-            ])
+            days: [DayDecision(entryFile: file, from: "2026-03-04", to: "2026-03-04")])
+        let kept = DecisionStore.fitting(old, previous: previous, results: current)
+        #expect(kept.matches == "new")
+        #expect(kept.media == [d(.review, "K1", "A"), d(.override, "K4", nil), d(.omit, "K4", nil)])
+        // Day answers are always asked again: the questions may have changed.
+        #expect(kept.days.isEmpty)
+        // Without the earlier matches.json nothing can be compared: nothing is kept.
+        #expect(DecisionStore.fitting(old, previous: nil, results: current) == DecisionsFile(matches: "new"))
+    }
+
+    @Test func decisionsForAnotherMatchesFileAreKeptAside() throws {
+        let out = tempFolder("oj-review")
+        let old = DecisionsFile(matches: String(repeating: "a", count: 64), media: [], days: [])
         try DecisionStore.save(old, out: out)
         let loaded = try DecisionStore.load(out: out, matches: "new")
-        #expect(!loaded.sameMatches)
-        // The old file is kept aside.
+        #expect(!loaded.sameMatches && loaded.previousMatches == old.matches && loaded.decisions.matches == "new")
         let backup = try #require(loaded.backup)
         #expect(backup.lastPathComponent.hasPrefix("decisions-") && backup.lastPathComponent != "decisions.json")
         #expect(try Data(contentsOf: backup) == Data(contentsOf: DecisionStore.file(out: out)))
-        let book = Book()
-        let kept = DecisionStore.fitting(loaded.decisions, entries: book.entries, results: book.results)
-        #expect(kept.matches == "new")
-        #expect(kept.media == [old.media[0], old.media[3], old.media[4]])
-        #expect(kept.days == [old.days[0]])
+        // A snapshot of matches.json is found by its SHA-256; a strange value never makes a path.
+        let sha = String(repeating: "b", count: 64)
+        try DecisionStore.keepSnapshot(Data("{}".utf8), sha: sha, out: out)
+        #expect(DecisionStore.snapshot(sha: sha, out: out) == Data("{}".utf8))
+        #expect(DecisionStore.snapshot(sha: "../../matches", out: out) == nil)
+        #expect(DecisionStore.snapshot(sha: String(repeating: "c", count: 64), out: out) == nil)
     }
 }

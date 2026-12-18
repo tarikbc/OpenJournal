@@ -81,8 +81,8 @@ extension ReviewOptions: CustomStringConvertible, CustomDebugStringConvertible, 
 }
 
 /// Everything the review needs, read from the out folder of a match run. Reads `matches.json`
-/// and never changes it; writes `decisions.json` only to carry choices over from a
-/// `decisions.json` made for an earlier `matches.json`.
+/// and never changes it; keeps a copy of it under `cache/review/` (by its SHA-256), and writes
+/// `decisions.json` only to carry choices over from one made for an earlier `matches.json`.
 public struct ReviewSetup: Sendable {
     public let state: ReviewState
     public let export: ExportParseResult
@@ -133,18 +133,22 @@ public struct ReviewSetup: Sendable {
         }
         var notes: [String] = []
         var decisions = loaded.decisions
-        if !loaded.sameMatches {
-            decisions = DecisionStore.fitting(loaded.decisions, entries: export.entries, results: file.results)
-            let before = loaded.decisions.media.count + loaded.decisions.days.count
-            let after = decisions.media.count + decisions.days.count
-            do {
+        do {
+            // A copy of this matches.json, so a later run can tell which questions stayed the same.
+            try DecisionStore.keepSnapshot(data, sha: sha, out: out)
+            if !loaded.sameMatches {
+                let previous = loaded.previousMatches
+                    .flatMap { DecisionStore.snapshot(sha: $0, out: out) }
+                    .flatMap { try? JSONDecoder().decode(MatchFile.self, from: $0) }?.results
+                decisions = DecisionStore.fitting(loaded.decisions, previous: previous, results: file.results)
                 try DecisionStore.save(decisions, out: out)
-            } catch {
-                throw UsageError("Cannot write decisions.json in the out folder.")
+                notes.append(
+                    "decisions.json was made for an earlier matches.json: kept \(decisions.media.count) of "
+                        + "\(loaded.decisions.media.count) photo choices that still ask the same question; "
+                        + "day answers are asked again. The old file is \(loaded.backup?.lastPathComponent ?? "kept").")
             }
-            notes.append(
-                "decisions.json was made for an earlier matches.json: kept \(after) of \(before) choices that still fit. "
-                    + "The old file is \(loaded.backup?.lastPathComponent ?? "kept").")
+        } catch {
+            throw UsageError("Cannot write to the out folder.")
         }
         // The key goes only to the server of the match run, and only under the rule of match.
         let recorded = try MatchOptions.recordedServer(out: out)
