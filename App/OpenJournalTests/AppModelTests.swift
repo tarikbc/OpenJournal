@@ -46,8 +46,8 @@ struct AppModelTests {
             return AppModel(
                 vault: vault, config: config, storeDirectory: directory ?? self.directory,
                 makeAPI: { _, _ in api }, backgroundTime: backgroundTime, now: { clock.instant },
-                currentDate: currentDate, notificationCenter: notificationCenter, notifications: notifications,
-                marker: marker)
+                biometryLockedOut: { false }, currentDate: currentDate, notificationCenter: notificationCenter,
+                notifications: notifications, marker: marker)
         }
     }
 
@@ -1298,6 +1298,122 @@ struct AppModelTests {
         #expect(AppModel.clampedLockAfter(0) == 0)
         #expect(AppModel.clampedLockAfter(120) == 120)
         #expect(AppModel.clampedLockAfter(99_999) == 3600)
+    }
+
+    // MARK: Settings
+
+    private func countingModel(_ rig: Rig, api: CountingAPI, wall: WallClock) -> AppModel {
+        AppModel(
+            vault: rig.vault, config: rig.config, storeDirectory: rig.directory, makeAPI: { _, _ in api },
+            now: { rig.clock.instant }, biometryLockedOut: { false }, currentDate: { wall.now },
+            notificationCenter: NotificationCenter(),
+            notifications: FakeNotifications(), marker: .temporary())
+    }
+
+    @Test func lastSyncedAtSetOnGoodSync() async throws {
+        let rig = try Rig()
+        let api = CountingAPI()
+        let wall = WallClock(RemindersTests.at("2026-12-18 21:00"))
+        let model = countingModel(rig, api: api, wall: wall)
+        #expect(model.lastSyncedAt == nil)
+        await model.unlock()
+        await model.syncTask?.value
+        #expect(model.lastSyncedAt == RemindersTests.at("2026-12-18 21:00"))
+
+        // A failed sync after it keeps the time of the good one.
+        await api.setOffline(true)
+        wall.now = RemindersTests.at("2026-12-18 21:05")
+        await model.refresh()
+        #expect(model.lastSyncError != nil)
+        #expect(model.lastSyncedAt == RemindersTests.at("2026-12-18 21:00"))
+
+        // The next good sync moves it.
+        await api.setOffline(false)
+        wall.now = RemindersTests.at("2026-12-18 21:10")
+        await model.refresh()
+        #expect(model.lastSyncError == nil)
+        #expect(model.lastSyncedAt == RemindersTests.at("2026-12-18 21:10"))
+    }
+
+    /// Back in the foreground before `lockAfter` (2a M13): the open journal syncs at once.
+    @Test func foregroundWithoutLockSyncs() async throws {
+        let rig = try Rig()
+        let api = CountingAPI()
+        let model = countingModel(rig, api: api, wall: WallClock(RemindersTests.at("2026-12-18 21:00")))
+        model.scenePhase(.active)
+        await model.unlock()
+        await model.syncTask?.value
+        let pulls = await api.pulls
+        #expect(pulls > 0)
+
+        model.scenePhase(.inactive)
+        model.scenePhase(.background)
+        rig.clock.advance(10)
+        model.scenePhase(.inactive)
+        model.scenePhase(.active)
+        #expect(model.screen == .journal)
+        await model.syncTask?.value
+        #expect(await api.pulls == pulls + 1)
+
+        // Only a return from the background syncs (not a notification banner or Control Center).
+        model.scenePhase(.inactive)
+        model.scenePhase(.active)
+        await model.syncTask?.value
+        #expect(await api.pulls == pulls + 1)
+
+        // Locked in the background: no sync, Face ID is asked again.
+        model.scenePhase(.background)
+        rig.clock.advance(120)
+        model.scenePhase(.active)
+        #expect(model.screen == .locked)
+        await model.syncTask?.value
+        #expect(await api.pulls == pulls + 1)
+    }
+
+    /// The Keychain cannot be read while the app is in front (Task 2 keeps it locked): the lock screen says so, and the
+    /// next good unlock clears it.
+    @Test func keychainReadFailureShowsLockMessage() async throws {
+        let rig = try Rig()
+        rig.vault.secretFailure = KeyVaultError.keychain(errSecInteractionNotAllowed)
+        let model = rig.model()
+        #expect(model.screen == .locked)
+        #expect(model.lock.lockoutMessage == nil)
+        await model.unlock()
+        #expect(model.screen == .locked && model.repository == nil)
+        #expect(model.lock.lockoutMessage == "Could not read this iPhone's Keychain.")
+
+        rig.vault.secretFailure = nil
+        await model.unlock()
+        #expect(model.screen == .journal)
+        #expect(model.lock.lockoutMessage == nil)
+    }
+}
+
+/// The in-memory server, with a count of the pulls and an offline switch.
+private actor CountingAPI: JournalAPI {
+    private let server = InMemoryJournalAPI()
+    private(set) var pulls = 0
+    private var offline = false
+
+    func setOffline(_ value: Bool) { offline = value }
+
+    func allChanges(since: Int64, beforeNextPage: @Sendable () async throws -> Void) async throws
+        -> (changes: [Change], cursor: Int64, feedId: String)
+    {
+        pulls += 1
+        if offline { throw URLError(.notConnectedToInternet) }
+        return try await server.allChanges(since: since, beforeNextPage: beforeNextPage)
+    }
+    func changePages(since: Int64, beforeNextPage: @Sendable () async throws -> Void) async throws
+        -> (pages: [ChangesPage], feedId: String)
+    {
+        pulls += 1
+        if offline { throw URLError(.notConnectedToInternet) }
+        return try await server.changePages(since: since, beforeNextPage: beforeNextPage)
+    }
+    func putEntry(id: UUID, revision: UInt64, blob: Data) async throws -> PutResult {
+        if offline { throw URLError(.notConnectedToInternet) }
+        return try await server.putEntry(id: id, revision: revision, blob: blob)
     }
 }
 

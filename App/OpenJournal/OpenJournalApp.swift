@@ -50,7 +50,12 @@ struct RootView: View {
             content
             if model.isCovered { PrivacyCover() }
         }
+        // Settings › Appearance, for every screen: the lock screen, setup and every sheet.
+        .background(WindowAppearance(appearance: model.appearance).allowsHitTesting(false).accessibilityHidden(true))
         .onChange(of: scenePhase, initial: true) { _, phase in model.scenePhase(phase) }
+        .onChange(of: model.appearance, initial: true) { _, appearance in
+            PrivacyWindow.shared.appearance = appearance
+        }
         .onChange(of: model.isCovered, initial: true) { _, covered in PrivacyWindow.shared.setCovered(covered) }
         .alert("OpenJournal", isPresented: errorBinding) {
             Button("OK") { model.errorMessage = nil }
@@ -70,7 +75,7 @@ struct RootView: View {
             }
         case .locked:
             LockView(
-                needsRecoveryKey: model.lock.needsRecoveryKey,
+                needsRecoveryKey: model.lock.needsRecoveryKey, message: model.lock.lockoutMessage,
                 onUnlock: { Task { await model.unlock() } },
                 onUseRecoveryKey: { model.beginRecovery() }
             )
@@ -110,6 +115,36 @@ struct RootView: View {
     }
 }
 
+/// Applies Settings › Appearance to the app's window (`overrideUserInterfaceStyle`): every screen and every sheet on it
+/// follows at once. (`.preferredColorScheme` from dark back to nil leaves a sheet that is open dark.)
+private struct WindowAppearance: UIViewRepresentable {
+    let appearance: Appearance
+
+    func makeUIView(context: Context) -> StyleView { StyleView() }
+
+    func updateUIView(_ view: StyleView, context: Context) {
+        view.style = appearance.userInterfaceStyle
+    }
+
+    final class StyleView: UIView {
+        var style: UIUserInterfaceStyle = .unspecified {
+            didSet { window?.overrideUserInterfaceStyle = style }
+        }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            window?.overrideUserInterfaceStyle = style
+        }
+    }
+}
+
+extension Appearance {
+    /// The window's style: unspecified follows the iPhone.
+    var userInterfaceStyle: UIUserInterfaceStyle {
+        colorScheme.map(UIUserInterfaceStyle.init) ?? .unspecified
+    }
+}
+
 /// An opaque screen over everything while the app is not active.
 struct PrivacyCover: View {
     var body: some View {
@@ -130,6 +165,10 @@ struct PrivacyCover: View {
 final class PrivacyWindow {
     static let shared = PrivacyWindow()
     private var window: UIWindow?
+    /// Settings › Appearance: the cover follows the app's light or dark mode, not only the iPhone's.
+    var appearance: Appearance = .system {
+        didSet { window?.overrideUserInterfaceStyle = appearance.userInterfaceStyle }
+    }
 
     func setCovered(_ covered: Bool) {
         if covered {
@@ -159,6 +198,7 @@ final class PrivacyWindow {
         let window = UIWindow(windowScene: scene)
         window.windowLevel = UIWindow.Level(UIWindow.Level.alert.rawValue + 1000)
         window.isUserInteractionEnabled = false
+        window.overrideUserInterfaceStyle = appearance.userInterfaceStyle
         let host = UIHostingController(rootView: PrivacyCover())
         host.view.backgroundColor = .systemBackground
         window.rootViewController = host

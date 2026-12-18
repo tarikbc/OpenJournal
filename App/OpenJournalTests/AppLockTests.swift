@@ -1,5 +1,6 @@
 import Foundation
 import LocalAuthentication
+import Security
 import Testing
 import OpenJournalCore
 @testable import OpenJournal
@@ -12,7 +13,17 @@ struct AppLockTests {
     }
 
     private func makeLock(_ vault: MemoryVault, clock: Clock = Clock()) -> AppLock {
-        AppLock(vault: vault, now: { clock.instant })
+        AppLock(vault: vault, now: { clock.instant }, biometryLockedOut: { false })
+    }
+
+    /// Whether Face ID is locked out now, as the test sets it.
+    private final class Biometry: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _lockedOut = false
+        var lockedOut: Bool {
+            get { lock.withLock { _lockedOut } }
+            set { lock.withLock { _lockedOut = newValue } }
+        }
     }
 
     @Test func unlockReadsKey() async throws {
@@ -146,6 +157,67 @@ struct AppLockTests {
         #expect(await second.value)
         #expect(vault.readsStarted == 1)
         #expect(lock.state == .unlocked)
+    }
+
+    @Test func lockoutShowsMessage() async throws {
+        let vault = MemoryVault()
+        try vault.storeJournalKey(.generate())
+        let biometry = Biometry()
+        let lock = AppLock(vault: vault, biometryLockedOut: { biometry.lockedOut })
+        #expect(lock.lockoutMessage == nil)
+
+        // Too many failed Face ID tries: the Keychain read fails, and Face ID is locked until the passcode is used.
+        vault.failure = KeyVaultError.accessControlFailed(domain: "com.apple.LocalAuthentication", code: -8)
+        biometry.lockedOut = true
+        #expect(await lock.unlock() == false)
+        #expect(lock.state == .locked)
+        #expect(lock.lockoutMessage == "Face ID is locked. Unlock your iPhone with its passcode, then try again.")
+
+        // The passcode unlocked Face ID again: the next good unlock clears the message.
+        vault.failure = nil
+        biometry.lockedOut = false
+        #expect(await lock.unlock())
+        #expect(lock.lockoutMessage == nil)
+    }
+
+    /// A Keychain read that fails (not a cancel, not a failed Face ID, not the lockout) keeps the app locked and says
+    /// so under the unlock button.
+    @Test func keychainFailureShowsMessage() async throws {
+        let vault = MemoryVault()
+        try vault.storeJournalKey(.generate())
+        let lock = makeLock(vault)
+
+        vault.failure = KeyVaultError.keychain(errSecInteractionNotAllowed)
+        #expect(await lock.unlock() == false)
+        #expect(lock.state == .locked)
+        #expect(lock.lockoutMessage == "Could not read this iPhone's Keychain.")
+        #expect(!lock.needsRecoveryKey)
+
+        // A cancelled or failed Face ID is no Keychain failure: no message.
+        for failure: Error in [
+            LAError(.userCancel), LAError(.authenticationFailed), KeyVaultError.keychain(errSecUserCanceled),
+            KeyVaultError.keychain(errSecAuthFailed),
+        ] {
+            vault.failure = KeyVaultError.malformedValue
+            #expect(await lock.unlock() == false)
+            #expect(lock.lockoutMessage == "Could not read this iPhone's Keychain.")
+            vault.failure = failure
+            #expect(await lock.unlock() == false)
+            #expect(lock.lockoutMessage == nil, "\(failure)")
+        }
+
+        // A good unlock clears it.
+        vault.failure = KeyVaultError.keychain(errSecNotAvailable)
+        #expect(await lock.unlock() == false)
+        #expect(lock.lockoutMessage == "Could not read this iPhone's Keychain.")
+        vault.failure = nil
+        #expect(await lock.unlock())
+        #expect(lock.lockoutMessage == nil)
+
+        // The app could not read its secrets to pick a screen: the same message.
+        lock.lock()
+        lock.keychainUnreadable()
+        #expect(lock.lockoutMessage == "Could not read this iPhone's Keychain.")
     }
 
     @Test func missingKeyNeedsRecovery() async throws {

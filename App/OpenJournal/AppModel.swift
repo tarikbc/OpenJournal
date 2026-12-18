@@ -25,6 +25,12 @@ final class AppModel {
     private(set) var isCovered = true
     /// The last `sync()` error, or `nil` after a good sync. Drives `syncNote`.
     private(set) var lastSyncError: Error?
+    /// When the last sync with no error ended (`currentDate`), for Settings' "Synced …". Nil before the first one.
+    private(set) var lastSyncedAt: Date?
+    /// Settings › Appearance. The root view applies it, the lock screen included. Stored at once.
+    var appearance: Appearance {
+        didSet { config.appearance = appearance }
+    }
     /// Bumped when the lock screen should start a Face ID prompt again.
     private(set) var unlockRequest = 0
     /// A short message for a failure the user can read (never entry text or secrets).
@@ -66,6 +72,8 @@ final class AppModel {
     @ObservationIgnored private(set) var config: AppConfig
     @ObservationIgnored private let storeDirectory: URL
     @ObservationIgnored private let makeAPI: @Sendable (URL, String) -> any JournalAPI
+    /// Immich for Settings' status check and the Immich key check (read only: a version, then an asset search).
+    @ObservationIgnored private let immichProbe: @Sendable (URL, String) -> ImmichProbe
     @ObservationIgnored private let endpoints: EndpointFactory
     /// Pick the server's and Immich's home or away address. Made once from the stored addresses and pairing; the
     /// Addresses sheet changes their home addresses.
@@ -123,6 +131,7 @@ final class AppModel {
         config: AppConfig,
         storeDirectory: URL = AppModel.defaultStoreDirectory,
         makeAPI: @escaping @Sendable (URL, String) -> any JournalAPI = { OpenJournalClient(baseURL: $0, token: $1) },
+        immichProbe: @escaping @Sendable (URL, String) -> ImmichProbe = { ImmichClient(baseURL: $0, apiKey: $1) },
         endpoints: EndpointFactory = EndpointFactory(),
         network: NetworkGeneration = NetworkGeneration(),
         thumbnails: ThumbnailStore = ThumbnailStore(),
@@ -133,6 +142,7 @@ final class AppModel {
         backgroundTime: (any BackgroundTime)? = nil,
         mediaSession: URLSession? = nil,
         now: @escaping () -> ContinuousClock.Instant = { ContinuousClock.now },
+        biometryLockedOut: @escaping @Sendable () -> Bool = AppLock.isBiometryLockedOut,
         currentDate: @escaping () -> Date = Date.init,
         notificationCenter: NotificationCenter = .default,
         notifications: any NotificationScheduling = SystemNotifications(),
@@ -143,8 +153,10 @@ final class AppModel {
         self.notifications = notifications
         self.marker = marker
         self.config = config
+        appearance = config.appearance
         self.storeDirectory = storeDirectory
         self.makeAPI = makeAPI
+        self.immichProbe = immichProbe
         self.endpoints = endpoints
         self.network = network
         self.thumbnails = thumbnails
@@ -154,7 +166,7 @@ final class AppModel {
         self.location = location ?? DeviceLocation()
         self.backgroundTime = backgroundTime ?? SystemBackgroundTime()
         self.mediaSession = mediaSession
-        self.lock = AppLock(vault: vault, now: now)
+        self.lock = AppLock(vault: vault, now: now, biometryLockedOut: biometryLockedOut)
         lock.lockAfter = Self.clampedLockAfter(config.lockAfter)
         route()
         // The iPhone locks: save the open editor's draft, then drop the key and the decrypted entries now, not at the
@@ -256,6 +268,8 @@ final class AppModel {
         // The Keychain could not be read at launch: pick the screen first (it may be setup).
         if needsRoute {
             route()
+            // Still unreadable while the app is in front: the lock screen says so (the app stays locked).
+            if needsRoute { lock.keychainUnreadable() }
             guard screen == .locked, !needsRoute else { return }
         }
         guard await lock.unlock() else { return }
@@ -384,7 +398,12 @@ final class AppModel {
             calendar?.refreshToday()
             if wasBackgrounded {
                 wasBackgrounded = false
-                if screen == .locked { unlockRequest += 1 }
+                // Locked: Face ID is asked again. Still open (back before `lockAfter`): sync now (2a M13).
+                if screen == .locked {
+                    unlockRequest += 1
+                } else if repository != nil, lock.state == .unlocked {
+                    startSync()
+                }
             }
         default:
             break
@@ -444,6 +463,7 @@ final class AppModel {
         let error = await repository.sync()
         guard self.repository === repository else { return }
         lastSyncError = error is CancellationError ? nil : error
+        if error == nil { lastSyncedAt = currentDate() }
         // Immich may be reachable when the server is not: resolve after a failed sync too.
         if resolvesPending, !Task.isCancelled { resolvePending() }
     }
@@ -648,6 +668,49 @@ final class AppModel {
     func networkSettled() {
         guard repository != nil, lock.state == .unlocked else { return }
         startSync()
+    }
+
+    // MARK: Settings
+
+    /// Settings › Lock after: immediately, 1, 5, 15 minutes, 1 hour.
+    static let lockAfterChoices: [TimeInterval] = [0, 60, 300, 900, 3600]
+
+    /// Stores the time the journal stays open in the background and applies it at once (at most an hour).
+    func setLockAfter(_ seconds: TimeInterval) {
+        let seconds = Self.clampedLockAfter(seconds)
+        config.lockAfter = seconds
+        lock.lockAfter = seconds
+    }
+
+    /// A new Immich key is stored (Settings › Change Immich key): the video players stop, and the media layer is made
+    /// again on the stored key.
+    func immichKeyChanged() {
+        videoPlayback.stopAll()
+        media = nil
+        makeMediaIfNeeded()
+    }
+
+    /// The Change Immich key page, or nil without an Immich address. A key that works is stored, then
+    /// `immichKeyChanged()` runs, then `onSaved`.
+    func makeImmichKeyModel(onSaved: @escaping @MainActor () -> Void = {}) -> ImmichKeyModel? {
+        guard let url = config.immichURL else { return nil }
+        _ = try? selectorsIfNeeded()
+        return ImmichKeyModel(
+            immichURL: url, selector: immichSelector, vault: vault, makeImmich: immichProbe,
+            onSaved: { [weak self] in
+                self?.immichKeyChanged()
+                onSaved()
+            })
+    }
+
+    /// Immich on its selector with the stored key, for Settings' status check. Nil without an Immich address or key.
+    func immichStatusEndpoint() -> FailoverEndpoint<any ImmichProbe>? {
+        _ = try? selectorsIfNeeded()
+        guard let selector = immichSelector, let key = (try? vault.secret(.immichAPIKey)) ?? nil, !key.isEmpty else {
+            return nil
+        }
+        let makeProbe = immichProbe
+        return FailoverEndpoint(selector: selector) { makeProbe($0, key) }
     }
 
     /// The model for the Addresses sheet, or nil before setup is done.

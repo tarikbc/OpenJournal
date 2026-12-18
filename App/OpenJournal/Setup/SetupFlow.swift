@@ -43,6 +43,9 @@ final class SetupFlow {
     }
 
     static let vaultMessage = "Could not save the key on this iPhone. Turn on a passcode and Face ID."
+    nonisolated static let immichVersionMessage = "This Immich version is not supported. OpenJournal needs Immich 3."
+    nonisolated static let immichRefusedMessage = "Immich refused the key. Check that it has asset.read and asset.view."
+    nonisolated static let immichUnreachableMessage = "Could not reach Immich."
     static let serverMessage = "Could not reach the server."
     static let noJournalMessage = "This server has no journal yet."
     static let noJournalOnLockMessage =
@@ -197,23 +200,32 @@ final class SetupFlow {
         } else {
             selector = EndpointSelector(away: url, home: nil, probe: { _ in false })
         }
-        let immich = FailoverEndpoint(selector: selector) { makeImmich($0, key) }
+        let immich: FailoverEndpoint<any ImmichProbe> = FailoverEndpoint(selector: selector) { makeImmich($0, key) }
+        if let problem = await Self.immichKeyProblem(immich) { return fail(problem) }
+        do {
+            try vaultOp { try vault.store(key, for: .immichAPIKey) }
+        } catch {
+            return fail(Self.vaultMessage)
+        }
+        config.immichURL = url
+        config.immichHomeURL = homeURL
+        cameFromChoose = true
+        step = .choose(hasKeyring: hasKeyring)
+    }
+
+    /// Checks an Immich key before it is stored (setup, and Settings › Change Immich key): Immich 3, then a real asset
+    /// search with the key. Both calls only read. Nil when the key works, else the message to show.
+    nonisolated static func immichKeyProblem(_ immich: FailoverEndpoint<any ImmichProbe>) async -> String? {
         do {
             guard try await immich.perform({ try await $0.serverVersion() }).hasPrefix("3.") else {
-                return fail("This Immich version is not supported. OpenJournal needs Immich 3.")
+                return immichVersionMessage
             }
             try await immich.perform { try await $0.checkAccess() }
-            try vaultOp { try vault.store(key, for: .immichAPIKey) }
-            config.immichURL = url
-            config.immichHomeURL = homeURL
-            cameFromChoose = true
-            step = .choose(hasKeyring: hasKeyring)
+            return nil
         } catch ImmichError.unauthorized, ImmichError.forbidden {
-            fail("Immich refused the key. Check that it has asset.read and asset.view.")
-        } catch is VaultFailure {
-            fail(Self.vaultMessage)
+            return immichRefusedMessage
         } catch {
-            fail("Could not reach Immich.")
+            return immichUnreachableMessage
         }
     }
 

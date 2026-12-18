@@ -29,6 +29,4 @@ enum TimelineRoute: Hashable {
     case day(String)
     /// The empty days from the habit start to yesterday.
     case daysToFill
-    /// The bedtime reminder settings (More › Reminders until Settings has a Journal section).
-    case reminders
 }

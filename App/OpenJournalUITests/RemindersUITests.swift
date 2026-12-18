@@ -1,7 +1,7 @@
 import XCTest
 
-/// The Reminders page (More › Reminders) and a tap on a reminder, with `-uitest-memory` (in-memory notifications, no
-/// system prompt) and a fixed wall clock (`-uitest-now`), so the journal day is known.
+/// The Reminders page (More › Settings › Reminders) and a tap on a reminder, with `-uitest-memory` (in-memory
+/// notifications, no system prompt) and a fixed wall clock (`-uitest-now`), so the journal day is known.
 final class RemindersUITests: XCTestCase {
     private static var calendar: Calendar {
         var calendar = Calendar(identifier: .gregorian)
@@ -25,7 +25,10 @@ final class RemindersUITests: XCTestCase {
         let more = app.buttons["moreButton"]
         XCTAssertTrue(more.waitForExistence(timeout: 15))
         more.tap()
-        let reminders = app.buttons["remindersButton"]
+        let settings = app.buttons["settingsButton"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 5))
+        settings.tap()
+        let reminders = app.buttons["remindersRow"]
         XCTAssertTrue(reminders.waitForExistence(timeout: 5))
         reminders.tap()
         XCTAssertTrue(app.navigationBars["Reminders"].waitForExistence(timeout: 5))

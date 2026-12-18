@@ -1,6 +1,7 @@
 #if DEBUG
 import Foundation
 import OpenJournalCore
+import Security
 
 /// An in-memory server for tests and the `-uitest-memory` launch mode. It follows the wire rules of
 /// `spec/FORMAT.md`: a revision must be greater than the stored one, an identical retry succeeds, and the
@@ -61,8 +62,11 @@ extension AppModel {
         var config = AppConfig(defaults: defaults)
         config.serverURL = URL(string: "https://journal.example.test")
         config.immichURL = URL(string: "https://immich.example.test")
-        // "-uitest-lock-after <seconds>": a short lock time, so a UI test can lock the journal from the background.
         let arguments = CommandLine.arguments
+        // "-uitest-face-id-locked": Face ID is locked after too many tries. The unlock fails; the lock screen says so.
+        let faceIDLocked = arguments.contains("-uitest-face-id-locked")
+        if faceIDLocked { vault.failure = KeyVaultError.keychain(errSecAuthFailed) }
+        // "-uitest-lock-after <seconds>": a short lock time, so a UI test can lock the journal from the background.
         if let index = arguments.firstIndex(of: "-uitest-lock-after"), index + 1 < arguments.count,
             let seconds = TimeInterval(arguments[index + 1])
         {
@@ -100,11 +104,14 @@ extension AppModel {
         let marker = HabitMarker(
             directory: FileManager.default.temporaryDirectory
                 .appendingPathComponent("oj-uitest-reminders-\(UUID().uuidString)", isDirectory: true))
+        // Settings' Immich check and the Immich key check go to the demo Immich too.
+        let immichSession = DemoImmich.session()
         return AppModel(
-            vault: vault, config: config, storeDirectory: directory, makeAPI: { _, _ in api }, thumbnails: thumbnails,
+            vault: vault, config: config, storeDirectory: directory, makeAPI: { _, _ in api },
+            immichProbe: { ImmichClient(baseURL: $0, apiKey: $1, session: immichSession) }, thumbnails: thumbnails,
             library: library, placeNames: PlaceNames(naming: DemoPlaceNaming()), placeSearch: DemoPlaceSearch(),
-            location: DemoLocation(), mediaSession: DemoImmich.session(), currentDate: currentDate,
-            notifications: notifications, marker: marker)
+            location: DemoLocation(), mediaSession: DemoImmich.session(), biometryLockedOut: { faceIDLocked },
+            currentDate: currentDate, notifications: notifications, marker: marker)
     }
 
     /// "-uitest-reminder-tap <yyyy-MM-dd>": a tap on the reminder for that day at launch, as when a reminder opens the

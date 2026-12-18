@@ -3,9 +3,10 @@ import SwiftUI
 
 /// The journal (screen 1): a timeline of entry cards with collages, newest journal day first, grouped by month.
 /// "+" opens Today's photos, then the editor; a card opens the reading view (screen 4). The Calendar button opens the
-/// calendar with the streaks. A journal day asked for elsewhere (`AppModel.habitRoute`: a calendar tap on an empty
-/// day, a day to fill) opens here when no sheet is up: Today's photos on that day, then the editor. The search field
-/// sits next to "+" in the bottom bar; while the search is open, its results (screen 7) take the place of the cards.
+/// calendar with the streaks; More › Settings opens Settings (screen 8) as a sheet. A journal day asked for elsewhere
+/// (`AppModel.habitRoute`: a calendar tap on an empty day, a day to fill) opens here when no sheet is up: Today's
+/// photos on that day, then the editor. The search field sits next to "+" in the bottom bar; while the search is open,
+/// its results (screen 7) take the place of the cards.
 ///
 /// The timeline is lazy: only the cards on screen are drawn, with thumbnails. Entries come decrypted from the
 /// repository; nothing here decrypts or logs them.
@@ -18,7 +19,8 @@ struct JournalListView: View {
     @State private var today: String
     /// The editor sheet: its draft stays until the sheet's `onDismiss` has run.
     @State private var editorSheet = EditorSheet()
-    @State private var addresses: AddressesModel?
+    /// The Settings sheet (More › Settings). The lock closes it with the timeline.
+    @State private var showsSettings = false
     /// Today's photos, opened by "+" before the editor.
     @State private var todayPhotos: TodayPhotosModel?
     /// The picks of Today's photos (Add or Skip) for the new entry that opens once the sheet has closed.
@@ -56,8 +58,8 @@ struct JournalListView: View {
             .navigationDestination(for: TimelineRoute.self) { route in
                 destination(route)
             }
-            .sheet(item: $addresses, onDismiss: showHabitRoute) { addresses in
-                AddressesView(model: addresses)
+            .sheet(isPresented: $showsSettings, onDismiss: showHabitRoute) {
+                SettingsView(model: model)
             }
             .sheet(
                 item: $todayPhotos,
@@ -141,14 +143,10 @@ struct JournalListView: View {
         }
         ToolbarItem(placement: .topBarTrailing) {
             Menu {
-                Button { addresses = model.makeAddressesModel() } label: {
-                    Label("Addresses", systemImage: "network")
+                Button { showsSettings = true } label: {
+                    Label("Settings", systemImage: "gearshape")
                 }
-                .accessibilityIdentifier("addressesButton")
-                Button { path.append(.reminders) } label: {
-                    Label("Reminders", systemImage: "bell")
-                }
-                .accessibilityIdentifier("remindersButton")
+                .accessibilityIdentifier("settingsButton")
             } label: {
                 Image(systemName: "ellipsis")
             }
@@ -268,10 +266,6 @@ struct JournalListView: View {
             if let calendar = model.calendar {
                 DaysToFillView(model: calendar, open: { model.open(day: $0) }, showDay: { path.append(.day($0)) })
             }
-        case .reminders:
-            if let reminders = model.reminders {
-                RemindersView(model: reminders)
-            }
         }
     }
 
@@ -287,7 +281,7 @@ struct JournalListView: View {
 
     /// Shows the app's `habitRoute` once no sheet is up or still closing (else it waits for that sheet's `onDismiss`).
     private func showHabitRoute() {
-        guard let route = model.habitRoute, addresses == nil, todayPhotos == nil, editorSheet.canOpen else { return }
+        guard let route = model.habitRoute, !showsSettings, todayPhotos == nil, editorSheet.canOpen else { return }
         model.clearRoute()
         switch route {
         case .newEntry(let day): newEntry(on: day)

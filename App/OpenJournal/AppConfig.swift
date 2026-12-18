@@ -1,5 +1,20 @@
 import Foundation
 import OpenJournalCore
+import SwiftUI
+
+/// Settings › Journal › Appearance. "Same as iPhone" follows the iPhone's light or dark mode.
+enum Appearance: String, CaseIterable, Sendable {
+    case system, light, dark
+
+    /// The scheme the app asks for; nil follows the iPhone.
+    var colorScheme: ColorScheme? {
+        switch self {
+        case .system: nil
+        case .light: .light
+        case .dark: .dark
+        }
+    }
+}
 
 /// Non-secret settings in UserDefaults. Secrets live in the Keychain only.
 struct AppConfig {
@@ -39,6 +54,12 @@ struct AppConfig {
     var lockAfter: TimeInterval {
         get { defaults.object(forKey: "oj.lockAfter") as? TimeInterval ?? 60 }
         set { defaults.set(newValue, forKey: "oj.lockAfter") }
+    }
+
+    /// Light, dark, or the iPhone's mode (the default). A stored value that is not an appearance reads as the default.
+    var appearance: Appearance {
+        get { defaults.string(forKey: "oj.appearance").flatMap(Appearance.init(rawValue:)) ?? .system }
+        set { defaults.set(newValue.rawValue, forKey: "oj.appearance") }
     }
 
     /// The chosen first day of the journaling habit ("yyyy-MM-dd"); nil = automatic (`HabitStats.automaticStart`).
