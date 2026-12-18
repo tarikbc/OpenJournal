@@ -11,6 +11,12 @@ final class WriteEntryUITests: XCTestCase {
         XCTAssertTrue(plus.waitForExistence(timeout: 15))
         plus.tap()
 
+        // "+" opens Today's photos first; Skip writes without photos.
+        let skip = app.buttons["todayFinishButton"]
+        XCTAssertTrue(skip.waitForExistence(timeout: 5))
+        XCTAssertEqual(skip.label, "Skip")
+        skip.tap()
+
         let titleField = app.textFields["entryTitleField"]
         XCTAssertTrue(titleField.waitForExistence(timeout: 5))
         titleField.tap()

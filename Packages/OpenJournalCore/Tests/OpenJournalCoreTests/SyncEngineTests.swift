@@ -574,6 +574,87 @@ struct SyncEngineTests {
         }
     }
 
+    @Test func pullCommitsOncePerPage() async throws {
+        try await withLab { lab in
+            for n in 0..<500 {
+                let id = UUID()
+                let blob = try EntryCipher.seal(.entry(makeEntry(id, "entry \(n)")), id: id, revision: 1, key: lab.key)
+                _ = try await lab.server.putEntry(id: id, revision: 1, blob: blob)
+            }
+            await lab.server.setPageSize(100)
+            let a = try lab.device()
+            let before = await a.store.generation
+
+            let report = try await a.engine.sync(key: lab.key)
+
+            // Five pages: five state writes, each with its page's changes and cursor.
+            #expect(report.pulled == 500)
+            #expect(await a.store.generation - before == 5)
+            #expect(await a.store.ids().count == 500)
+            #expect(await a.store.cursor == 500)
+            #expect(await a.store.feedId == lab.server.feedId)
+        }
+    }
+
+    @Test func pageErrorKeepsCommittedPages() async throws {
+        try await withLab { lab in
+            let a = try lab.device()
+            let b = try lab.device()
+            for n in 0..<2 { try await lab.write(UUID(), "A \(n)", on: a) }
+            _ = try await a.engine.sync(key: lab.key)
+            let y = UUID()
+            try await lab.write(y, "from B", on: b)
+            _ = try await b.engine.sync(key: lab.key)
+            // A pulls again from 0 in pages of two: page 1 holds its own two entries (nothing to write but the
+            // cursor), page 2 holds B's entry, which cannot be stored.
+            try await a.store.resetCursor()
+            await lab.server.setPageSize(2)
+            let entries = a.dir.appendingPathComponent("entries")
+            try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: entries.path)
+            defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: entries.path) }
+
+            await #expect(throws: (any Error).self) { try await a.engine.sync(key: lab.key) }
+
+            // Page 1 and its cursor are stored; nothing of page 2.
+            #expect(await a.store.cursor == 2)
+            #expect(await a.store.record(y) == nil)
+
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: entries.path)
+            let report = try await a.engine.sync(key: lab.key)
+            #expect(report.pulled == 1)
+            #expect(try await lab.text(y, on: a) == "from B")
+            #expect(await a.store.cursor == 3)
+        }
+    }
+
+    @Test func failoverForwardsPages() async throws {
+        try await withLab { lab in
+            for n in 0..<30 {
+                let id = UUID()
+                let blob = try EntryCipher.seal(.entry(makeEntry(id, "entry \(n)")), id: id, revision: 1, key: lab.key)
+                _ = try await lab.server.putEntry(id: id, revision: 1, blob: blob)
+            }
+            await lab.server.setPageSize(10)
+            let home = URL(string: "http://journal.local:8097")!
+            let selector = EndpointSelector(
+                away: URL(string: "https://journal.example.com")!, home: home, probe: { _ in true })
+            let server = lab.server
+            let a = try lab.device(api: FailoverJournalAPI(selector: selector) { _ in server })
+            let before = await a.store.generation
+
+            let report = try await a.engine.sync(key: lab.key)
+
+            // Through the failover wrapper the engine still gets three pages: three commits, each with its page's
+            // changes and cursor, all from the home address.
+            #expect(report.pulled == 30)
+            #expect(await a.store.generation - before == 3)
+            #expect(await a.store.ids().count == 30)
+            #expect(await a.store.cursor == 30)
+            #expect(await a.store.feedId == lab.server.feedId)
+            #expect(await selector.lastChoice == home)
+        }
+    }
+
     // MARK: Other rules
 
     @Test func sameRevisionDifferentBlobKeepsBoth() async throws {
@@ -995,6 +1076,14 @@ actor CallLog: JournalAPI {
         return try await inner.allChanges(since: since, beforeNextPage: beforeNextPage)
     }
 
+    func changePages(since: Int64, beforeNextPage: @Sendable () async throws -> Void) async throws
+        -> (pages: [ChangesPage], feedId: String)
+    {
+        begin("pull")
+        defer { inFlight -= 1 }
+        return try await inner.changePages(since: since, beforeNextPage: beforeNextPage)
+    }
+
     func putEntry(id: UUID, revision: UInt64, blob: Data) async throws -> PutResult {
         begin("put")
         defer { inFlight -= 1 }
@@ -1068,12 +1157,23 @@ private actor HoldPullAPI: JournalAPI {
     func allChanges(since: Int64, beforeNextPage: @Sendable () async throws -> Void) async throws
         -> (changes: [Change], cursor: Int64, feedId: String)
     {
+        await holdFirstPull()
+        return try await inner.allChanges(since: since, beforeNextPage: beforeNextPage)
+    }
+
+    func changePages(since: Int64, beforeNextPage: @Sendable () async throws -> Void) async throws
+        -> (pages: [ChangesPage], feedId: String)
+    {
+        await holdFirstPull()
+        return try await inner.changePages(since: since, beforeNextPage: beforeNextPage)
+    }
+
+    private func holdFirstPull() async {
         if !held {
             held = true
             await entered.open()
             await release.wait()
         }
-        return try await inner.allChanges(since: since, beforeNextPage: beforeNextPage)
     }
 
     func putEntry(id: UUID, revision: UInt64, blob: Data) async throws -> PutResult {

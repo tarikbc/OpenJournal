@@ -86,16 +86,23 @@ public actor OpenJournalClient {
     public func allChanges(since: Int64, beforeNextPage: @Sendable () async throws -> Void) async throws
         -> (changes: [Change], cursor: Int64, feedId: String)
     {
-        var all: [Change] = []
+        let feed = try await changePages(since: since, beforeNextPage: beforeNextPage)
+        return (feed.pages.flatMap(\.changes), feed.pages.last?.cursor ?? since, feed.feedId)
+    }
+
+    /// `allChanges(since:beforeNextPage:)` page by page: every page the server sent, in order, with the same call
+    /// of `beforeNextPage` before each page after the first. It fetches every page before it returns.
+    public func changePages(since: Int64, beforeNextPage: @Sendable () async throws -> Void) async throws
+        -> (pages: [ChangesPage], feedId: String)
+    {
+        var pages: [ChangesPage] = []
         var cursor = since
-        var feedId: String?
         while true {
-            if feedId != nil { try await beforeNextPage() }
+            if !pages.isEmpty { try await beforeNextPage() }
             let page = try await changes(since: cursor)
-            guard feedId == nil || feedId == page.feedId else { throw OpenJournalAPIError.feedChanged }
-            feedId = page.feedId
-            all += page.changes
-            guard page.more else { return (all, page.cursor, page.feedId) }
+            guard pages.first.map({ $0.feedId == page.feedId }) ?? true else { throw OpenJournalAPIError.feedChanged }
+            pages.append(page)
+            guard page.more else { return (pages, page.feedId) }
             // A page with more rows to come must move the cursor, or the loop would never end.
             guard page.cursor > cursor else { throw OpenJournalAPIError.invalidResponse }
             cursor = page.cursor

@@ -41,6 +41,13 @@ public struct ChangesPage: Equatable, Sendable, Decodable {
     public let more: Bool
     /// 32 lowercase hex characters. A new value means the server was restored or reset (spec/FORMAT.md).
     public let feedId: String
+
+    public init(changes: [Change], cursor: Int64, more: Bool, feedId: String) {
+        self.changes = changes
+        self.cursor = cursor
+        self.more = more
+        self.feedId = feedId
+    }
 }
 
 /// The answer to `PUT /v1/entries/{id}`. `seq` is not a cursor: only `GET /v1/changes` moves the cursor.

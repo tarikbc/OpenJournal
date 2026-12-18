@@ -48,7 +48,8 @@ public struct SyncReport: Equatable, Sendable {
 ///
 /// Every decision about one entry reads and writes the store in one step on the store's executor
 /// (the helpers take an `isolated LocalStore`), so a local edit saved while a sync runs is never
-/// overwritten by a decision made from an older record. Calls to `sync(key:)` run one at a time.
+/// overwritten by a decision made from an older record. A pulled page is decided in one such step and stored with
+/// one commit. Calls to `sync(key:)` run one at a time.
 /// Nothing here logs entry contents, keys or blobs.
 public actor SyncEngine {
     private let api: any JournalAPI
@@ -70,7 +71,7 @@ public actor SyncEngine {
     /// Transport and auth errors are rethrown; every change already applied stays saved and dirty entries stay dirty.
     ///
     /// Cancellation: a caller still waiting for its turn leaves the queue and throws `CancellationError`. A running
-    /// sync checks for cancellation before the pull, between pulled changes, and before each push, and then throws
+    /// sync checks for cancellation before the pull, before each pulled page, and before each push, and then throws
     /// `CancellationError`; what it already stored stays (each step is atomic), so the next sync carries on.
     public func sync(key: JournalKey) async throws -> SyncReport {
         try await beginExclusive()
@@ -92,34 +93,36 @@ public actor SyncEngine {
 
     // MARK: Pull
 
-    private typealias Feed = (changes: [Change], cursor: Int64, feedId: String)
+    private typealias Feed = (pages: [ChangesPage], feedId: String)
 
-    /// Applies every change after the stored cursor in seq order. The cursor moves only after all of them are stored;
-    /// if one fails, the error is rethrown and the next sync pulls them again (applying a change twice is harmless).
+    /// Applies every change after the stored cursor in seq order, one page of the feed per store step
+    /// (`applyPage`). On a normal pull each step stores its page's changes together with the page's cursor and
+    /// the feed id, in one commit, so the cursor never moves past a change that is not stored. If a page fails, the
+    /// error is rethrown, nothing of that page is stored, and the next sync pulls it again from the last stored
+    /// cursor (applying a change twice is harmless).
     ///
     /// The server was restored or reset when its feed id differs from the stored one, or changes between two pages
     /// (`feedChanged`). With no stored feed id (a first sync) neither is a restore: there is nothing to recover,
     /// and a `feedChanged` only starts the pull again from 0. On a restore the cursor goes back to 0, every change
-    /// is pulled again with the same rules, and `markAfterRestore` marks what the restored server lacks.
-    /// The new feed id is stored after that marking: from then on the re-push is recorded as dirty entries, which
-    /// the push of this sync sends (or the next sync, if this push fails). A failure before that point leaves the
-    /// old feed id, so the next sync handles the restore again.
+    /// is pulled again with the same rules (the pages are stored without the cursor or the new feed id), and
+    /// `markAfterRestore` marks what the restored server lacks. The new feed id is stored in the same commit as that
+    /// marking: from then on the re-push is recorded as dirty entries, which the push of this sync sends (or the
+    /// next sync, if this push fails). A failure before that point leaves the old feed id, so the next sync handles
+    /// the restore again.
     private func pull(key: JournalKey, into report: inout SyncReport) async throws {
         let since = await store.cursor
         let knownFeedId = await store.feedId
         var fromZero: Feed?
         do {
-            let feed = try await api.allChanges(since: since)
+            let feed = try await api.changePages(since: since)
             if knownFeedId == nil || knownFeedId == feed.feedId {
-                try await applyChanges(feed.changes, key: key, into: &report)
-                try await store.setSync(cursor: feed.cursor, feedId: feed.feedId)
+                try await applyPages(feed, since: since, movingCursor: true, key: key, into: &report)
                 return
             }
             if since == 0 { fromZero = feed }
         } catch OpenJournalAPIError.feedChanged where knownFeedId == nil {
-            let feed = try await api.allChanges(since: 0)
-            try await applyChanges(feed.changes, key: key, into: &report)
-            try await store.setSync(cursor: feed.cursor, feedId: feed.feedId)
+            let feed = try await api.changePages(since: 0)
+            try await applyPages(feed, since: 0, movingCursor: true, key: key, into: &report)
             return
         } catch OpenJournalAPIError.feedChanged {
             // Restored between two pages of this pull: start again from 0 below.
@@ -128,54 +131,90 @@ public actor SyncEngine {
         report.restored = true
         try await store.resetCursor()
         let feed: Feed
-        if let fromZero { feed = fromZero } else { feed = try await api.allChanges(since: 0) }
-        try await applyChanges(feed.changes, key: key, into: &report)
+        if let fromZero { feed = fromZero } else { feed = try await api.changePages(since: 0) }
+        try await applyPages(feed, since: 0, movingCursor: false, key: key, into: &report)
         var held: [UUID: UInt64] = [:]
-        for change in feed.changes { held[change.id] = max(held[change.id] ?? 0, change.revision) }
-        try await Self.markAfterRestore(held: held, store: store)
-        try await store.setSync(cursor: feed.cursor, feedId: feed.feedId)
+        for page in feed.pages {
+            for change in page.changes { held[change.id] = max(held[change.id] ?? 0, change.revision) }
+        }
+        try await Self.markAfterRestore(
+            held: held, cursor: feed.pages.last?.cursor ?? 0, feedId: feed.feedId, store: store)
     }
 
-    private func applyChanges(_ changes: [Change], key: JournalKey, into report: inout SyncReport) async throws {
-        for change in changes.sorted(by: { $0.seq < $1.seq }) {
+    /// Stores the feed one page per store step. With `movingCursor`, each step also stores its page's cursor and
+    /// the feed id (a feed with no page stores `since`).
+    private func applyPages(
+        _ feed: Feed, since: Int64, movingCursor: Bool, key: JournalKey, into report: inout SyncReport
+    ) async throws {
+        guard !feed.pages.isEmpty else {
+            if movingCursor { try await store.setSync(cursor: since, feedId: feed.feedId) }
+            return
+        }
+        for page in feed.pages {
             try Task.checkCancellation()
-            switch try await Self.apply(change, key: key, store: store) {
-            case .stored:
-                report.pulled += 1
-            case .keptBoth(let copy, let incomingOpens):
-                if let copy { report.conflictCopies.append(copy) }
-                if incomingOpens { report.pulled += 1 } else { report.noteUnreadable(change.id) }
-            case .unreadable:
-                report.noteUnreadable(change.id)
-            case .rejected:
-                report.reject(change.id)
-            case .ignored, .confirmed, .willRepush:
-                break
+            let sync = movingCursor ? (cursor: page.cursor, feedId: feed.feedId) : nil
+            for (change, outcome) in try await Self.applyPage(page.changes, sync: sync, key: key, store: store) {
+                switch outcome {
+                case .stored:
+                    report.pulled += 1
+                case .keptBoth(let copy, let incomingOpens):
+                    if let copy { report.conflictCopies.append(copy) }
+                    if incomingOpens { report.pulled += 1 } else { report.noteUnreadable(change.id) }
+                case .unreadable:
+                    report.noteUnreadable(change.id)
+                case .rejected:
+                    report.reject(change.id)
+                case .ignored, .confirmed, .willRepush:
+                    break
+                }
             }
         }
     }
 
-    /// After the full pull from a restored server, in one store step:
+    /// One page in one store step and one commit (`LocalStore.batch`): every change by the pull rules (`apply`), in
+    /// seq order, each seeing the ones before it; then `sync`, when given, as the stored cursor and feed id. It runs
+    /// on the store's executor without suspending, so no local edit can land between a decision and its write. If a
+    /// change throws, nothing of the page is stored.
+    private static func applyPage(
+        _ changes: [Change], sync: (cursor: Int64, feedId: String)?, key: JournalKey, store: isolated LocalStore
+    ) throws -> [(Change, Outcome)] {
+        try store.batch {
+            var outcomes: [(Change, Outcome)] = []
+            for change in changes.sorted(by: { $0.seq < $1.seq }) {
+                outcomes.append((change, try apply(change, key: key, store: store)))
+            }
+            if let sync { try store.setSync(cursor: sync.cursor, feedId: sync.feedId) }
+            return outcomes
+        }
+    }
+
+    /// After the full pull from a restored server, in one store step and one commit (`LocalStore.apply`), which also
+    /// stores `cursor` and the new `feedId`:
     /// - An entry the server lacks is marked dirty with base 0, so it is pushed again from revision 1. A mark on it
     ///   is cleared first: the server holds no revision of it, so the mark would only hold that push back.
     /// - A mark above the base is cleared when the server no longer holds a revision above the base (it lost the
     ///   revision this device could not read). A mark the server still backs stays.
     /// Entries the server holds at a lower revision were already marked by the pull rules (rollback rule).
     /// `held` is the revision of each entry in the restored feed.
-    private static func markAfterRestore(held: [UUID: UInt64], store: isolated LocalStore) throws {
+    private static func markAfterRestore(
+        held: [UUID: UInt64], cursor: Int64, feedId: String, store: isolated LocalStore
+    ) throws {
+        var changes: [StoreChange] = []
         for id in store.ids() {
             guard let record = store.record(id) else { continue }
             guard let serverRevision = held[id] else {
-                if record.unreadableRevision != nil { try store.clearUnreadable(id: id) }
-                if !record.dirty || record.baseRevision != 0 { try store.markDirty(id: id, baseRevision: 0) }
+                if record.unreadableRevision != nil { changes.append(.clearUnreadable(id: id)) }
+                if !record.dirty || record.baseRevision != 0 { changes.append(.markDirty(id: id, baseRevision: 0)) }
                 continue
             }
             if let mark = record.unreadableRevision, mark > record.baseRevision,
                 serverRevision <= record.baseRevision
             {
-                try store.clearUnreadable(id: id)
+                changes.append(.clearUnreadable(id: id))
             }
         }
+        changes.append(.setSync(cursor: cursor, feedId: feedId))
+        try store.apply(changes)
     }
 
     private enum Outcome: Sendable {

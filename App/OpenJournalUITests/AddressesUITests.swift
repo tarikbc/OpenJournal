@@ -7,8 +7,12 @@ final class AddressesUITests: XCTestCase {
         app.launchArguments += ["-uitest-memory"]
         app.launch()
 
+        // Addresses is in the More menu at the top right.
+        let more = app.buttons["moreButton"]
+        XCTAssertTrue(more.waitForExistence(timeout: 15))
+        more.tap()
         let button = app.buttons["addressesButton"]
-        XCTAssertTrue(button.waitForExistence(timeout: 15))
+        XCTAssertTrue(button.waitForExistence(timeout: 5))
         button.tap()
 
         XCTAssertTrue(app.navigationBars["Addresses"].waitForExistence(timeout: 5))
