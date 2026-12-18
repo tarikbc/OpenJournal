@@ -10,6 +10,7 @@
 		0189E7F92DC189CCE371B468 /* RecoveryKeyView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5F7870246F459E0E17E2CE8D /* RecoveryKeyView.swift */; };
 		0DE580A07BC4A12F6979678D /* SmokeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 44DC016ECD7C11E8721D4C73 /* SmokeTests.swift */; };
 		0F1947F5F483931EA647B6D6 /* SetupFlow.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0587F8BE3AB2EEAE76A04CD /* SetupFlow.swift */; };
+		16C5420DAEFC058AB30FB1C8 /* AddressesUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0D2A07938DB292623CCA2C7E /* AddressesUITests.swift */; };
 		17009C3FC1C66FDBAD20C2E2 /* NetworkMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00CA654AD25EFC18C38FB9CE /* NetworkMonitor.swift */; };
 		1B7EC251D7E9DF3FA839853B /* JournalListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D7622321C57FDB8089D09203 /* JournalListView.swift */; };
 		22DD578AE788AC07CFCFBCF3 /* AppConfig.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5901713068E842D6FB59EB17 /* AppConfig.swift */; };
@@ -58,6 +59,7 @@
 /* Begin PBXFileReference section */
 		00CA654AD25EFC18C38FB9CE /* NetworkMonitor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NetworkMonitor.swift; sourceTree = "<group>"; };
 		07952C757B0E23038DA870A7 /* SetupViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SetupViews.swift; sourceTree = "<group>"; };
+		0D2A07938DB292623CCA2C7E /* AddressesUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AddressesUITests.swift; sourceTree = "<group>"; };
 		12593930D7B20623783CAA64 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		129F684A876D76C9A4DCA50D /* EndpointFactory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EndpointFactory.swift; sourceTree = "<group>"; };
 		232E12EC19D4B06ED7450F53 /* OpenJournalCore */ = {isa = PBXFileReference; lastKnownFileType = folder; name = OpenJournalCore; path = ../Packages/OpenJournalCore; sourceTree = SOURCE_ROOT; };
@@ -181,6 +183,7 @@
 		816E656DF1B368C214A93919 /* OpenJournalUITests */ = {
 			isa = PBXGroup;
 			children = (
+				0D2A07938DB292623CCA2C7E /* AddressesUITests.swift */,
 				C487EB958C8C14166C4836AE /* WriteEntryUITests.swift */,
 			);
 			path = OpenJournalUITests;
@@ -401,6 +404,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				16C5420DAEFC058AB30FB1C8 /* AddressesUITests.swift in Sources */,
 				8969BD8060F6CE7A7D346669 /* WriteEntryUITests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

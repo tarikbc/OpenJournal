@@ -74,6 +74,7 @@ struct AddressesView: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 TextField("Home address (optional)", text: text)
+                    .accessibilityIdentifier(field == .serverHome ? "serverHomeField" : "immichHomeField")
                     .keyboardType(.URL)
                     .textContentType(.URL)
                     .textInputAutocapitalization(.never)
