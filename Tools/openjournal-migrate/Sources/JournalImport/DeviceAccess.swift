@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import OpenJournalCore
+import Synchronization
 
 // What `import` and `places` share to reach the journal on an OpenJournal server: one run at a time
 // (`RunLock`), a device paired once with its token in the Keychain (`DevicePairing`), and the
@@ -17,8 +18,9 @@ public enum RunLockError: Error, Equatable, Sendable {
 /// The lock of one run: `flock` on a file (created with mode 600, never through a link) for the
 /// length of a run. `release()` drops it; the system drops it when the process ends, so a killed
 /// run leaves no stale lock (the empty file stays).
-public struct RunLock: Sendable {
-    private let fd: Int32
+public final class RunLock: Sendable {
+    /// The open lock file; nil after `release()`.
+    private let fd: Mutex<Int32?>
 
     /// Throws `RunLockError.busy` when another run holds the lock, `.cannotOpen` otherwise.
     public init(file: URL) throws {
@@ -29,10 +31,13 @@ public struct RunLock: Sendable {
             close(fd)
             throw busy ? RunLockError.busy : RunLockError.cannotOpen
         }
-        self.fd = fd
+        self.fd = Mutex(fd)
     }
 
+    /// Drops the lock and closes the file. A second call does nothing: it never closes a file
+    /// number that the process has given to another file since.
     public func release() {
+        guard let fd = fd.withLock({ $0.take() }) else { return }
         flock(fd, LOCK_UN)
         close(fd)
     }

@@ -100,6 +100,12 @@ public enum TimelineReader {
             else { throw TimelineError.unreadableFile(index: offset + 1) }
             counts.segments += segments.count
             for segment in segments {
+                // A `visit` of the wrong type (a text, a number, a list) is a visit that cannot be read.
+                if segment.visitUnreadable {
+                    counts.visits += 1
+                    counts.unreadable += 1
+                    continue
+                }
                 guard let raw = segment.visit else { continue }
                 counts.visits += 1
                 guard let visit = raw.resolve(segment: segment, times: times) else {
@@ -213,6 +219,8 @@ private struct RawSegment: Decodable {
     var startTime: String?
     var endTime: String?
     var visit: RawVisit?
+    /// The `visit` key is there and not null, but it is not an object.
+    var visitUnreadable = false
 
     enum Keys: String, CodingKey { case startTime, endTime, visit }
 
@@ -220,7 +228,10 @@ private struct RawSegment: Decodable {
         guard let c = try? decoder.container(keyedBy: Keys.self) else { return }
         startTime = try? c.decodeIfPresent(String.self, forKey: .startTime)
         endTime = try? c.decodeIfPresent(String.self, forKey: .endTime)
-        visit = try? c.decodeIfPresent(RawVisit.self, forKey: .visit)
+        if c.contains(.visit), (try? c.decodeNil(forKey: .visit)) == false {
+            visit = try? c.decode(RawVisit.self, forKey: .visit)
+            visitUnreadable = visit == nil
+        }
     }
 }
 

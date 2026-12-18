@@ -57,6 +57,31 @@ import TimelinePlaces
         #expect(!places.contains("also ends with the cleanup line"))
     }
 
+    /// `AppleGeocoder` uses MapKit's macOS 26 API, which only the macOS 26 SDK (Xcode 26) has.
+    @Test func requirementsNameTheXcodeThatBuildsTheTool() throws {
+        let readme = try Self.text(Self.tool.appendingPathComponent("README.md"))
+        #expect(readme.contains("Requirements: macOS 15 or later, and Xcode 26 or later (Swift 6.2)."))
+        #expect(!readme.contains("Xcode 16 or later"))
+    }
+
+    @Test func lastLinesMatchTheRunner() throws {
+        let places = try Self.places()
+        // Both runs need the pairing; only the first run pairs.
+        #expect(places.contains("both need this Mac paired with the server (the first run pairs it)"))
+        #expect(!places.contains("so both pair this Mac"))
+        // The export's file name can differ.
+        #expect(places.contains("(for example `location-history.json`; the name can differ)"))
+        // A push that stops: its two lines, as the runner says them.
+        #expect(PlacesRunner.leftLine(3).hasPrefix("3 entries did not get their places"))
+        #expect(PlacesMessages.message(for: PlacesRunError.notAllSent(3)).hasPrefix("The push stopped: "))
+        #expect(places.contains("\"N entries did not get their places\" and \"The push stopped: …\""))
+        // After a restore, the last line is `rerunOrCleanUp`; the line before it says to run again.
+        #expect(PlacesRunner.restoredDuringRun.hasSuffix("then run the same command again."))
+        #expect(PlacesRunner.rerunOrCleanUp.hasPrefix("The device token stays in the Keychain"))
+        #expect(places.contains("(\"… then run the same command again\"), and its last line is \"The device token stays in the Keychain … for a rerun.\""))
+        #expect(!places.contains("its last line is the same"))
+    }
+
     @Test func formatNotesPlacesFromTimeline() throws {
         let format = try Self.text(
             Self.tool.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("spec/FORMAT.md"))

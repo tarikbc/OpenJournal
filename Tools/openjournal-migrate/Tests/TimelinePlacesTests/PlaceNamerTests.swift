@@ -248,4 +248,13 @@ private func migration(_ name: PlaceName, at position: GeoPosition) -> Place {
     #expect(!AppleGeocoder.isNoResult(MKError(.loadingThrottled)))
     #expect(!AppleGeocoder.isNoResult(MKError(.serverFailure)))
     #expect(!AppleGeocoder.isNoResult(URLError(.notConnectedToInternet)))
+    // Wrapped one level in another domain's error (`NSUnderlyingErrorKey`).
+    func wrapping(_ underlying: any Error) -> NSError {
+        NSError(domain: "GEOErrorDomain", code: -8, userInfo: [NSUnderlyingErrorKey: underlying as NSError])
+    }
+    #expect(AppleGeocoder.isNoResult(wrapping(CLError(.geocodeFoundNoResult))))
+    #expect(AppleGeocoder.isNoResult(wrapping(MKError(.placemarkNotFound))))
+    #expect(!AppleGeocoder.isNoResult(wrapping(CLError(.network))))
+    #expect(!AppleGeocoder.isNoResult(wrapping(MKError(.serverFailure))))
+    #expect(!AppleGeocoder.isNoResult(NSError(domain: "GEOErrorDomain", code: -8)))
 }

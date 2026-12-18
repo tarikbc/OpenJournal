@@ -107,13 +107,24 @@ public enum PlacesEditor {
     /// `repository` must be the one the edits were planned from (the same store, engine and key):
     /// its first sync is then a pull of only what changed since the plan, and an entry's revision
     /// checks build on the version the plan saw.
+    ///
+    /// An edit with no places, or a second edit of the same entry, is skipped and counts as
+    /// `changedDuringRun`, so `changed + left` stays the number of edits.
+    ///
+    /// After a throw, never sync this repository again: edits made before a `replace` error stay
+    /// dirty in its store. The runner deletes the store.
     public static func apply(_ edits: [EntryEdit], repository: JournalRepository) async throws -> EditOutcome {
         if let error = await repository.sync() { throw error }
         if repository.lastSync?.restored == true { throw PlacesWriteError.serverRestored }
 
         var counts = EditCounts(changed: 0, changedDuringRun: 0, conflict: 0, refused: 0, notSent: 0)
         var replaced: [(id: UUID, places: [Place])] = []
+        var seen = Set<UUID>()
         for edit in edits {
+            guard !edit.places.isEmpty, seen.insert(edit.entryId).inserted else {
+                counts.changedDuringRun += 1
+                continue
+            }
             guard let current = repository.entries.first(where: { $0.id == edit.entryId }),
                 current.places.isEmpty, current.day == edit.day, current.timeZone == edit.timeZone
             else {
@@ -132,7 +143,9 @@ public enum PlacesEditor {
         guard !replaced.isEmpty else { return EditOutcome(counts: counts, pushError: nil) }
 
         let pushError = await repository.sync()
-        // `lastSync` is this push's report only when the sync ended; after an error it is the pull's.
+        // After an error, `lastSync` is an older report, and `unsyncedIDs` can be stale when `load()`
+        // failed: the counts are then conservative (an entry that reached the server can count as not
+        // sent). A rerun skips it.
         let rejected = Set((pushError == nil ? repository.lastSync?.rejected : nil) ?? [])
         let shown = Dictionary(repository.entries.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         for (id, places) in replaced {
@@ -143,11 +156,19 @@ public enum PlacesEditor {
             } else if shown[id]?.places == places {
                 counts.changed += 1
             } else {
-                // The app's version came first: the server kept it, and Core pushed a copy with the places.
-                counts.conflict += 1
+                // The app's version came first: the server kept it, and Core made a copy with the
+                // places. It is a conflict copy only when that copy was sent.
+                let copy = repository.entries.first { $0.conflictOf == id && $0.places == places }
+                if let copy, rejected.contains(copy.id) {
+                    counts.refused += 1
+                } else if let copy, repository.unsyncedIDs.contains(copy.id) {
+                    counts.notSent += 1
+                } else {
+                    counts.conflict += 1
+                }
             }
         }
-        // The push sync's report, only when it ended (after an error `lastSync` is the pull's).
+        // The push sync's report, only when it ended (after an error `lastSync` is an older report).
         let restored = pushError == nil && repository.lastSync?.restored == true
         return EditOutcome(counts: counts, pushError: pushError, restored: restored)
     }

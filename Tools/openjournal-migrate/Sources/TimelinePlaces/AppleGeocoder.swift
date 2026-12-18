@@ -22,9 +22,16 @@ public struct AppleGeocoder: PlaceGeocoding {
         }
     }
 
-    /// "Apple has no name there": `CLError.geocodeFoundNoResult` or `MKError.placemarkNotFound`.
+    /// "Apple has no name there": `CLError.geocodeFoundNoResult` or `MKError.placemarkNotFound`,
+    /// also when another error wraps one of them as its `NSUnderlyingErrorKey` (one level).
     static func isNoResult(_ error: any Error) -> Bool {
         let error = error as NSError
+        if isNoResultCode(error) { return true }
+        guard let underlying = error.userInfo[NSUnderlyingErrorKey] as? NSError else { return false }
+        return isNoResultCode(underlying)
+    }
+
+    private static func isNoResultCode(_ error: NSError) -> Bool {
         switch error.domain {
         case kCLErrorDomain: return error.code == CLError.Code.geocodeFoundNoResult.rawValue
         case MKErrorDomain: return error.code == Int(MKError.Code.placemarkNotFound.rawValue)

@@ -75,23 +75,17 @@ public final class ReviewServer: Sendable {
         (doneStream, doneContinuation) = AsyncStream.makeStream(of: Void.self)
     }
 
-    /// Starts listening and returns the page's address, `http://127.0.0.1:<port>/<token>/`.
+    /// Seconds `start()` waits for the listener to be ready.
+    static let startDeadline: TimeInterval = 10
+
+    /// Starts listening and returns the page's address, `http://127.0.0.1:<port>/<token>/`. Throws
+    /// when the listener fails, waits (for example the network is not usable), or is not ready
+    /// within `startDeadline`.
     public func start() async throws -> URL {
         let port = try await withCheckedThrowingContinuation { (c: CheckedContinuation<UInt16, Error>) in
             ready.withLock { $0 = c }
             listener.stateUpdateHandler = { [weak self] state in
-                guard let self else { return }
-                switch state {
-                case .ready:
-                    let p = self.listener.port?.rawValue ?? 0
-                    self.ready.withLock { $0.take() }?.resume(returning: p)
-                case .failed(let error):
-                    self.ready.withLock { $0.take() }?.resume(throwing: error)
-                case .cancelled:
-                    self.ready.withLock { $0.take() }?.resume(throwing: CancellationError())
-                default:
-                    break
-                }
+                self?.listenerChanged(to: state)
             }
             listener.newConnectionHandler = { [weak self] connection in
                 guard let self else {
@@ -106,9 +100,41 @@ public final class ReviewServer: Sendable {
                 Task { await self.serve(connection, reading) }
             }
             listener.start(queue: queue)
+            queue.asyncAfter(deadline: .now() + Self.startDeadline) { [weak self] in
+                self?.startTimedOut()
+            }
         }
         self.port.withLock { $0 = port }
         return URL(string: "http://127.0.0.1:\(port)/\(token)/")!
+    }
+
+    /// The listener's state while `start()` waits. `.waiting` ends the start with its error and
+    /// cancels the listener, only while the start still waits: a `.waiting` during a review does
+    /// not stop the page.
+    func listenerChanged(to state: NWListener.State) {
+        switch state {
+        case .ready:
+            let p = listener.port?.rawValue ?? 0
+            ready.withLock { $0.take() }?.resume(returning: p)
+        case .waiting(let error):
+            if let c = ready.withLock({ $0.take() }) {
+                c.resume(throwing: error)
+                listener.cancel()
+            }
+        case .failed(let error):
+            ready.withLock { $0.take() }?.resume(throwing: error)
+        case .cancelled:
+            ready.withLock { $0.take() }?.resume(throwing: CancellationError())
+        default:
+            break
+        }
+    }
+
+    /// `startDeadline` passed: a start that still waits ends with `ETIMEDOUT`.
+    func startTimedOut() {
+        guard let c = ready.withLock({ $0.take() }) else { return }
+        c.resume(throwing: NWError.posix(.ETIMEDOUT))
+        listener.cancel()
     }
 
     /// Returns when the page's "Done" was pressed.

@@ -101,6 +101,17 @@ open(sys.argv[1] + "/home_port", "w").write("%d\n" % b.getsockname()[1])
 }
 
 TIME_LIMIT="${OJ_E2E_TIME_LIMIT:-1200}"
+# A value that is not a whole number above 0 would end the watchdog at once (no time limit).
+case "$TIME_LIMIT" in
+  '' | *[!0-9]*)
+    echo "OJ_E2E_TIME_LIMIT must be a whole number of seconds" >&2
+    exit 2
+    ;;
+esac
+if [ "$TIME_LIMIT" -le 0 ]; then
+  echo "OJ_E2E_TIME_LIMIT must be above 0" >&2
+  exit 2
+fi
 TEST_PID=""
 WATCHDOG_PID=""
 

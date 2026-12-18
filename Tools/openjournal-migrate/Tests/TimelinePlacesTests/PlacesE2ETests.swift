@@ -475,7 +475,13 @@ private let timelineFile2 =
             Issue.record(Comment(rawValue: "REAL " + PlacesE2E.Server.real.notLoopback))
             return
         }
-        guard let mainURL = try? PlacesE2E.checkedURL(.main), mainURL.port != url.port else {
+        guard let mainURL = try? PlacesE2E.checkedURL(.main) else {
+            Issue.record("REAL OJ_E2E_URL is not set: run scripts/e2e.sh places")
+            return
+        }
+        // By port only: scripts/e2e.sh starts the second server on its own ports; the script, not
+        // this check, keeps the real Timeline off other servers.
+        guard mainURL.port != url.port else {
             Issue.record("REAL OJ_E2E_URL_REAL must be a second server, not the server of OJ_E2E_URL")
             return
         }
@@ -506,12 +512,22 @@ private let timelineFile2 =
         let invite: String
         do {
             journal = try await PlacesE2E.journal(invite: try await PlacesE2E.invite(.real), server: .real)
+        } catch {
+            Issue.record("REAL the test journal cannot be set up (pair)")
+            return
+        }
+        do {
             for stored in entries {
                 try await PlacesE2E.storeAsApp(journal, .entry(stored), id: stored.id, revision: 1)
             }
+        } catch {
+            Issue.record("REAL the test journal cannot be set up (store)")
+            return
+        }
+        do {
             invite = try await PlacesE2E.invite(.real)
         } catch {
-            Issue.record("REAL the test journal cannot be set up")
+            Issue.record("REAL the test journal cannot be set up (invite)")
             return
         }
 

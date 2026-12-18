@@ -78,7 +78,7 @@ public struct PlacesOptions: Sendable, CustomStringConvertible, CustomDebugStrin
         guard !timelines.isEmpty else {
             throw UsageError("--timeline <file> is needed: a Google Maps Timeline export (see README).\n\(usage)")
         }
-        guard timelines.allSatisfy({ !$0.isEmpty }) else { throw UsageError("--timeline needs a file.") }
+        guard timelines.allSatisfy({ !$0.isEmpty }) else { throw UsageError("--timeline needs a file.\n\(usage)") }
         guard let text = values["--server"] else {
             throw UsageError("--server <url> is needed: the OpenJournal server.\n\(usage)")
         }

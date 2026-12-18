@@ -158,15 +158,16 @@ public struct PlacesRunner {
         "The device token stays in the Keychain (\(deviceService)) for the commit run. If you do not run it, revoke the device \"\(deviceName)\" on the server (openjournal devices, then openjournal revoke <id>) and delete the device token: security delete-generic-password -s \"\(deviceService)\""
     nonisolated public static let cleanUp =
         "Check the places in the app. Then revoke the device \"\(deviceName)\" on the server (openjournal devices, then openjournal revoke <id>) and delete the device token: security delete-generic-password -s \"\(deviceService)\""
+    /// `cleanUp` when the device token is not in the Keychain: without it, every run pairs a new device.
     nonisolated public static let cleanUpWithoutToken =
-        "Check the places in the app. Then revoke the device \"\(deviceName)\" on the server (openjournal devices, then openjournal revoke <id>)."
+        "Check the places in the app. Then revoke every \"\(deviceName)\" device on the server (openjournal devices, then openjournal revoke <id>)."
     /// The last line after an error past the device token step, and after a commit whose push
     /// found a restored server: the device and the token stay for the rerun.
     nonisolated public static let rerunOrCleanUp =
         "The device token stays in the Keychain (\(deviceService)) for a rerun. If you do not run again, revoke the device \"\(deviceName)\" on the server (openjournal devices, then openjournal revoke <id>) and delete the device token: security delete-generic-password -s \"\(deviceService)\""
-    /// `rerunOrCleanUp` when the device token is not in the Keychain.
+    /// `rerunOrCleanUp` when the device token is not in the Keychain: without it, every run pairs a new device.
     nonisolated public static let rerunOrCleanUpWithoutToken =
-        "If you do not run again, revoke the device \"\(deviceName)\" on the server (openjournal devices, then openjournal revoke <id>)."
+        "If you do not run again, revoke every \"\(deviceName)\" device on the server (openjournal devices, then openjournal revoke <id>)."
     /// Said before the last line when the pull of the push found a restored server.
     nonisolated public static let restoredDuringRun =
         "The server was restored from a backup during the run. Check the places in the app, then run the same command again."
@@ -345,7 +346,7 @@ public enum PlacesMessages {
             case .writeInDryRun: return "The dry run stopped before a write. Nothing was sent. \(rerun)"
             case .serverRestored:
                 return
-                    "The OpenJournal server was restored from a backup during the run. Nothing was changed. Open the app and let it sync, then run the same command again."
+                    "The OpenJournal server was restored from a backup during the run. No places were added. Open the app and let it sync, then run the same command again."
             }
         case let error as OpenJournalAPIError: return message(error)
         case let error as URLError:

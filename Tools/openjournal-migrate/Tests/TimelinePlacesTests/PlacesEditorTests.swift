@@ -237,6 +237,89 @@ private func counts(
     #expect(copy.id != b.id)
 }
 
+@MainActor @Test func conflictCopyNotSentIsNotSent() async throws {
+    let rig = try JournalRig(); defer { rig.remove() }
+    let b = entry(day: "2026-03-02", body: "Walked.")
+    try await rig.seed([b])
+    let repository = try rig.repository()
+    #expect(await repository.sync() == nil)
+    let edits = try await plannedEdits(repository, visits: [noonVisit("2026-03-02")])
+    #expect(edits.count == 1)
+
+    var edited = later(b)
+    edited.body = "Walked to the park."
+    let app = edited
+    let server = rig.server
+    let key = rig.key
+    await server.setPutHook { id in
+        guard id == b.id, await server.current(id)?.revision == 1 else { return }
+        try? await server.appStore(.entry(app), id: id, revision: 2, key: key)
+    }
+    // Put 1 (B) meets the app's edit; put 2 (the conflict copy) does not reach the server.
+    await server.failPutsAfter(1)
+    let outcome = try await PlacesEditor.apply(edits, repository: repository)
+
+    #expect(outcome.counts == counts(notSent: 1))
+    #expect(outcome.pushError is URLError)
+    #expect(await server.putCount == 2)
+    #expect(try await rig.serverEntry(b.id)?.payload == .entry(app))
+    #expect(try await rig.serverEntries().filter { $0.conflictOf == b.id }.isEmpty)
+    // The copy waits in the local store only.
+    let copy = try #require(repository.entries.first { $0.conflictOf == b.id })
+    #expect(repository.unsyncedIDs.contains(copy.id))
+}
+
+@MainActor @Test func newerUnreadableRevisionBeforeTheEditIsLeftAlone() async throws {
+    let rig = try JournalRig(); defer { rig.remove() }
+    let b = entry(day: "2026-03-02")
+    try await rig.seed([b])
+    let repository = try rig.repository()
+    #expect(await repository.sync() == nil)
+    let edits = try await plannedEdits(repository, visits: [noonVisit("2026-03-02")])
+    #expect(edits.count == 1)
+
+    // Between the plan and the edit, the app stores B at revision 2 with a key this run does not
+    // have: the pull keeps the older B, which `replace` then refuses.
+    try await rig.server.appStore(.entry(later(b)), id: b.id, revision: 2, key: JournalKey.generate())
+    let outcome = try await PlacesEditor.apply(edits, repository: repository)
+
+    #expect(outcome.counts == counts(changedDuringRun: 1))
+    #expect(outcome.pushError == nil)
+    #expect(await repository.hasUnreadableRevision(b.id))
+    #expect(await rig.server.putCount == 0)
+    #expect(try await rig.serverEntry(b.id)?.revision == 2)
+}
+
+@MainActor @Test func emptyOrRepeatedEditIsSkipped() async throws {
+    let rig = try JournalRig(); defer { rig.remove() }
+    let b = entry(day: "2026-03-02")
+    let c = entry(day: "2026-03-03")
+    let d = entry(day: "2026-03-04")
+    try await rig.seed([b, c, d])
+    let repository = try rig.repository()
+    #expect(await repository.sync() == nil)
+    let home = [Place(name: "Home", latitude: -23.6, longitude: -46.7, source: .migration)]
+    let work = [Place(name: "Work", latitude: -23.5, longitude: -46.6, source: .migration)]
+    let edits = [
+        EntryEdit(entryId: b.id, day: b.day, timeZone: b.timeZone, places: home),
+        EntryEdit(entryId: b.id, day: b.day, timeZone: b.timeZone, places: work),
+        EntryEdit(entryId: c.id, day: "2026-03-09", timeZone: c.timeZone, places: home),
+        EntryEdit(entryId: c.id, day: c.day, timeZone: c.timeZone, places: home),
+        EntryEdit(entryId: d.id, day: d.day, timeZone: d.timeZone, places: []),
+    ]
+    let outcome = try await PlacesEditor.apply(edits, repository: repository)
+
+    #expect(outcome.counts == counts(changed: 1, changedDuringRun: 4))
+    #expect(outcome.counts.changed + outcome.counts.left == edits.count)
+    #expect(await rig.server.putCount == 1)
+    guard case .entry(let after)? = try await rig.serverEntry(b.id)?.payload else {
+        Issue.record("B does not open"); return
+    }
+    #expect(after.places == home)
+    #expect(try await rig.serverEntry(c.id)?.revision == 1)
+    #expect(try await rig.serverEntry(d.id)?.revision == 1)
+}
+
 @MainActor @Test func networkDropDuringPushIsNotSent() async throws {
     let rig = try JournalRig(); defer { rig.remove() }
     let b = entry(day: "2026-03-02")

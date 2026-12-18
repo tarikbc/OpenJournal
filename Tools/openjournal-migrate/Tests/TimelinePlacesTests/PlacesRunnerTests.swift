@@ -316,7 +316,7 @@ private func edits(
         #expect(rig.log.lines.last == PlacesRunner.cleanUpWithoutToken)
         #expect(
             PlacesRunner.cleanUpWithoutToken
-                == "Check the places in the app. Then revoke the device \"Mac places\" on the server (openjournal devices, then openjournal revoke <id>)."
+                == "Check the places in the app. Then revoke every \"Mac places\" device on the server (openjournal devices, then openjournal revoke <id>)."
         )
         #expect(!rig.log.lines.contains { $0.contains("delete-generic-password") })
         #expect(rig.secrets.count == 0)
@@ -579,7 +579,7 @@ private func edits(
         )
         #expect(
             PlacesRunner.rerunOrCleanUpWithoutToken
-                == "If you do not run again, revoke the device \"Mac places\" on the server (openjournal devices, then openjournal revoke <id>)."
+                == "If you do not run again, revoke every \"Mac places\" device on the server (openjournal devices, then openjournal revoke <id>)."
         )
 
         // Before pairing there is no device to clean up.
@@ -700,6 +700,36 @@ private func edits(
         #expect(
             PlacesMessages.message(for: PlacesRunError.workFolder)
                 == "Cannot use the folder openjournal-places in the temporary folder of this Mac.")
+
+        // A folder that does not exist yet is made with mode 700.
+        let fresh = TempFiles()
+        defer { fresh.remove() }
+        let newFolder = fresh.folder.appendingPathComponent("openjournal-places", isDirectory: true)
+        #expect(!exists(newFolder))
+        let made = try PlacesWorkFolder(newFolder)
+        #expect(permissions(newFolder) == 0o700)
+        #expect(permissions(newFolder.appendingPathComponent("places.lock")) == 0o600)
+        made.release()
+    }
+
+    @Test func runLockReleasedTwiceClosesItsFileOnce() throws {
+        let files = TempFiles()
+        defer { files.remove() }
+        let lockFile = files.folder.appendingPathComponent("test.lock")
+        let lock = try RunLock(file: lockFile)
+        #expect(throws: RunLockError.busy) { _ = try RunLock(file: lockFile) }
+        lock.release()
+        // A file opened now can get the lock's old file number: a second release must not close it.
+        let other = open(files.write("x").path, O_RDONLY | O_CLOEXEC)
+        try #require(other >= 0)
+        defer { close(other) }
+        lock.release()
+        #expect(fcntl(other, F_GETFD) != -1)
+        // The lock can be taken again.
+        let again = try RunLock(file: lockFile)
+        #expect(throws: RunLockError.busy) { _ = try RunLock(file: lockFile) }
+        again.release()
+        try RunLock(file: lockFile).release()
     }
 
     @Test func timelineFilesAreOnlyRead() async throws {
@@ -803,5 +833,10 @@ private func edits(
             PlacesMessages.message(for: HiddenPromptError.noTerminal)
                 == "Run the command in Terminal: the recovery key is typed at a hidden prompt.")
         #expect(PlacesMessages.message(for: UsageError("Use it so.")) == "Use it so.")
+        // Core's pull that found the restore may have pushed back entries: only the places were not added.
+        #expect(
+            PlacesMessages.message(for: PlacesWriteError.serverRestored)
+                == "The OpenJournal server was restored from a backup during the run. No places were added. Open the app and let it sync, then run the same command again."
+        )
     }
 }

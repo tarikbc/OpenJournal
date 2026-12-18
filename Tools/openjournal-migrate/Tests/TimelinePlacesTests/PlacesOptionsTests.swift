@@ -57,6 +57,11 @@ private func usageMessage(_ arguments: [String]) -> String? {
     @Test func timelineIsRequiredAndRepeatable() throws {
         #expect(usageMessage(["--server", server])?.contains("--timeline") == true)
         #expect(usageMessage(["--server", server, "--timeline", ""]) != nil)
+        for empty in [["--timeline="], ["--timeline", ""], ["--timeline", file, "--timeline="]] {
+            let message = usageMessage(["--server", server] + empty)
+            #expect(message?.hasPrefix("--timeline needs a file.\n") == true)
+            #expect(message?.hasSuffix(PlacesOptions.usage) == true)
+        }
         #expect(usageMessage(["--server", server, "--timeline"]) != nil)
         let options = try parse(["--timeline", "~/Timeline/a.json", "--server", server, "--timeline=/tmp/b.json"])
         #expect(

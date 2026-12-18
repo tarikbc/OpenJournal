@@ -130,6 +130,38 @@ private func read(_ texts: String...) throws -> TimelineRead {
     #expect(counts.visits == 5)
 }
 
+@Test func wrongTypedVisitIsAnUnreadableVisit() throws {
+    let segments = [
+        visit(),
+        #"{"startTime":"2026-03-02T11:00:00Z","endTime":"2026-03-02T12:00:00Z","visit":"x"}"#,
+        #"{"startTime":"2026-03-02T13:00:00Z","endTime":"2026-03-02T14:00:00Z","visit":42}"#,
+        #"{"startTime":"2026-03-02T15:00:00Z","endTime":"2026-03-02T16:00:00Z","visit":[1]}"#,
+        #"{"startTime":"2026-03-02T17:00:00Z","endTime":"2026-03-02T18:00:00Z","visit":null}"#,
+    ]
+    let counts = try read("[" + segments.joined(separator: ",") + "]").counts
+    #expect(
+        counts
+            == TimelineCounts(
+                files: 1, segments: 5, visits: 4, unreadable: 3, duplicates: 0, short: 0,
+                unlikely: 0, kept: 1))
+}
+
+@Test func emptyFileIsRefusedAndAnEmptyListHasNoVisits() throws {
+    #expect(throws: TimelineError.unreadableFile(index: 1)) { try read("") }
+    #expect(throws: TimelineError.noVisits) { try read("[]") }
+    #expect(throws: TimelineError.noVisits) { try read(#"{"semanticSegments":[]}"#) }
+}
+
+@Test func aShortDuplicateCountsOnceAsADuplicate() throws {
+    let short = visit("2026-03-02T09:00:00Z", "2026-03-02T09:10:00Z")
+    let counts = try read("[" + visit() + "," + short + "," + short + "]").counts
+    #expect(
+        counts
+            == TimelineCounts(
+                files: 1, segments: 3, visits: 3, unreadable: 0, duplicates: 1, short: 1,
+                unlikely: 0, kept: 1))
+}
+
 @Test func wrongTypedFieldReadsAsAbsentOthersStillRead() throws {
     let text = """
         [{"startTime":"2026-03-02T09:00:00Z","endTime":"2026-03-02T10:30:00Z",

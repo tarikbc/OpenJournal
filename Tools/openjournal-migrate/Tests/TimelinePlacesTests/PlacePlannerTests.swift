@@ -175,6 +175,21 @@ private func segment(_ start: String, _ end: String, at position: GeoPosition, t
     #expect(places.map(\.seconds) == [3600, 5400])
 }
 
+@Test func mergesAnchorToTheFirstVisit() throws {
+    // A chain 120 m apart: the third visit is 240 m from the group's first visit, so it starts a
+    // second place (the group's position never moves).
+    let plan = PlacePlanner.plan(
+        entries: [entry(day: "2026-03-02")], unreadable: 0,
+        visits: [
+            visit("2026-03-02T09:00:00-03:00", minutes: 60, at: p),
+            visit("2026-03-02T10:00:00-03:00", minutes: 60, at: p.moved(northMeters: 120)),
+            visit("2026-03-02T11:00:00-03:00", minutes: 60, at: p.moved(northMeters: 240)),
+        ])
+    let places = try #require(plan.entries.first?.places)
+    #expect(places.map(\.position) == [p, p.moved(northMeters: 240)])
+    #expect(places.map(\.seconds) == [7200, 3600])
+}
+
 @Test func shortOrUnlikelyVisitsDoNotCount() {
     let plan = PlacePlanner.plan(
         entries: [entry(day: "2026-03-02")], unreadable: 0,
@@ -226,6 +241,9 @@ private func segment(_ start: String, _ end: String, at position: GeoPosition, t
         journalPlace("Place", at: p.moved(northMeters: 10)),
         journalPlace("Visited place", at: p.moved(northMeters: 10)),
         journalPlace("  ", at: p.moved(northMeters: 10)),
+        // A hand edit: other case, spaces around.
+        journalPlace("visited place", at: p.moved(northMeters: 10)),
+        journalPlace(" PLACE ", at: p.moved(northMeters: 10)),
     ]
     #expect(try named(fallbacks).journalName == nil)
     #expect(

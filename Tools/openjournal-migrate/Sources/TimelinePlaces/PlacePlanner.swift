@@ -276,14 +276,16 @@ private struct VisitIndex {
 
 // MARK: Journal names (Decision 8)
 
-/// Every named place of the journal: not empty after trimming, not a fallback name.
+/// Every named place of the journal: not empty after trimming, not a fallback name (in any case).
 private struct JournalNames {
     private let places: [(position: GeoPosition, name: PlaceName)]
 
     init(_ entries: [Entry]) {
         places = entries.flatMap(\.places).compactMap { place in
             let trimmed = place.name.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty, !PlacePlanner.fallbackNames.contains(trimmed) else { return nil }
+            guard !trimmed.isEmpty,
+                !PlacePlanner.fallbackNames.contains(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame })
+            else { return nil }
             return (
                 GeoPosition(latitude: place.latitude, longitude: place.longitude),
                 PlaceName(name: place.name, address: place.address)

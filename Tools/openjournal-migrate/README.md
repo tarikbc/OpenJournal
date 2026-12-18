@@ -62,7 +62,8 @@ These rules are for `match` and `review`; `import` and `places` have their own (
 
 ## Use
 
-Requirements: macOS 15 or later, and Xcode 16 or later (Swift 6).
+Requirements: macOS 15 or later, and Xcode 26 or later (Swift 6.2). The places command uses
+MapKit's macOS 26 API; on macOS 15 it uses Core Location.
 
 ```sh
 # 1. Extract the export (Foundation cannot read zip files; ditto keeps the file names intact).
@@ -427,8 +428,8 @@ else, with a fixed message; a rerun is safe.
 `places` adds places to the journal entries that have none, from the visits of your Google Maps
 Timeline (your location history). It runs in two steps, as `import` does: a **dry run** (the
 default), which changes nothing and only counts, and a **commit run** (`--commit`), which adds the
-places. Both steps read the journal, so both pair this Mac with the server and ask for the
-recovery key.
+places. Both steps read the journal, so both need this Mac paired with the server (the first run
+pairs it) and ask for the recovery key.
 
 ### Export the Timeline from Google Maps
 
@@ -443,11 +444,11 @@ Google Maps app on the phone that records it (Google Maps Help, "Export your Tim
   services** → **Timeline** → **Export Timeline data**. Tap **Continue**, choose a folder, and
   tap **Save**.
 
-The file is `location-history.json`. Move it to this Mac (for example with AirDrop) into a local
-folder, not a synced one: **the file can hold years of your locations**. Both formats (iPhone
-and Android) are read. Give `--timeline` once per file, for example one export from each phone;
-a visit that is in two files counts once. Delete the files when you are done: the tool never
-does.
+The file is a JSON file (for example `location-history.json`; the name can differ). Move it to
+this Mac (for example with AirDrop) into a local folder, not a synced one: **the file can hold
+years of your locations**. Both formats (iPhone and Android) are read. Give `--timeline` once per
+file, for example one export from each phone; a visit that is in two files counts once. Delete
+the files when you are done: the tool never does.
 
 ### The procedure
 
@@ -561,12 +562,14 @@ letters and digits; it never shows the value).
   their places" means some entries were left alone (see the counts above it): keep the device
   and the token, and run again.
 - **After an error or a restore, the device and the token stay for the rerun.** A run that stops
-  with an error after pairing (for example a wrong recovery key, Apple or the network not
-  answering) ends with "The device token stays in the Keychain … for a rerun." When the server
-  was restored from a backup during a commit run, the run says so, and its last line is the
-  same: check the places in the app, then run the same command again. That line also says how
-  to clean up if you stop instead (revoke the device and delete the token); a run after that
-  needs a new invite.
+  with an error after pairing (for example a wrong recovery key, or Apple or the network not
+  answering before the push) ends with "The device token stays in the Keychain … for a rerun." A
+  push that stops part way ends with "N entries did not get their places" and "The push stopped:
+  …": keep the device and the token, and run again. When the server was restored from a backup
+  during a commit run, the run says so ("… then run the same command again"), and its last line
+  is "The device token stays in the Keychain … for a rerun." That line also says how to clean up
+  if you stop instead (revoke the device and delete the token); a run after that needs a new
+  invite.
 
 ### Exit codes
 
