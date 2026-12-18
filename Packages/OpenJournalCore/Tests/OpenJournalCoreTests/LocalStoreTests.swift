@@ -286,3 +286,111 @@ private func blobFiles(_ dir: URL) throws -> [String] {
         #expect(LocalStore.holdsData(in: dir))
     }
 }
+
+// MARK: Batches
+
+@Test func applyCommitsOnce() async throws {
+    try await withTempDirectory { dir in
+        let store = try LocalStore(directory: dir)
+        let a = UUID()
+        let b = UUID()
+        try await store.put(id: a, revision: 1, baseRevision: 1, blob: Data([1]), dirty: false, contentHash: "a1")
+        let before = await store.generation
+
+        try await store.apply([
+            .put(id: a, revision: 2, baseRevision: 1, blob: Data([2]), dirty: true, contentHash: "a2"),
+            .put(id: b, revision: 1, baseRevision: 0, blob: Data([3]), dirty: true),
+            .put(id: b, revision: 2, baseRevision: 0, blob: Data([4]), dirty: true),
+            .markUnreadable(id: a, serverRevision: 5),
+            .setSync(cursor: 9, feedId: "feed-1"),
+        ])
+
+        // One state write for the whole batch. Later changes build on earlier ones.
+        #expect(await store.generation == before + 1)
+        #expect(await store.record(a) == LocalRecord(revision: 2, baseRevision: 1, dirty: true, unreadableRevision: 5))
+        #expect(await store.record(b) == LocalRecord(revision: 2, baseRevision: 0, dirty: true))
+        #expect(await store.knownContent(a) == ["a1", "a2"])
+        // Replaced files are gone, also the one the batch wrote and replaced itself.
+        #expect(try blobFiles(dir).count == 2)
+        let reopened = try LocalStore(directory: dir)
+        #expect(try await reopened.blob(a) == Data([2]))
+        #expect(try await reopened.blob(b) == Data([4]))
+        #expect(
+            await reopened.record(a) == LocalRecord(revision: 2, baseRevision: 1, dirty: true, unreadableRevision: 5))
+        #expect(await reopened.cursor == 9)
+        #expect(await reopened.feedId == "feed-1")
+    }
+}
+
+@Test func applyErrorStoresNothing() async throws {
+    try await withTempDirectory { dir in
+        let store = try LocalStore(directory: dir)
+        let a = UUID()
+        try await store.put(id: a, revision: 1, baseRevision: 1, blob: Data([1]), dirty: false)
+        try await store.setSync(cursor: 3, feedId: "feed-1")
+        let state = dir.appendingPathComponent("state.json")
+        let stateBefore = try Data(contentsOf: state)
+        let before = await store.generation
+        let unknown = UUID()
+
+        // A change in the middle of the batch fails.
+        await #expect(throws: LocalStoreError.unknownEntry(unknown)) {
+            try await store.apply([
+                .put(id: a, revision: 2, baseRevision: 1, blob: Data([2]), dirty: true),
+                .put(id: UUID(), revision: 1, baseRevision: 0, blob: Data([3]), dirty: true),
+                .markDirty(id: unknown, baseRevision: 0),
+                .setSync(cursor: 7, feedId: "feed-2"),
+            ])
+        }
+
+        // Nothing of it is stored, and the blob files it wrote are gone.
+        #expect(await store.generation == before)
+        #expect(try Data(contentsOf: state) == stateBefore)
+        #expect(await store.ids() == [a])
+        #expect(await store.record(a) == LocalRecord(revision: 1, baseRevision: 1, dirty: false))
+        #expect(try await store.blob(a) == Data([1]))
+        #expect(await store.cursor == 3)
+        #expect(await store.feedId == "feed-1")
+        #expect(try blobFiles(dir).count == 1)
+    }
+}
+
+@Test func applyStateWriteFailureKeepsPreviousState() async throws {
+    try await withTempDirectory { dir in
+        let store = try LocalStore(directory: dir)
+        let a = UUID()
+        try await store.put(id: a, revision: 1, baseRevision: 1, blob: Data([1]), dirty: false)
+        try await store.setSync(cursor: 3, feedId: "feed-1")
+        let state = dir.appendingPathComponent("state.json")
+        let stateBefore = try Data(contentsOf: state)
+        // The blob folder stays writable; the folder of state.json does not, so only the state write fails.
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: dir.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir.path) }
+
+        await #expect(throws: (any Error).self) {
+            try await store.apply([
+                .put(id: a, revision: 2, baseRevision: 1, blob: Data([2]), dirty: true),
+                .put(id: UUID(), revision: 1, baseRevision: 0, blob: Data([3]), dirty: true),
+                .setSync(cursor: 7, feedId: "feed-2"),
+            ])
+        }
+
+        // The previous state and its blob stay; the new blob files are gone.
+        #expect(try Data(contentsOf: state) == stateBefore)
+        #expect(await store.ids() == [a])
+        #expect(await store.record(a) == LocalRecord(revision: 1, baseRevision: 1, dirty: false))
+        #expect(try await store.blob(a) == Data([1]))
+        #expect(await store.cursor == 3)
+        #expect(try blobFiles(dir).count == 1)
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir.path)
+        let reopened = try LocalStore(directory: dir)
+        #expect(await reopened.record(a) == LocalRecord(revision: 1, baseRevision: 1, dirty: false))
+        #expect(try await reopened.blob(a) == Data([1]))
+        #expect(await reopened.feedId == "feed-1")
+        // The open store carries on.
+        try await store.apply([.put(id: a, revision: 2, baseRevision: 1, blob: Data([2]), dirty: true)])
+        #expect(try await store.blob(a) == Data([2]))
+        #expect(try blobFiles(dir).count == 1)
+    }
+}

@@ -1,0 +1,508 @@
+import Foundation
+import OpenJournalCore
+import Testing
+@testable import OpenJournal
+
+/// The full editor's draft: media kept in order and changed by position, photos from the photo picker, places, and the
+/// journal day.
+@MainActor
+struct EditorDraftEditingTests {
+    static let noon = LibraryPhotosTests.noon
+
+    static func immich(_ n: Int, type: MediaType = .photo) -> MediaRef {
+        MediaRef(link: .immich(assetId: String(format: "6f1c2a50-%04d-4a8e-9c1d-000000000000", n)), type: type)
+    }
+
+    static func pending(_ id: String, sha1: String = ImmichFixtures.checksum(4)) -> MediaRef {
+        MediaRef(
+            link: .pending(
+                PendingPhoto(
+                    localIdentifier: id, sha1Base64: sha1, capturedAt: noon, pixelWidth: 4032, pixelHeight: 3024)),
+            type: .photo)
+    }
+
+    /// Every byte of the store folder, to check that nothing is there in plain form.
+    static func storedBytes(_ journal: TestJournal) -> Data {
+        var bytes = Data()
+        let files = FileManager.default.enumerator(at: journal.folder.url, includingPropertiesForKeys: nil)
+        while let url = files?.nextObject() as? URL {
+            if let data = try? Data(contentsOf: url) { bytes.append(data) }
+        }
+        return bytes
+    }
+
+    @Test func mediaAddRemoveAndOrderByPosition() async throws {
+        let journal = try TestJournal()
+        defer { journal.cleanUp() }
+        let repository = journal.repository
+        try await repository.load()
+        let a = Self.immich(1)
+        let b = Self.pending("B/L0/001")
+        let c = Self.immich(3, type: .video)
+        let draft = EditorDraft(repository: repository, entry: nil, media: [a, b, c])
+        #expect(draft.media == [a, b, c])
+
+        // A drop on another item takes its place: to the right, then back to the left.
+        draft.moveMedia(from: 0, to: 2)
+        #expect(draft.media == [b, c, a])
+        draft.moveMedia(from: 2, to: 0)
+        #expect(draft.media == [a, b, c])
+        // One step left or right; nothing past the ends.
+        draft.moveMedia(at: 2, by: -1)
+        #expect(draft.media == [a, c, b])
+        #expect(!draft.canMoveMedia(at: 0, by: -1))
+        #expect(!draft.canMoveMedia(at: 2, by: 1))
+        draft.moveMedia(at: 2, by: 1)
+        draft.moveMedia(at: 0, by: -1)
+        #expect(draft.media == [a, c, b])
+        // Adding skips a link that is there already.
+        let twin = Self.immich(4)
+        draft.add(media: [twin, a], places: [])
+        #expect(draft.media == [a, c, b, twin])
+        draft.removeMedia(at: 0)
+        #expect(draft.media == [c, b, twin])
+        // A position that is not there changes nothing.
+        draft.removeMedia(at: 3)
+        draft.removeMedia(at: -1)
+        draft.moveMedia(from: 5, to: 0)
+        draft.moveMedia(from: 0, to: 3)
+        #expect(draft.media == [c, b, twin])
+
+        // A drag carries a token that means nothing outside the editor: no asset id, no photo identifier.
+        let token = draft.dragToken(forMediaAt: 1)
+        #expect(token == draft.dragToken(forMediaAt: 1))
+        #expect(!token.contains("B/L0/001") && !token.contains("6f1c2a50"))
+        #expect(draft.mediaIndex(forDragToken: token) == 1)
+        #expect(draft.mediaIndex(forDragToken: "B/L0/001") == nil)
+        #expect(draft.mediaIndex(forDragToken: draft.dragToken(forMediaAt: 7)) == nil)
+        // Another editor's token names nothing here.
+        let other = EditorDraft(repository: repository, entry: nil, media: [a, b])
+        #expect(draft.mediaIndex(forDragToken: other.dragToken(forMediaAt: 1)) == nil)
+
+        // The order is what is saved.
+        #expect(await draft.finish() == .saved)
+        #expect(repository.entries.first?.media == [c, b, twin])
+        let reopened = journal.reopened()
+        try await reopened.load()
+        #expect(reopened.entries.first?.media == [c, b, twin])
+        // A photo-only entry has no text and is valid.
+        #expect(reopened.entries.first?.body == "")
+        #expect(reopened.entries.first?.title == nil)
+
+        // Removing all photos of a photo-only entry leaves nothing to save: Done is off.
+        let saved = try #require(repository.entries.first)
+        let edit = EditorDraft(repository: repository, entry: saved)
+        while !edit.media.isEmpty { edit.removeMedia(at: 0) }
+        #expect(edit.hasUnsavedChanges)
+        #expect(!edit.canFinish)
+    }
+
+    @Test func sameLinkTwiceStaysApart() async throws {
+        let journal = try TestJournal()
+        defer { journal.cleanUp() }
+        let repository = journal.repository
+        try await repository.load()
+        let a = Self.immich(1)
+        let b = Self.pending("B/L0/001")
+        // An entry with one photo twice (from an older version or another device).
+        let entry = try await repository.save(
+            Entry(
+                id: UUID(), day: "2026-12-10", timeZone: "UTC", createdAt: Date(), updatedAt: Date(), body: "twice",
+                media: [a, b, a]),
+            original: nil)
+        let draft = EditorDraft(repository: repository, entry: entry)
+
+        // The media row keys each tile by its position and link: no two tiles share an id.
+        let tiles = EditorView.tiles(draft.media)
+        #expect(Set(tiles.map(\.id)).count == 3)
+        #expect(tiles.map(\.index) == [0, 1, 2])
+        // Move and remove change that one tile only.
+        draft.moveMedia(at: 2, by: -1)
+        #expect(draft.media == [a, a, b])
+        draft.moveMedia(from: 0, to: 2)
+        #expect(draft.media == [a, b, a])
+        draft.removeMedia(at: 2)
+        #expect(draft.media == [a, b])
+        #expect(await draft.finish() == .saved)
+        #expect(repository.entries.first?.media == [a, b])
+    }
+
+    @Test func libraryPicksBecomeImmichOrPendingLinksInsideTheEntry() async throws {
+        let journal = try TestJournal()
+        defer { journal.cleanUp() }
+        let folder = TemporaryFolder()
+        defer { folder.cleanUp() }
+        let repository = journal.repository
+        try await repository.load()
+        let backedUp = LibraryPhotosTests.asset("BACKED-UP/L0/001", type: .livePhoto)
+        let onlyHere = LibraryPhotosTests.asset("ONLY-HERE/L0/001", type: .video, width: 1920, height: 1080)
+        let fake = FakePhotoLibrary(
+            access: .notDetermined, granted: .full,
+            items: [
+                .init(asset: backedUp, original: [Data("abc".utf8)]),
+                .init(asset: onlyHere, original: [Data("xyz".utf8)]),
+                .init(asset: LibraryPhotosTests.asset("ICLOUD/L0/001"), original: nil),
+            ])
+        let library = LibraryPhotos(library: fake, cacheFile: folder.url.appendingPathComponent("c.json"))
+        let immichId = UUID().uuidString.lowercased()
+        let immich = FakeImmichSearch(assets: [
+            ImmichFixtures.asset(id: immichId, checksum: "qZk+NkcGgWq6PiVxeFDCbJzQ2J0=", takenAt: Self.noon)
+        ])
+
+        let draft = EditorDraft(repository: repository, entry: nil)
+        // Picked in this order: the one only here, an unknown one, the backed-up one, one that cannot be read.
+        let result = await draft.addFromLibrary(
+            ["ONLY-HERE/L0/001", "GONE/L0/001", "BACKED-UP/L0/001", "ICLOUD/L0/001"], library: library,
+            immich: immich)
+        #expect(result == LibraryAddResult(added: 2, failed: 2, noAccess: false, limited: false))
+        // Photo access is asked once, at the first pick.
+        #expect(fake.accessRequests == 1)
+        #expect(draft.addingFromLibrary == 0)
+        let pending = PendingPhoto(
+            localIdentifier: "ONLY-HERE/L0/001", sha1Base64: LibraryPhotosTests.sha1(Data("xyz".utf8)),
+            capturedAt: Self.noon, pixelWidth: 1920, pixelHeight: 1080)
+        // Immich has the same file: an Immich link. Not in Immich: a pending link with the SHA-1. In the order picked.
+        #expect(draft.media == [
+            MediaRef(link: .pending(pending), type: .video),
+            MediaRef(link: .immich(assetId: immichId), type: .livePhoto),
+        ])
+        // The same photo again is not added twice.
+        let again = await draft.addFromLibrary(["ONLY-HERE/L0/001"], library: library, immich: immich)
+        #expect(again.added == 0 && again.failed == 0)
+        #expect(draft.media.count == 2)
+
+        // Saved inside the sealed entry: the reopened journal reads the pending link; nothing on disk shows it.
+        #expect(await draft.finish() == .saved)
+        let reopened = journal.reopened()
+        try await reopened.load()
+        #expect(reopened.entries.first?.media == draft.media)
+        let bytes = Self.storedBytes(journal)
+        for secret in ["ONLY-HERE/L0/001", pending.sha1Base64, immichId] {
+            #expect(bytes.range(of: Data(secret.utf8)) == nil)
+        }
+
+        // No access: nothing is read, and the editor says so.
+        let denied = LibraryPhotos(
+            library: FakePhotoLibrary(access: .denied, items: [.init(asset: onlyHere, original: [Data("x".utf8)])]),
+            cacheFile: folder.url.appendingPathComponent("d.json"))
+        let refused = await EditorDraft(repository: repository, entry: nil)
+            .addFromLibrary(["ONLY-HERE/L0/001"], library: denied, immich: immich)
+        #expect(refused == LibraryAddResult(added: 0, failed: 1, noAccess: true, limited: false))
+        // Limited access: a photo outside the chosen ones cannot be read; the editor offers to choose more.
+        let limited = LibraryPhotos(
+            library: FakePhotoLibrary(access: .limited, items: [.init(asset: onlyHere, original: [Data("x".utf8)])]),
+            cacheFile: folder.url.appendingPathComponent("l.json"))
+        let some = await EditorDraft(repository: repository, entry: nil)
+            .addFromLibrary(["ONLY-HERE/L0/001", "OTHER/L0/001"], library: limited, immich: nil)
+        #expect(some == LibraryAddResult(added: 1, failed: 1, noAccess: false, limited: true))
+    }
+
+    @Test func silentImmichGivesAPendingLinkAfterTheDeadline() async throws {
+        let folder = TemporaryFolder()
+        defer { folder.cleanUp() }
+        let asset = LibraryPhotosTests.asset("NOW/L0/001")
+        let library = LibraryPhotos(
+            library: FakePhotoLibrary(items: [.init(asset: asset, original: [Data("abc".utf8)])]),
+            cacheFile: folder.url.appendingPathComponent("c.json"), immichDeadline: .milliseconds(50))
+        // Immich has the file but does not answer (a network that drops the packets).
+        let gate = TestGate()
+        let immich = FakeImmichSearch(
+            assets: [ImmichFixtures.asset(checksum: "qZk+NkcGgWq6PiVxeFDCbJzQ2J0=", takenAt: Self.noon)],
+            duringChecksumSearch: { await gate.wait() })
+        let started = ContinuousClock.now
+        let ref = try await library.mediaRef(for: asset, immich: immich)
+        #expect(ref.link.isPending)
+        #expect(started.duration(to: .now) < .seconds(5))
+        gate.open()
+    }
+
+    @Test func silentImmichHoldsThePicksBackOnce() async throws {
+        let journal = try TestJournal()
+        defer { journal.cleanUp() }
+        let folder = TemporaryFolder()
+        defer { folder.cleanUp() }
+        let repository = journal.repository
+        try await repository.load()
+        let ids = (1...6).map { String(format: "PICK/L0/%03d", $0) }
+        let items = ids.enumerated().map { index, id in
+            FakePhotoLibrary.Item(
+                asset: LibraryPhotosTests.asset(id, at: Self.noon.addingTimeInterval(Double(index) * 10)),
+                original: [Data(id.utf8)])
+        }
+        let library = LibraryPhotos(
+            library: FakePhotoLibrary(items: items), cacheFile: folder.url.appendingPathComponent("c.json"),
+            immichDeadline: .milliseconds(300))
+        // Immich does not answer (a network that drops the packets).
+        let gate = TestGate()
+        let immich = FakeImmichSearch(duringChecksumSearch: { await gate.wait() })
+
+        let draft = EditorDraft(repository: repository, entry: nil)
+        let started = ContinuousClock.now
+        let result = await draft.addFromLibrary(ids, library: library, immich: immich)
+        let took = started.duration(to: .now)
+        gate.open()
+
+        // Six pending links, in the order picked, after one wait for Immich: one search for all six checksums.
+        #expect(result == LibraryAddResult(added: 6))
+        #expect(draft.media.map { if case .pending(let photo) = $0.link { photo.localIdentifier } else { "" } } == ids)
+        #expect(immich.checksumCalls.count == 1)
+        #expect(immich.checksumCalls.first?.count == 6)
+        #expect(took < .milliseconds(1500))
+    }
+
+    @Test func doneWaitsForPhotosStillBeingAdded() async throws {
+        let journal = try TestJournal()
+        defer { journal.cleanUp() }
+        let folder = TemporaryFolder()
+        defer { folder.cleanUp() }
+        let repository = journal.repository
+        try await repository.load()
+        // The original is read slowly (a large video, or one that comes from iCloud).
+        let gate = TestGate()
+        let library = LibraryPhotos(
+            library: FakePhotoLibrary(
+                items: [
+                    .init(asset: LibraryPhotosTests.asset("SLOW/L0/001"), original: [Data("abc".utf8)]),
+                    .init(asset: LibraryPhotosTests.asset("BROKEN/L0/001"), original: nil),
+                ],
+                beforeRead: { await gate.wait() }),
+            cacheFile: folder.url.appendingPathComponent("c.json"))
+
+        let draft = EditorDraft(repository: repository, entry: nil)
+        draft.text = "Beach day"
+        let adding = Task { await draft.addFromLibrary(["SLOW/L0/001"], library: library, immich: nil) }
+        #expect(await eventually { draft.addingFromLibrary == 1 })
+        // Done while the photo is added: it waits, and shows that it waits; nothing is saved yet.
+        let done = Task { await draft.finish() }
+        #expect(await eventually { draft.isWaitingForPhotos })
+        #expect(!draft.canFinish)
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(repository.entries.isEmpty)
+        // The photo is ready: it is in the save.
+        gate.open()
+        #expect(await done.value == .saved)
+        #expect(await adding.value.added == 1)
+        let saved = try #require(repository.entries.first)
+        #expect(saved.body == "Beach day")
+        #expect(saved.media.map(\.link) == draft.media.map(\.link))
+        #expect(saved.media.count == 1)
+        #expect(!draft.hasUnsavedChanges && !draft.isWaitingForPhotos)
+
+        // New entries with only photos being added: Done is on. It saves once they are in; when every one of them
+        // fails, nothing is saved and the editor stays open.
+        let secondGate = TestGate()
+        let slow = LibraryPhotos(
+            library: FakePhotoLibrary(
+                items: [
+                    .init(asset: LibraryPhotosTests.asset("SLOW/L0/001"), original: [Data("abc".utf8)]),
+                    .init(asset: LibraryPhotosTests.asset("BROKEN/L0/001"), original: nil),
+                ],
+                beforeRead: { await secondGate.wait() }),
+            cacheFile: folder.url.appendingPathComponent("d.json"))
+        let photosOnly = EditorDraft(repository: repository, entry: nil)
+        let failing = EditorDraft(repository: repository, entry: nil)
+        #expect(!photosOnly.canFinish && !failing.canFinish)
+        let added = Task { await photosOnly.addFromLibrary(["SLOW/L0/001"], library: slow, immich: nil) }
+        let failed = Task { await failing.addFromLibrary(["BROKEN/L0/001"], library: slow, immich: nil) }
+        #expect(await eventually { photosOnly.addingFromLibrary == 1 && failing.addingFromLibrary == 1 })
+        #expect(photosOnly.canFinish && failing.canFinish)
+        let photosDone = Task { await photosOnly.finish() }
+        let failingDone = Task { await failing.finish() }
+        #expect(await eventually { photosOnly.isWaitingForPhotos && failing.isWaitingForPhotos })
+        secondGate.open()
+        #expect(await photosDone.value == .saved)
+        #expect(await failingDone.value == .ignored)
+        #expect(await added.value.added == 1)
+        #expect(await failed.value.failed == 1)
+        #expect(repository.entries.count == 2)
+        #expect(repository.entries.contains { $0.id == photosOnly.entryID && $0.media.count == 1 })
+    }
+
+    @Test func discardUndoesWhatWasSavedWhileOpen() async throws {
+        let api = InMemoryJournalAPI()
+        let key = JournalKey.generate()
+        let phone = try TestJournal(api: api, key: key)
+        let ipad = try TestJournal(api: api, key: key)
+        defer {
+            phone.cleanUp()
+            ipad.cleanUp()
+        }
+        let repository = phone.repository
+        try await repository.load()
+
+        // A new entry: a permission prompt makes the app inactive, and that save stores the entry; then a photo comes.
+        let new = EditorDraft(repository: repository, entry: nil)
+        new.text = "Half a thought"
+        await new.appPhaseChanged(.inactive)
+        #expect(repository.entries.map(\.body) == ["Half a thought"])
+        #expect(new.savedWhileOpen)
+        new.media = [Self.immich(1)]
+        #expect(new.cancel() == .askToDiscard)
+        #expect(EditorView.discardNote(isNew: true, savedWhileOpen: new.savedWhileOpen)
+            == "This entry was saved when you left the app. Discard deletes it.")
+        // Discard: the stored entry goes too, and nothing saves the draft afterwards (background, lock, Done).
+        #expect(await new.discard() == .discarded)
+        #expect(repository.entries.isEmpty)
+        #expect(!new.hasChangesToKeep)
+        await new.appPhaseChanged(.background)
+        try await new.save()
+        #expect(await new.finish() == .ignored)
+        #expect(repository.entries.isEmpty)
+        let reopened = phone.reopened()
+        try await reopened.load()
+        #expect(reopened.entries.isEmpty)
+
+        // An entry that was there: the save while open changed it; Discard puts back the version the editor opened.
+        let place = Place(name: "Square", latitude: 1, longitude: 2, source: .search)
+        let entry = try await repository.save(
+            Entry(
+                id: UUID(), day: "2026-12-10", timeZone: "UTC", createdAt: Date(), updatedAt: Date(), title: "Walk",
+                body: "Before", media: [Self.immich(2)], places: [place]),
+            original: nil)
+        let edit = EditorDraft(repository: repository, entry: entry)
+        #expect(!edit.savedWhileOpen)
+        #expect(EditorView.discardNote(isNew: false, savedWhileOpen: edit.savedWhileOpen) == nil)
+        edit.title = "Run"
+        edit.text = "After"
+        edit.media = []
+        edit.places = []
+        edit.pickDay(try #require(EntryDay.date(from: "2026-12-01")))
+        await edit.appPhaseChanged(.inactive)
+        #expect(repository.entries.first?.body == "After")
+        edit.text = "After, and more"
+        #expect(EditorView.discardNote(isNew: false, savedWhileOpen: edit.savedWhileOpen)
+            == "Changes were saved when you left the app. Discard puts the entry back as it was.")
+        #expect(await edit.discard() == .discarded)
+        #expect(repository.entries.count == 1)
+        let back = try #require(repository.entries.first)
+        #expect(back.id == entry.id && back.conflictOf == nil)
+        #expect(back.title == "Walk" && back.body == "Before" && back.day == "2026-12-10")
+        #expect(back.media == entry.media && back.places == entry.places)
+
+        // Nothing stored while open: Discard changes nothing.
+        let untouched = EditorDraft(repository: repository, entry: back)
+        untouched.text = "typed"
+        #expect(await untouched.discard() == .discarded)
+        #expect(repository.entries == [back])
+
+        // The entry changed on another device after the save here: nothing is put back; the newest version stays.
+        let shared = EditorDraft(repository: repository, entry: back)
+        shared.text = "Mine"
+        await shared.appPhaseChanged(.inactive)
+        _ = await repository.sync()
+        _ = await ipad.repository.sync()
+        let onIPad = try #require(ipad.repository.entries.first { $0.id == entry.id })
+        var fromIPad = onIPad
+        fromIPad.body = "From the iPad"
+        _ = try await ipad.repository.save(fromIPad, original: onIPad)
+        _ = await ipad.repository.sync()
+        _ = await repository.sync()
+        #expect(repository.entries.first { $0.id == entry.id }?.body == "From the iPad")
+        #expect(await shared.discard() == .kept)
+        #expect(repository.entries.count == 1)
+        #expect(repository.entries.first?.body == "From the iPad")
+    }
+
+    @Test func placeChipSaved() async throws {
+        let journal = try TestJournal()
+        defer { journal.cleanUp() }
+        let repository = journal.repository
+        try await repository.load()
+        let market = Place(
+            name: "Pinheirosmarketplace", address: "Pinheiros", latitude: -23.5617, longitude: -46.6917,
+            source: .search)
+        let here = Place(name: "23.5573° S, 46.6834° W", latitude: -23.5573, longitude: -46.6834, source: .current)
+
+        // A place alone is a valid entry.
+        let draft = EditorDraft(repository: repository, entry: nil)
+        draft.addPlace(market)
+        // The same name again (other case, accents, spaces) is not added twice.
+        var same = market
+        same.name = " PINHEIROSMARKETPLACE "
+        draft.addPlace(same)
+        draft.addPlace(here)
+        #expect(draft.places == [market, here])
+        #expect(draft.canFinish)
+        draft.removePlace(here)
+        #expect(draft.places == [market])
+        #expect(await draft.finish() == .saved)
+
+        let reopened = journal.reopened()
+        try await reopened.load()
+        #expect(reopened.entries.first?.places == [market])
+        // Coordinates and names live only inside the sealed entry.
+        let bytes = Self.storedBytes(journal)
+        for secret in ["Pinheirosmarketplace", "-23.5617", "-46.6917"] {
+            #expect(bytes.range(of: Data(secret.utf8)) == nil)
+        }
+    }
+
+    @Test func dayPickerOffersPastJournalDaysOnly() async throws {
+        let journal = try TestJournal()
+        defer { journal.cleanUp() }
+        let repository = journal.repository
+        try await repository.load()
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .current
+        let night = try #require(calendar.date(from: DateComponents(year: 2026, month: 12, day: 18, hour: 1, minute: 30)))
+
+        // At 01:30 the entry is about the day before, and that is the latest day offered.
+        let draft = EditorDraft(repository: repository, entry: nil, now: night)
+        #expect(EntryDay.string(from: draft.day) == "2026-12-17")
+        #expect(draft.latestDay == "2026-12-17")
+        #expect(EntryDay.string(from: draft.latestDate) == "2026-12-17")
+        // A forgotten day years ago is fine.
+        draft.pickDay(try #require(EntryDay.date(from: "2013-05-01")))
+        #expect(EntryDay.string(from: draft.day) == "2013-05-01")
+        // The future is not: it becomes the latest day.
+        draft.pickDay(try #require(EntryDay.date(from: "2026-12-25")))
+        #expect(EntryDay.string(from: draft.day) == "2026-12-17")
+        draft.pickDay(try #require(calendar.date(from: DateComponents(year: 2026, month: 12, day: 18, hour: 23))))
+        #expect(EntryDay.string(from: draft.day) == "2026-12-17")
+        // Any time of a picked day gives that day.
+        draft.pickDay(try #require(calendar.date(from: DateComponents(year: 2026, month: 12, day: 3, hour: 0, minute: 5))))
+        #expect(EntryDay.string(from: draft.day) == "2026-12-03")
+        draft.text = "Forgot to write this one."
+        #expect(await draft.finish() == .saved)
+        #expect(repository.entries.first?.day == "2026-12-03")
+
+        // An entry written on another device on a later day keeps its own day as the latest.
+        let later = try await repository.save(
+            Entry(id: UUID(), day: "2026-12-19", timeZone: "Pacific/Kiritimati", createdAt: night, updatedAt: night,
+                  body: "ahead"),
+            original: nil)
+        let edit = EditorDraft(repository: repository, entry: later, now: night)
+        #expect(edit.latestDay == "2026-12-19")
+        #expect(!edit.hasUnsavedChanges)
+    }
+
+    @Test func textStyleInTheDraft() async throws {
+        let journal = try TestJournal()
+        defer { journal.cleanUp() }
+        let repository = journal.repository
+        try await repository.load()
+        let draft = EditorDraft(repository: repository, entry: nil)
+        draft.text = "Grateful for:\nfigs\nthe cheese man"
+        // "figs" selected: bold, and the selection stays on the word.
+        let figs = try #require(draft.text.range(of: "figs"))
+        let selected = draft.toggle(.bold, selection: figs)
+        #expect(draft.text == "Grateful for:\n**figs**\nthe cheese man")
+        #expect(draft.text[selected] == "figs")
+        #expect(draft.isActive(.bold, selection: selected))
+        #expect(!draft.isActive(.italic, selection: selected))
+        // List on the two lines.
+        let lines = try #require(draft.text.range(of: "**figs**\nthe cheese man"))
+        _ = draft.toggle(.list, selection: lines)
+        #expect(draft.text == "Grateful for:\n- **figs**\n- the cheese man")
+        // No selection: the end of the text.
+        _ = draft.toggle(.italic, selection: nil)
+        #expect(draft.text == "Grateful for:\n- **figs**\n- the cheese *man*")
+        // A stale selection past the end is safe.
+        let stale = draft.text.endIndex..<draft.text.endIndex
+        draft.text = "short"
+        _ = draft.toggle(.bold, selection: stale)
+        #expect(draft.text == "**short**")
+        #expect(await draft.finish() == .saved)
+        #expect(repository.entries.first?.body == "**short**")
+    }
+}

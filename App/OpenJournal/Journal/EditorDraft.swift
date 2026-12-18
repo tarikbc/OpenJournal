@@ -3,35 +3,249 @@ import Observation
 import OpenJournalCore
 import SwiftUI
 
+/// The editor that is open, as the app sees it: the device lock saves it before it locks (N1), and the pending-link
+/// resolver leaves its entry alone while it is open.
+@MainActor
+protocol OpenEditorDraft: AnyObject, Sendable {
+    /// The entry this editor writes now: the open entry, a new entry's stable id, or the copy a conflict made.
+    var entryID: UUID { get }
+    /// Every entry id this editor holds as its base: the one it opened and the one it writes now.
+    var editingIDs: Set<UUID> { get }
+    /// Something to save when the app leaves the foreground or the iPhone locks: unsaved changes, and the entry is
+    /// not blank (an entry emptied to be rewritten is not saved empty by itself).
+    var hasChangesToKeep: Bool { get }
+    func save() async throws
+}
+
+/// What adding photos from the system photo picker gave.
+struct LibraryAddResult: Equatable, Sendable {
+    /// Photos and videos added to the entry (a link already in the entry is not added again).
+    var added = 0
+    /// Picked items that could not be read: no access, not in the photos the app may see, or no original.
+    var failed = 0
+    /// OpenJournal has no access to the photo library.
+    var noAccess = false
+    /// OpenJournal sees only the photos the user chose.
+    var limited = false
+}
+
 /// The state of one open editor. It keeps one stable entry id for a new entry, uses each saved entry as the next
 /// `original`, and runs saves one at a time. It saves the draft when the app leaves the foreground, so a lock
 /// that follows cannot lose the text. While text is not saved, the editor cannot be swiped away and Cancel asks
-/// first (`hasUnsavedChanges`, `cancel()`). Nothing here logs entry text.
+/// first (`hasUnsavedChanges`, `cancel()`). Discard (`discard()`) also undoes what those saves stored while the
+/// editor was open. Nothing here logs entry text, identifiers or coordinates.
+///
+/// The day is a journal day (`EntryDay`), from any past day up to `latestDay`: never a day in the future. Media are
+/// kept in order, and the editor removes and moves them by position: an entry can hold the same link twice (from an
+/// older version or another device), and each stays its own item. A photo-only or place-only entry is valid.
 @MainActor @Observable
-final class EditorDraft {
+final class EditorDraft: OpenEditorDraft {
     var day: Date
     var title: String
     var text: String
+    /// The photos and videos of the entry, in order: Immich links and pending links (photos still only on this
+    /// iPhone). Saved inside the sealed entry.
+    var media: [MediaRef]
+    /// The places of the entry, in order. Their coordinates live only inside the sealed entry.
+    var places: [Place]
     private(set) var isFinishing = false
+    /// Discard ran: nothing saves this draft any more.
+    private(set) var isDiscarded = false
+    /// Photos and videos from the photo picker that are still being read (hashed, checked against Immich). Done waits
+    /// for them, so they are in the save.
+    private(set) var addingFromLibrary = 0
+    /// The latest day the day picker offers: the journal day when the editor opened (or the entry's own day, when it
+    /// is later). Later days are the future.
+    let latestDay: String
 
     @ObservationIgnored private let repository: JournalRepository
     /// What the repository holds for this entry (the next `original`); nil until a new entry is first saved.
     /// Observed, so `hasUnsavedChanges` updates the view after a save.
     private var original: Entry?
+    /// The entry as it was when the editor opened; nil for a new entry. Discard puts it back.
+    @ObservationIgnored private let opened: Entry?
     /// Fixed fields of a new entry, made once.
     @ObservationIgnored private let template: Entry
     @ObservationIgnored private var inFlight: Task<Void, Error>?
+    /// Done, waiting for `addingFromLibrary` to reach 0.
+    @ObservationIgnored private var addWaiters: [CheckedContinuation<Void, Never>] = []
+    /// The start of this editor's drag payloads for the media row: random, so a payload means nothing elsewhere.
+    @ObservationIgnored private let dragPrefix = "openjournal-media-\(UUID().uuidString)-"
 
-    init(repository: JournalRepository, entry: Entry?, now: Date = Date()) {
+    /// `entry` nil starts a new entry on `day` (the journal day of `now` when nil or not a day), with `media` and
+    /// `places` (for example the picks of Today's photos). An open entry keeps its own day, media and places.
+    init(
+        repository: JournalRepository, entry: Entry?, now: Date = Date(), day: String? = nil,
+        media: [MediaRef] = [], places: [Place] = []
+    ) {
         self.repository = repository
         original = entry
+        opened = entry
+        let newDay = day.flatMap { EntryDay.date(from: $0) == nil ? nil : $0 } ?? EntryDay.journalDay(for: now)
         template = entry ?? Entry(
-            id: UUID(), day: EntryDay.journalDay(for: now), timeZone: TimeZone.current.identifier,
+            id: UUID(), day: newDay, timeZone: TimeZone.current.identifier,
             createdAt: now, updatedAt: now, body: "")
-        day = EntryDay.date(from: template.day) ?? now
+        self.day = EntryDay.date(from: template.day) ?? now
+        latestDay = max(EntryDay.journalDay(for: now), template.day)
         title = entry?.title ?? ""
         text = entry?.body ?? ""
+        self.media = entry?.media ?? []
+        self.places = entry?.places ?? []
+        if entry == nil { add(media: media, places: places) }
     }
+
+    /// Adds photos and places after the ones already there, in their order. A link or a place name that is already
+    /// in the entry is not added twice.
+    func add(media newMedia: [MediaRef], places newPlaces: [Place]) {
+        for ref in newMedia where !media.contains(where: { $0.link == ref.link }) {
+            media.append(ref)
+        }
+        for place in newPlaces
+        where !places.contains(where: { PhotoPlaces.nameKey($0.name) == PhotoPlaces.nameKey(place.name) }) {
+            places.append(place)
+        }
+    }
+
+    // MARK: Entry
+
+    var entryID: UUID { original?.id ?? template.id }
+
+    var editingIDs: Set<UUID> { [template.id, entryID] }
+
+    // MARK: Day
+
+    /// `latestDay` as a date (noon), for the day picker's range.
+    var latestDate: Date { EntryDay.date(from: latestDay) ?? day }
+
+    /// Sets the entry's day from the day picker. A day after `latestDay` becomes `latestDay`.
+    func pickDay(_ date: Date) {
+        let picked = min(EntryDay.string(from: date), latestDay)
+        guard let noon = EntryDay.date(from: picked) else { return }
+        day = noon
+    }
+
+    // MARK: Media
+
+    /// Removes the item at `index` only (the same link elsewhere in the entry stays).
+    func removeMedia(at index: Int) {
+        guard media.indices.contains(index) else { return }
+        media.remove(at: index)
+    }
+
+    /// Moves the item at `from` to the place of the item at `to` (a drop on that item).
+    func moveMedia(from: Int, to: Int) {
+        guard from != to, media.indices.contains(from), media.indices.contains(to) else { return }
+        let item = media.remove(at: from)
+        media.insert(item, at: to)
+    }
+
+    /// Moves the item at `index` one place to the left (`step` -1) or to the right (+1).
+    func moveMedia(at index: Int, by step: Int) {
+        guard canMoveMedia(at: index, by: step) else { return }
+        media.swapAt(index, index + step)
+    }
+
+    func canMoveMedia(at index: Int, by step: Int) -> Bool {
+        media.indices.contains(index) && media.indices.contains(index + step)
+    }
+
+    /// A drag payload for the item at `index`: this editor's random prefix and the position, so no asset id or photo
+    /// identifier leaves the app in a drag.
+    func dragToken(forMediaAt index: Int) -> String {
+        dragPrefix + String(index)
+    }
+
+    /// The position a drag payload of this editor names, when there is an item there.
+    func mediaIndex(forDragToken token: String) -> Int? {
+        guard token.hasPrefix(dragPrefix), let index = Int(token.dropFirst(dragPrefix.count)),
+            media.indices.contains(index)
+        else { return nil }
+        return index
+    }
+
+    /// Adds photos and videos picked in the system photo picker (`PhotosPicker` identifiers), in the order picked: an
+    /// Immich link when Immich has the same file (SHA-1 of the original), else a pending link. Asks for photo access
+    /// when it was never asked. All picks are hashed first, then Immich is asked once for all of them
+    /// (`LibraryPhotos.mediaRefs`); they show together. Done that is tapped meanwhile waits for them.
+    func addFromLibrary(
+        _ identifiers: [String], library: LibraryPhotos, immich: (any ImmichAssetSearch)?
+    ) async -> LibraryAddResult {
+        var result = LibraryAddResult()
+        guard !identifiers.isEmpty else { return result }
+        addingFromLibrary += identifiers.count
+        defer { endAdding(identifiers.count) }
+        var access = library.access()
+        if access == .notDetermined { access = await library.requestAccess() }
+        guard access.canRead else {
+            result.failed = identifiers.count
+            result.noAccess = true
+            return result
+        }
+        result.limited = access == .limited
+        var assets: [LibraryAsset] = []
+        for identifier in identifiers {
+            if let asset = await library.asset(localIdentifier: identifier) {
+                assets.append(asset)
+            } else {
+                result.failed += 1
+            }
+        }
+        for ref in await library.mediaRefs(for: assets, immich: immich) {
+            guard let ref else {
+                result.failed += 1
+                continue
+            }
+            let before = media.count
+            add(media: [ref], places: [])
+            result.added += media.count - before
+        }
+        return result
+    }
+
+    private func endAdding(_ count: Int) {
+        addingFromLibrary -= count
+        guard addingFromLibrary == 0 else { return }
+        let waiters = addWaiters
+        addWaiters = []
+        waiters.forEach { $0.resume() }
+    }
+
+    /// Returns once no photo from the photo picker is being added.
+    private func addsFinished() async {
+        while addingFromLibrary > 0 {
+            await withCheckedContinuation { addWaiters.append($0) }
+        }
+    }
+
+    // MARK: Places
+
+    func addPlace(_ place: Place) {
+        add(media: [], places: [place])
+    }
+
+    func removePlace(_ place: Place) {
+        places.removeAll { $0 == place }
+    }
+
+    // MARK: Text style
+
+    /// Applies a Text style to the body at `selection` (the end of the text when nil) and returns the selection to show
+    /// in the new text. The body stays plain Markdown (`MarkdownEditing`).
+    func toggle(_ style: TextStyle, selection: Range<String.Index>?) -> Range<String.Index> {
+        let offsets = selection.map { MarkdownEditing.offsets(of: $0, in: text) }
+            ?? text.utf16.count..<text.utf16.count
+        let styled = MarkdownEditing.toggle(style, in: text, selection: offsets)
+        text = styled.text
+        return MarkdownEditing.indices(of: styled.selection, in: text)
+    }
+
+    func isActive(_ style: TextStyle, selection: Range<String.Index>?) -> Bool {
+        let offsets = selection.map { MarkdownEditing.offsets(of: $0, in: text) }
+            ?? text.utf16.count..<text.utf16.count
+        return MarkdownEditing.isActive(style, in: text, selection: offsets)
+    }
+
+    // MARK: Saving
 
     private var normalizedTitle: String? {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -39,11 +253,15 @@ final class EditorDraft {
     }
 
     private var isBlank: Bool {
-        normalizedTitle == nil && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        normalizedTitle == nil && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && media.isEmpty
+            && places.isEmpty
     }
 
-    /// Done is allowed: there is text and no save is finishing.
-    var canFinish: Bool { !isFinishing && !isBlank }
+    /// Done is allowed: there is text, a photo or a place (or photos are being added), and no save is finishing.
+    var canFinish: Bool { !isFinishing && (!isBlank || addingFromLibrary > 0) }
+
+    /// Done was tapped and waits for photos that are still being added.
+    var isWaitingForPhotos: Bool { isFinishing && addingFromLibrary > 0 }
 
     private func current() -> Entry {
         var entry = original ?? template
@@ -51,21 +269,25 @@ final class EditorDraft {
         if entry.day != dayString { entry.day = dayString }
         entry.title = normalizedTitle
         entry.body = text
+        entry.media = media
+        entry.places = places
         return entry
     }
 
-    /// Something typed is not saved yet: a new entry with text, or an open entry that differs from what is stored.
-    /// The sheet blocks the swipe down while this is true.
+    /// Something is not saved yet: a new entry with text, photos or places, or an open entry that differs from what is
+    /// stored. The sheet blocks the swipe down while this is true.
     var hasUnsavedChanges: Bool {
         guard let original else { return !isBlank }
         let now = current()
         return now.day != original.day || now.title != original.title || now.body != original.body
+            || now.media != original.media || now.places != original.places
     }
 
-    /// Saves when there is something new to keep. Waits for a save that is already running.
+    /// Saves when there is something new to keep. Waits for a save that is already running. A discarded draft never
+    /// saves.
     func save() async throws {
         while let running = inFlight { _ = try? await running.value }
-        guard hasUnsavedChanges else { return }
+        guard !isDiscarded, hasUnsavedChanges else { return }
         let snapshot = current()
         let base = original
         let task = Task { @MainActor in
@@ -83,11 +305,42 @@ final class EditorDraft {
     /// Cancel closes at once when nothing would be lost. Otherwise the editor asks "Discard changes?" first.
     func cancel() -> CancelResult { hasUnsavedChanges ? .askToDiscard : .close }
 
-    /// Done: saves, and says whether the editor can close. A second call while one runs is `.ignored`.
+    /// This editor stored the entry while it was open (the saves when the app left the foreground, for example for a
+    /// permission prompt). Discard undoes them too.
+    var savedWhileOpen: Bool { original != opened }
+
+    enum DiscardResult { case discarded, kept }
+
+    /// Discard (after Cancel): drops the changes and what this editor stored while it was open. A new entry, or the
+    /// copy a save made, that only this editor stored is deleted; an entry it changed goes back to the version it
+    /// opened. Both go through the repository with what this editor stored as the shown entry, so neither happens when
+    /// the stored entry changed since (another device's edit was pulled): that version is kept (`.kept`). Nothing
+    /// saves this draft afterwards.
+    func discard() async -> DiscardResult {
+        isDiscarded = true
+        while let running = inFlight { _ = try? await running.value }
+        guard let stored = original, stored != opened else { return .discarded }
+        do {
+            if let opened, stored.id == opened.id {
+                try await repository.replace(stored, with: opened)
+            } else {
+                try await repository.delete(stored)
+            }
+            return .discarded
+        } catch {
+            return .kept
+        }
+    }
+
+    /// Done: waits for photos that are still being added from the photo picker, saves, and says whether the editor can
+    /// close. A second call while one runs is `.ignored`; so is a draft left with nothing to keep (every photo being
+    /// added failed), so the editor stays open.
     func finish() async -> FinishResult {
         guard !isFinishing else { return .ignored }
         isFinishing = true
         defer { isFinishing = false }
+        await addsFinished()
+        guard !isDiscarded, !isBlank else { return .ignored }
         do {
             try await save()
             return .saved
@@ -96,9 +349,12 @@ final class EditorDraft {
         }
     }
 
-    /// Saves the draft when the app is not active, as a normal encrypted local edit.
+    var hasChangesToKeep: Bool { !isDiscarded && hasUnsavedChanges && !isBlank }
+
+    /// Saves the draft when the app is not active, as a normal encrypted local edit. (The app does this for the open
+    /// editor in `AppModel.scenePhase`, with background time from iOS.)
     func appPhaseChanged(_ phase: ScenePhase) async {
-        guard phase != .active, !isBlank else { return }
+        guard phase != .active, hasChangesToKeep else { return }
         try? await save()
     }
 }

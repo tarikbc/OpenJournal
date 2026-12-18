@@ -74,6 +74,10 @@ struct RootView: View {
             }
         case .journal:
             JournalListView(model: model)
+                .environment(\.mediaLoader, model.media)
+                .environment(\.pendingPhotoLoader, model.library)
+                .environment(\.videoPlayback, model.videoPlayback)
+                .environment(\.mapSnapshots, model.mapSnapshots)
         }
     }
 

@@ -73,6 +73,21 @@ public struct FailoverJournalAPI: JournalAPI {
         }
     }
 
+    /// The feed page by page, with the same check between pages as `allChanges(since:beforeNextPage:)`: the
+    /// caller's `beforeNextPage`, then the address check. The pages pass through as the client gives them, so the
+    /// sync engine still stores each page in its own step.
+    public func changePages(since: Int64, beforeNextPage: @Sendable () async throws -> Void) async throws
+        -> (pages: [ChangesPage], feedId: String)
+    {
+        let selector = endpoint.selector
+        return try await endpoint.perform { client, url in
+            try await client.changePages(since: since) {
+                try await beforeNextPage()
+                guard await selector.current() == url else { throw OpenJournalAPIError.addressChanged }
+            }
+        }
+    }
+
     public func putEntry(id: UUID, revision: UInt64, blob: Data) async throws -> PutResult {
         try await endpoint.perform { try await $0.putEntry(id: id, revision: revision, blob: blob) }
     }

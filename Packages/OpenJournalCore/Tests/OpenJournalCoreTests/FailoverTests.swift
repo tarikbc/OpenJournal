@@ -22,6 +22,14 @@ private actor RecordingAPI: JournalAPI {
         return ([], since + 1, feed)
     }
 
+    func changePages(since: Int64, beforeNextPage: @Sendable () async throws -> Void) async throws
+        -> (pages: [ChangesPage], feedId: String)
+    {
+        calls.append("changes")
+        if let error { throw error }
+        return ([ChangesPage(changes: [], cursor: since + 1, more: false, feedId: feed)], feed)
+    }
+
     func putEntry(id: UUID, revision: UInt64, blob: Data) async throws -> PutResult {
         calls.append("put")
         if let error { throw error }
@@ -246,6 +254,27 @@ extension StubbedNetworkTests {
             #expect(await selector.current() == home)
             await answers.setAnswer(false)
             await #expect(throws: OpenJournalAPIError.addressChanged) { _ = try await api.allChanges(since: 0) }
+            // One page from home, then no second page from anywhere.
+            #expect(StubURLProtocol.requests.map(\.url) == [URL(string: "http://journal.local:8097/v1/changes?since=0&limit=200")!])
+            #expect(await selector.current() == away)
+        }
+
+        @Test func pagedPullStopsWhenTheAddressChanges() async throws {
+            let home = URL(string: "http://journal.local:8097")!
+            let away = URL(string: "https://journal.example.com")!
+            let network = NetworkGeneration()
+            let answers = FakeProbe(answer: true)
+            let page1 = #"{"changes":[],"cursor":5,"feedId":"\#(feed)","more":true}"#
+            let session = StubURLProtocol.install { request in
+                // The iPhone leaves home while the first page is on its way.
+                network.advance()
+                return StubResponse(status: 200, json: page1)
+            }
+            let selector = EndpointSelector(away: away, home: home, probe: { await answers.probe($0) }, network: network)
+            let api = FailoverJournalAPI(selector: selector, token: "t", session: session)
+            #expect(await selector.current() == home)
+            await answers.setAnswer(false)
+            await #expect(throws: OpenJournalAPIError.addressChanged) { _ = try await api.changePages(since: 0) }
             // One page from home, then no second page from anywhere.
             #expect(StubURLProtocol.requests.map(\.url) == [URL(string: "http://journal.local:8097/v1/changes?since=0&limit=200")!])
             #expect(await selector.current() == away)

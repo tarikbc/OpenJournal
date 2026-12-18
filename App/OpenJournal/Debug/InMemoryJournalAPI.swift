@@ -11,11 +11,28 @@ actor InMemoryJournalAPI: JournalAPI {
     private var rows: [UUID: Change] = [:]
     private var seq: Int64 = 0
 
+    /// `seed`: sealed entries the server holds from the start (revision 1).
+    init(seed: [(id: UUID, blob: Data)] = []) {
+        for (index, item) in seed.enumerated() {
+            rows[item.id] = Change(id: item.id, revision: 1, seq: Int64(index + 1), blob: item.blob)
+        }
+        seq = Int64(seed.count)
+    }
+
     func allChanges(since: Int64, beforeNextPage: @Sendable () async throws -> Void) async throws
         -> (changes: [Change], cursor: Int64, feedId: String)
     {
         let changes = rows.values.filter { $0.seq > since }.sorted { $0.seq < $1.seq }
         return (changes, changes.last?.seq ?? since, Self.feedId)
+    }
+
+    /// The whole feed as one page, so there is no page boundary for `beforeNextPage`.
+    func changePages(since: Int64, beforeNextPage: @Sendable () async throws -> Void) async throws
+        -> (pages: [ChangesPage], feedId: String)
+    {
+        let feed = try await allChanges(since: since, beforeNextPage: beforeNextPage)
+        let page = ChangesPage(changes: feed.changes, cursor: feed.cursor, more: false, feedId: feed.feedId)
+        return ([page], feed.feedId)
     }
 
     func putEntry(id: UUID, revision: UInt64, blob: Data) async throws -> PutResult {
@@ -32,20 +49,41 @@ actor InMemoryJournalAPI: JournalAPI {
 }
 
 extension AppModel {
-    /// A set-up app with a generated key and fake settings, in memory, for UI tests.
+    /// A set-up app with a generated key and fake settings, in memory, for UI tests. Its photo library, Immich, place
+    /// names, place search and location are the demo ones (`DemoPhotos`): no Photos or location prompt and no network.
     static func uitestMemory() -> AppModel {
         let vault = MemoryVault()
-        try? vault.storeJournalKey(.generate())
+        let key = JournalKey.generate()
+        try? vault.storeJournalKey(key)
         try? vault.store("uitest-device-token", for: .deviceToken)
         try? vault.store("uitest-immich-key", for: .immichAPIKey)
         let defaults = UserDefaults(suiteName: "oj.uitest.\(UUID().uuidString)") ?? .standard
         var config = AppConfig(defaults: defaults)
         config.serverURL = URL(string: "https://journal.example.test")
         config.immichURL = URL(string: "https://immich.example.test")
+        // "-uitest-lock-after <seconds>": a short lock time, so a UI test can lock the journal from the background.
+        let arguments = CommandLine.arguments
+        if let index = arguments.firstIndex(of: "-uitest-lock-after"), index + 1 < arguments.count,
+            let seconds = TimeInterval(arguments[index + 1])
+        {
+            config.lockAfter = seconds
+        }
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("oj-uitest-\(UUID().uuidString)", isDirectory: true)
-        let api = InMemoryJournalAPI()
-        return AppModel(vault: vault, config: config, storeDirectory: directory, makeAPI: { _, _ in api })
+        // "-uitest-demo-journal": the server holds a few demo entries (fake data, for screenshots).
+        let seed = arguments.contains("-uitest-demo-journal") ? DemoJournal.sealed(key: key) : []
+        let api = InMemoryJournalAPI(seed: seed)
+        let thumbnails = ThumbnailStore(
+            directory: FileManager.default.temporaryDirectory
+                .appendingPathComponent("oj-uitest-thumbnails-\(UUID().uuidString)", isDirectory: true))
+        let library = LibraryPhotos(
+            library: DemoPhotoLibrary(),
+            cacheFile: FileManager.default.temporaryDirectory
+                .appendingPathComponent("oj-uitest-checksums-\(UUID().uuidString).json"))
+        return AppModel(
+            vault: vault, config: config, storeDirectory: directory, makeAPI: { _, _ in api }, thumbnails: thumbnails,
+            library: library, placeNames: PlaceNames(naming: DemoPlaceNaming()), placeSearch: DemoPlaceSearch(),
+            location: DemoLocation(), mediaSession: DemoImmich.session())
     }
 }
 #endif

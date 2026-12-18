@@ -31,6 +31,36 @@ final class AppModel {
     var errorMessage: String?
     /// The latest sync task started.
     private(set) var syncTask: Task<Void, Never>?
+    /// Immich pictures and videos for the views. Made at the first unlock; nil without an Immich address or key. It
+    /// asks Immich's selector for the address on every request.
+    private(set) var media: ImmichMedia?
+    /// Immich thumbnails and previews, for the life of the process. Its memory half is emptied on every lock.
+    @ObservationIgnored let thumbnails: ThumbnailStore
+    /// The open video players. The lock stops them all, so no request with the Immich key goes out after it.
+    @ObservationIgnored let videoPlayback = VideoPlayback()
+    /// Photos still on this iPhone: the pictures of pending links, checksums, Today's photos.
+    @ObservationIgnored let library: LibraryPhotos
+    /// Place names for photo points (Today's photos), one lookup at a time. Its memory cache is emptied on every lock.
+    @ObservationIgnored let placeNames: PlaceNames
+    /// The map pictures of the timeline and the reading view, in memory only; emptied on every lock.
+    @ObservationIgnored let mapSnapshots = MapSnapshots()
+    /// The running pending-link run (`resolvePending()`), if any. `lockNow()` cancels it.
+    @ObservationIgnored private(set) var resolveTask: Task<Void, Never>?
+    /// Place search for the editor's Place sheet (Apple Maps).
+    @ObservationIgnored let placeSearch: any PlaceSearching
+    /// This iPhone's location for "Current location" (asked only on that tap).
+    @ObservationIgnored let location: any CurrentLocating
+    /// The editor open now, if any (`editorOpened`). The device lock saves it first (N1); the pending-link resolver
+    /// leaves its entry alone.
+    @ObservationIgnored private(set) weak var openDraft: (any OpenEditorDraft)?
+    /// How long the device lock waits for the open editor's save before it locks anyway (N1).
+    @ObservationIgnored var draftSaveTimeout: Duration = .seconds(2)
+    /// The device lock that waits for the open editor's save (`deviceWillLock()`).
+    @ObservationIgnored private(set) var pendingLock: Task<Void, Never>?
+    /// Background time from iOS for the saves after the app leaves the foreground and for the N1 wait.
+    @ObservationIgnored let backgroundTime: any BackgroundTime
+    /// The open editor's save when the app left the foreground (`saveOpenDraft()`).
+    @ObservationIgnored private(set) var draftSaveTask: Task<Void, Never>?
 
     @ObservationIgnored private let vault: KeyVault
     @ObservationIgnored private let config: AppConfig
@@ -51,6 +81,18 @@ final class AppModel {
     /// Every sync task that is still running (unlock, after a save, pull to refresh). `lockNow()` cancels all.
     @ObservationIgnored private var syncTasks: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private var deviceLockObservation: NotificationObservation?
+    @ObservationIgnored private var memoryWarningObservation: NotificationObservation?
+    @ObservationIgnored private let mediaSession: URLSession?
+    @ObservationIgnored private var resolveTaskID: UUID?
+    /// A sync finished while a pending-link run was running: run once more after it.
+    @ObservationIgnored private var resolveAgain = false
+    /// A pending-link run left the open editor's entry alone: run again when the editor closes.
+    @ObservationIgnored private var resolveAfterEditorCloses = false
+    @ObservationIgnored private var pendingLockID: UUID?
+    /// Background time held for the whole N1 wait; `lockNow()` ends it.
+    @ObservationIgnored private var lockHold: BackgroundHold?
+    /// The entry the editor had open when the journal locked: it opens again after the unlock.
+    @ObservationIgnored private var resumeEntryID: UUID?
 
     init(
         vault: KeyVault,
@@ -59,6 +101,13 @@ final class AppModel {
         makeAPI: @escaping @Sendable (URL, String) -> any JournalAPI = { OpenJournalClient(baseURL: $0, token: $1) },
         endpoints: EndpointFactory = EndpointFactory(),
         network: NetworkGeneration = NetworkGeneration(),
+        thumbnails: ThumbnailStore = ThumbnailStore(),
+        library: LibraryPhotos = LibraryPhotos(),
+        placeNames: PlaceNames = PlaceNames(naming: MapKitPlaceNaming()),
+        placeSearch: any PlaceSearching = MapKitPlaceSearch(),
+        location: (any CurrentLocating)? = nil,
+        backgroundTime: (any BackgroundTime)? = nil,
+        mediaSession: URLSession? = nil,
         now: @escaping () -> ContinuousClock.Instant = { ContinuousClock.now },
         notificationCenter: NotificationCenter = .default
     ) {
@@ -68,14 +117,28 @@ final class AppModel {
         self.makeAPI = makeAPI
         self.endpoints = endpoints
         self.network = network
+        self.thumbnails = thumbnails
+        self.library = library
+        self.placeNames = placeNames
+        self.placeSearch = placeSearch
+        self.location = location ?? DeviceLocation()
+        self.backgroundTime = backgroundTime ?? SystemBackgroundTime()
+        self.mediaSession = mediaSession
         self.lock = AppLock(vault: vault, now: now)
         lock.lockAfter = Self.clampedLockAfter(config.lockAfter)
         route()
-        // The iPhone locks: drop the key and the decrypted entries now, not at the next foreground.
+        // The iPhone locks: save the open editor's draft, then drop the key and the decrypted entries now, not at the
+        // next foreground.
         deviceLockObservation = NotificationObservation(
             center: notificationCenter, name: UIApplication.protectedDataWillBecomeUnavailableNotification
         ) { [weak self] in
-            self?.lockNow()
+            self?.deviceWillLock()
+        }
+        memoryWarningObservation = NotificationObservation(
+            center: notificationCenter, name: UIApplication.didReceiveMemoryWarningNotification
+        ) { [weak self] in
+            self?.thumbnails.clearMemory()
+            self?.mapSnapshots.clear()
         }
     }
 
@@ -156,6 +219,7 @@ final class AppModel {
         lastSyncError = nil
         do {
             let engine = try makeEngineIfNeeded()
+            makeMediaIfNeeded()
             guard let store else { return }
             let repository = JournalRepository(store: store, engine: engine, key: key)
             try await repository.load()
@@ -173,20 +237,66 @@ final class AppModel {
         }
     }
 
+    /// The iPhone is locking (N1): the open editor's draft is saved first, then the journal locks. The lock waits for
+    /// that save at most `draftSaveTimeout`; with nothing to save, it locks at once. The wait holds background time
+    /// from iOS, so a suspension cannot leave the key in memory; if iOS ends that time first, the journal locks then.
+    func deviceWillLock() {
+        guard pendingLock == nil else { return }
+        guard let draft = openDraft, draft.hasChangesToKeep, repository != nil, lock.state == .unlocked else {
+            lockNow()
+            return
+        }
+        let id = UUID()
+        pendingLockID = id
+        lockHold = BackgroundHold(backgroundTime, name: "OpenJournal: save the open entry, then lock") {
+            [weak self] in
+            guard let self, self.pendingLockID == id else { return }
+            self.lockNow()
+        }
+        let timeout = draftSaveTimeout
+        pendingLock = Task { [weak self] in
+            let save = Task { @MainActor in try? await draft.save() }
+            _ = await Deadline.value(of: save, within: timeout)
+            guard let self, self.pendingLockID == id else { return }
+            self.lockNow()
+        }
+    }
+
     func lockNow() {
+        pendingLock = nil
+        pendingLockID = nil
+        // The editor goes away with the journal; its entry opens again after the unlock. A second lock with no editor
+        // open keeps the entry of the first.
+        if let openDraft { resumeEntryID = openDraft.entryID }
+        openDraft = nil
+        resolveAfterEditorCloses = false
         lock.lock()
         // Stop a running sync and drop the key and the decrypted entries now. The sync that is already
         // waiting on the server ends without loading (the repository is closed).
         syncTasks.values.forEach { $0.cancel() }
         syncTasks = [:]
         syncTask = nil
+        resolveTask?.cancel()
+        resolveTask = nil
+        resolveTaskID = nil
+        resolveAgain = false
         repository?.close()
         repository = nil
+        // Decoded pictures go too. The files in Caches/thumbnails stay (protected while the iPhone is locked).
+        thumbnails.clearMemory()
+        videoPlayback.stopAll()
+        // Photo points looked up for place names go too, and the map pictures of the entries' places.
+        placeNames.clear()
+        mapSnapshots.clear()
         if screen == .journal { screen = .locked }
+        // The N1 wait is over: give the background time back.
+        lockHold?.end()
+        lockHold = nil
     }
 
     func scenePhase(_ phase: ScenePhase) {
         isCovered = phase != .active
+        if phase != .active { saveOpenDraft() }
         switch phase {
         case .background:
             wasBackgrounded = true
@@ -234,12 +344,13 @@ final class AppModel {
         return (lastSyncError as? OpenJournalAPIError) == .unauthorized ? .unpaired : .offline
     }
 
-    /// Starts a tracked sync in the background. `lockNow()` cancels every tracked sync.
+    /// Starts a tracked sync in the background. `lockNow()` cancels every tracked sync. After the sync, pending links
+    /// are resolved (`resolvePending()`) unless `resolvesPending` is false.
     @discardableResult
-    func startSync() -> Task<Void, Never> {
+    func startSync(resolvesPending: Bool = true) -> Task<Void, Never> {
         let id = UUID()
         let task = Task { [weak self] in
-            await self?.runSync()
+            await self?.runSync(resolvesPending: resolvesPending)
             self?.syncTasks[id] = nil
         }
         syncTasks[id] = task
@@ -252,11 +363,117 @@ final class AppModel {
         await startSync().value
     }
 
-    private func runSync() async {
+    private func runSync(resolvesPending: Bool) async {
         guard let repository else { return }
         let error = await repository.sync()
         guard self.repository === repository else { return }
         lastSyncError = error is CancellationError ? nil : error
+        // Immich may be reachable when the server is not: resolve after a failed sync too.
+        if resolvesPending, !Task.isCancelled { resolvePending() }
+    }
+
+    // MARK: Pending links
+
+    /// Links the photos that were still on this iPhone to their Immich assets (`PendingResolver`), through the media
+    /// layer's Immich access. One run at a time: a call during a run asks for one more run after it. When the run
+    /// saved entries, a sync pushes them (and does not start another run).
+    func resolvePending() {
+        guard let repository, let media, lock.state == .unlocked else { return }
+        guard resolveTask == nil else {
+            resolveAgain = true
+            return
+        }
+        let resolver = PendingResolver(
+            search: media.endpoint, library: library,
+            isOpen: { [weak self] id in self?.isOpenInEditor(id) ?? false })
+        let id = UUID()
+        resolveTaskID = id
+        resolveTask = Task { [weak self] in
+            let report = await resolver.resolve(in: repository)
+            guard let self, self.resolveTaskID == id else { return }
+            self.resolveTask = nil
+            self.resolveTaskID = nil
+            guard self.repository === repository else { return }
+            if report.saved > 0 { self.startSync(resolvesPending: false) }
+            // The open editor's entry was left alone: run again once the editor closes (now, if it already has).
+            if report.open > 0 {
+                if self.openDraft == nil { self.resolveAgain = true } else { self.resolveAfterEditorCloses = true }
+            }
+            if self.resolveAgain {
+                self.resolveAgain = false
+                self.resolvePending()
+            }
+        }
+    }
+
+    // MARK: Editor
+
+    /// Makes the editor's draft (`entry` nil: a new entry, with the picks of Today's photos in `start`) and registers it
+    /// as the open editor. Nil while the journal is locked.
+    func openEditor(entry: Entry?, start: TodaySelection? = nil, now: Date = Date()) -> EditorDraft? {
+        guard let repository, lock.state == .unlocked else { return nil }
+        let draft = EditorDraft(
+            repository: repository, entry: entry, now: now, day: start?.day, media: start?.media ?? [],
+            places: start?.places ?? [])
+        editorOpened(draft)
+        return draft
+    }
+
+    /// Registers `draft` as the open editor. One editor is open at a time.
+    func editorOpened(_ draft: any OpenEditorDraft) {
+        openDraft = draft
+    }
+
+    /// The app leaves the foreground: the open editor's draft is saved as a normal local edit, with background time
+    /// from iOS so a suspension does not stop the write halfway. A blank draft is not saved.
+    @discardableResult
+    func saveOpenDraft() -> Task<Void, Never>? {
+        guard let draft = openDraft, draft.hasChangesToKeep, repository != nil else { return nil }
+        let hold = BackgroundHold(backgroundTime, name: "OpenJournal: save the open entry") {}
+        let task = Task {
+            try? await draft.save()
+            hold.end()
+        }
+        draftSaveTask = task
+        return task
+    }
+
+    /// The editor's sheet was dismissed (not a viewer or sheet over it). A pending-link run that left its entry alone
+    /// runs again now.
+    func editorClosed(_ draft: any OpenEditorDraft) {
+        guard openDraft === draft else { return }
+        openDraft = nil
+        if resolveAfterEditorCloses {
+            resolveAfterEditorCloses = false
+            resolvePending()
+        }
+    }
+
+    /// True while the editor has the entry with `id` open (or writes to it).
+    func isOpenInEditor(_ id: UUID) -> Bool {
+        openDraft?.editingIDs.contains(id) ?? false
+    }
+
+    /// The entry to open in the editor after an unlock, once (see `lockNow()`).
+    func takeResumeEntryID() -> UUID? {
+        defer { resumeEntryID = nil }
+        return resumeEntryID
+    }
+
+    /// What the editor uses: the library, Immich through the media layer, places, the location, and Today's photos.
+    func editorServices() -> EditorServices {
+        EditorServices(
+            library: library, immichSearch: media?.endpoint, immichLookup: media?.endpoint, placeNames: placeNames,
+            placeSearch: placeSearch, location: location,
+            makeTodayPhotos: { [unowned self] day in self.makeTodayPhotosModel(day: day, purpose: .addToEntry) })
+    }
+
+    // MARK: Today's photos
+
+    /// The Today's photos sheet for `day`, on this iPhone's library and Immich through the media layer (the selector's
+    /// address, no URL cache). Without an Immich key it shows the iPhone's photos only.
+    func makeTodayPhotosModel(day: String, purpose: TodayPhotosModel.Purpose) -> TodayPhotosModel {
+        TodayPhotosModel(day: day, purpose: purpose, library: library, immich: media?.endpoint, placeNames: placeNames)
     }
 
     // MARK: Network
@@ -311,6 +528,15 @@ final class AppModel {
             immichSelector = endpoints.immichSelector(away: immichURL, home: config.immichHomeURL, server: server)
         }
         return server
+    }
+
+    /// Makes the Immich media layer on Immich's selector. Without an Immich key the views show placeholders.
+    private func makeMediaIfNeeded() {
+        guard media == nil, let selector = immichSelector,
+            let key = (try? vault.secret(.immichAPIKey)) ?? nil, !key.isEmpty
+        else { return }
+        media = ImmichMedia(
+            selector: selector, apiKey: key, store: thumbnails, session: mediaSession ?? ImmichMedia.makeSession())
     }
 
     private func makeEngineIfNeeded() throws -> SyncEngine {

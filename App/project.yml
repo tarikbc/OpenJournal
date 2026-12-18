@@ -30,6 +30,10 @@ targets:
         CFBundleDisplayName: OpenJournal
         NSFaceIDUsageDescription: OpenJournal uses Face ID to unlock your journal.
         NSLocalNetworkUsageDescription: OpenJournal connects to your server and Immich on your home network.
+        NSPhotoLibraryUsageDescription: OpenJournal shows your recent photos so you can add them to an entry. It never uploads them.
+        NSLocationWhenInUseUsageDescription: OpenJournal adds your current place to an entry when you ask.
+        # Limited photo access: no surprise system alert; Today's photos offers "Choose more photos" instead.
+        PHPhotoLibraryPreventAutomaticLimitedAccessAlert: true
         # Plain HTTP only to local hosts (.local names, private IPs): the home addresses. All else keeps ATS defaults.
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
