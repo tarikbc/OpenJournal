@@ -43,17 +43,22 @@ actor FakeJournalServer: JournalAPI {
 
     // MARK: JournalAPI
 
-    func allChanges(since: Int64) async throws -> (changes: [Change], cursor: Int64, feedId: String) {
-        let feed = try await changePages(since: since)
+    func allChanges(since: Int64, beforeNextPage: @Sendable () async throws -> Void) async throws
+        -> (changes: [Change], cursor: Int64, feedId: String)
+    {
+        let feed = try await changePages(since: since, beforeNextPage: beforeNextPage)
         return (feed.pages.flatMap(\.changes), feed.pages.last?.cursor ?? since, feed.feedId)
     }
 
-    func changePages(since: Int64) async throws -> (pages: [ChangesPage], feedId: String) {
+    func changePages(since: Int64, beforeNextPage: @Sendable () async throws -> Void) async throws
+        -> (pages: [ChangesPage], feedId: String)
+    {
         var pages: [ChangesPage] = []
         var cursor = since
         var pageNumber = 0
         while true {
             pageNumber += 1
+            if pageNumber > 1 { try await beforeNextPage() }
             if let pending = pendingRestore, pending.page == pageNumber {
                 pendingRestore = nil
                 restore(toSeq: pending.toSeq)

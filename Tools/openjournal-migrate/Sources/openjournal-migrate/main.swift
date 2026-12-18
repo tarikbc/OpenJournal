@@ -4,6 +4,7 @@ import MediaMatcher
 import OpenJournalCore
 
 // openjournal-migrate match: finds each journal photo and video in Immich.
+// openjournal-migrate review: see ReviewCommand.swift.
 // Reads the export and Immich (searches and thumbnails only); writes only to --out.
 // Prints counts only: never titles, text, file names or Immich ids.
 
@@ -34,6 +35,10 @@ func clock(_ seconds: TimeInterval) -> String {
 
 func countsLine(_ c: MatchCounts) -> String {
     "matched \(c.matched)  review \(c.review)  unmatched \(c.unmatched)  skipped \(c.skipped)"
+}
+
+if CommandLine.arguments.dropFirst().first == "review" {
+    await ReviewCommand.run(Array(CommandLine.arguments.dropFirst()))
 }
 
 let options: MatchOptions
@@ -91,7 +96,8 @@ if let day = entries.first?.day,
 }
 let config = MatcherConfig()
 do {
-    try MatchOptions.recordRun(out: options.out, immich: options.immich, config: config)
+    try MatchOptions.recordRun(
+        out: options.out, immich: options.immich, config: config, export: export.root)
 } catch {
     fail("Cannot write to the out folder.", code: 1)
 }
@@ -164,3 +170,5 @@ endActivity()
 say("Done in \(clock(Date().timeIntervalSince(start))).")
 for line in summary.lines { say(line) }
 say("Report: \(report.path)")
+say("One-click review of the uncertain items and the day fixes:")
+say("  openjournal-migrate review --out \(options.out.path)")

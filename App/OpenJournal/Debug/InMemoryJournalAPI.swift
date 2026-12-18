@@ -11,9 +11,20 @@ actor InMemoryJournalAPI: JournalAPI {
     private var rows: [UUID: Change] = [:]
     private var seq: Int64 = 0
 
-    func allChanges(since: Int64) async throws -> (changes: [Change], cursor: Int64, feedId: String) {
+    func allChanges(since: Int64, beforeNextPage: @Sendable () async throws -> Void) async throws
+        -> (changes: [Change], cursor: Int64, feedId: String)
+    {
         let changes = rows.values.filter { $0.seq > since }.sorted { $0.seq < $1.seq }
         return (changes, changes.last?.seq ?? since, Self.feedId)
+    }
+
+    /// The whole feed as one page, so there is no page boundary for `beforeNextPage`.
+    func changePages(since: Int64, beforeNextPage: @Sendable () async throws -> Void) async throws
+        -> (pages: [ChangesPage], feedId: String)
+    {
+        let feed = try await allChanges(since: since, beforeNextPage: beforeNextPage)
+        let page = ChangesPage(changes: feed.changes, cursor: feed.cursor, more: false, feedId: feed.feedId)
+        return ([page], feed.feedId)
     }
 
     func putEntry(id: UUID, revision: UInt64, blob: Data) async throws -> PutResult {

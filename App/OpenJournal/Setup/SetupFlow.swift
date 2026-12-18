@@ -85,6 +85,9 @@ final class SetupFlow {
     private var config: AppConfig
     private let makeServer: @Sendable (URL, String?) -> SetupServer
     private let makeImmich: @Sendable (URL, String) -> ImmichProbe
+    private let endpoints: EndpointFactory
+    /// The app's network changes: a home proof from one network is never used on the next.
+    let network: NetworkGeneration?
     private let canKeepBiometricKey: @Sendable () -> Bool
     /// False for a flow opened from the lock screen, or when this iPhone holds entries: a new journal would replace
     /// the key that opens them.
@@ -93,6 +96,8 @@ final class SetupFlow {
     private var pairedServerURL: URL?
     private var pending: Pending?
     private var cameFromChoose = false
+    /// Picks the server's home or away address. Kept while the addresses and the pairing stay the same.
+    private var serverSelector: (selector: EndpointSelector, away: URL, home: URL?, deviceId: String, token: String)?
 
     init(
         start: Step = .server,
@@ -101,6 +106,8 @@ final class SetupFlow {
         config: AppConfig,
         makeServer: @escaping @Sendable (URL, String?) -> SetupServer = { OpenJournalClient(baseURL: $0, token: $1) },
         makeImmich: @escaping @Sendable (URL, String) -> ImmichProbe = { ImmichClient(baseURL: $0, apiKey: $1) },
+        endpoints: EndpointFactory = EndpointFactory(),
+        network: NetworkGeneration? = nil,
         canKeepBiometricKey: @escaping @Sendable () -> Bool = {
             var error: NSError?
             return LAContext().canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &error)
@@ -112,6 +119,8 @@ final class SetupFlow {
         self.config = config
         self.makeServer = makeServer
         self.makeImmich = makeImmich
+        self.endpoints = endpoints
+        self.network = network
         self.canKeepBiometricKey = canKeepBiometricKey
         // A used invite must never be sent again after a relaunch.
         if let token = (try? vault.secret(.deviceToken)) ?? nil, !token.isEmpty {
@@ -121,10 +130,14 @@ final class SetupFlow {
 
     // MARK: Server
 
-    func connectServer(url: URL, inviteCode: String, deviceName: String) async {
+    /// `url` is the away address. `homeURL` (optional, `HomeAddress` rule) is used instead once it proves it is this
+    /// iPhone's server, which needs the token: pairing itself always uses the away address.
+    func connectServer(url: URL, homeURL: URL? = nil, inviteCode: String, deviceName: String) async {
         guard begin() else { return }
         defer { isWorking = false }
         guard Self.isAllowed(url) else { return fail("Use an https:// address.") }
+        let homeURL = homeURL.map(HomeAddress.normalized)
+        if let homeURL, let error = HomeAddressError.check(homeURL) { return fail(error.message) }
         let code = inviteCode.trimmingCharacters(in: .whitespacesAndNewlines)
         do {
             // An invite works once. After a failed keyring read the retry must not pair again.
@@ -137,8 +150,8 @@ final class SetupFlow {
                 config.deviceId = result.deviceId
                 pairedServerURL = url
             }
-            let server = try authenticatedServer()
-            hasKeyring = try await server.keyring() != nil
+            config.serverHomeURL = homeURL
+            hasKeyring = try await withServer { try await $0.keyring() } != nil
             step = .immich
         } catch OpenJournalAPIError.unauthorized {
             // The server does not know this token (device revoked, or a new database). Pair again.
@@ -153,26 +166,46 @@ final class SetupFlow {
     /// The server address stored by an earlier pairing.
     var storedServerURL: URL? { config.serverURL }
 
+    /// The server's home address stored by an earlier pairing.
+    var storedServerHomeURL: URL? { config.serverHomeURL }
+
     /// The address was empty or not a URL.
     func rejectAddress() {
         errorMessage = "Use an https:// address."
     }
 
+    /// The home address field holds text that cannot be a home address.
+    func rejectHomeAddress(_ error: HomeAddressError) {
+        errorMessage = error.message
+    }
+
     // MARK: Immich
 
-    func connectImmich(url: URL, apiKey: String) async {
+    /// `url` is the away address. `homeURL` (optional, `HomeAddress` rule) is used instead only on the host of the
+    /// server's proven home address (`EndpointFactory`).
+    func connectImmich(url: URL, homeURL: URL? = nil, apiKey: String) async {
         guard begin() else { return }
         defer { isWorking = false }
         guard Self.isAllowed(url) else { return fail("Use an https:// address.") }
+        let homeURL = homeURL.map(HomeAddress.normalized)
+        if let homeURL, let error = HomeAddressError.check(homeURL) { return fail(error.message) }
         let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        let probe = makeImmich(url, key)
+        let makeImmich = self.makeImmich
+        let selector: EndpointSelector
+        if let server = try? pairedServerSelector() {
+            selector = endpoints.immichSelector(away: url, home: homeURL, server: server)
+        } else {
+            selector = EndpointSelector(away: url, home: nil, probe: { _ in false })
+        }
+        let immich = FailoverEndpoint(selector: selector) { makeImmich($0, key) }
         do {
-            guard try await probe.serverVersion().hasPrefix("3.") else {
+            guard try await immich.perform({ try await $0.serverVersion() }).hasPrefix("3.") else {
                 return fail("This Immich version is not supported. OpenJournal needs Immich 3.")
             }
-            try await probe.checkAccess()
+            try await immich.perform { try await $0.checkAccess() }
             try vaultOp { try vault.store(key, for: .immichAPIKey) }
             config.immichURL = url
+            config.immichHomeURL = homeURL
             cameFromChoose = true
             step = .choose(hasKeyring: hasKeyring)
         } catch ImmichError.unauthorized, ImmichError.forbidden {
@@ -200,7 +233,6 @@ final class SetupFlow {
             return nil
         }
         do {
-            let server = try authenticatedServer()
             if pending == nil {
                 let journalKey = JournalKey.generate()
                 let recovery = RecoveryKey.generate()
@@ -210,10 +242,10 @@ final class SetupFlow {
             }
             guard let current = pending else { return nil }
             do {
-                try await server.createKeyring(current.keyring)
+                try await withServer { try await $0.createKeyring(current.keyring) }
             } catch OpenJournalAPIError.exists {
                 // Our own earlier upload (lost response), or another device was faster.
-                if try await server.keyring() != current.keyring {
+                if try await withServer({ try await $0.keyring() }) != current.keyring {
                     pending = nil
                     hasKeyring = true
                     step = .choose(hasKeyring: true)
@@ -264,7 +296,7 @@ final class SetupFlow {
         guard canReturnToChoose, begin() else { return }
         defer { isWorking = false }
         do {
-            hasKeyring = try await authenticatedServer().keyring() != nil
+            hasKeyring = try await withServer { try await $0.keyring() } != nil
         } catch {
             return fail(message(for: error))
         }
@@ -296,7 +328,7 @@ final class SetupFlow {
             return fail("This is not a recovery key.")
         }
         do {
-            guard let keyring = try await authenticatedServer().keyring() else {
+            guard let keyring = try await withServer({ try await $0.keyring() }) else {
                 guard allowsNewJournal else { return fail(Self.noJournalOnLockMessage) }
                 offersNewJournal = true
                 return fail(Self.noJournalMessage)
@@ -343,11 +375,35 @@ final class SetupFlow {
         }
     }
 
-    private func authenticatedServer() throws -> SetupServer {
-        guard let url = config.serverURL else { throw NotPaired() }
+    /// Runs `operation` with the paired server at its proven home address, else at its away address.
+    private func withServer<T: Sendable>(_ operation: @Sendable (SetupServer) async throws -> T) async throws -> T {
+        let token = try pairedToken()
+        let makeServer = self.makeServer
+        let server = FailoverEndpoint(selector: try pairedServerSelector()) { makeServer($0, token) }
+        return try await server.perform(operation)
+    }
+
+    private func pairedToken() throws -> String {
         let token = try vaultOp { try vault.secret(.deviceToken) }
         guard let token, !token.isEmpty else { throw NotPaired() }
-        return makeServer(url, token)
+        return token
+    }
+
+    /// The selector for the stored server addresses and pairing.
+    private func pairedServerSelector() throws -> EndpointSelector {
+        guard let away = config.serverURL else { throw NotPaired() }
+        let token = try pairedToken()
+        let home = config.serverHomeURL
+        let deviceId = config.deviceId ?? ""
+        if let cached = serverSelector, cached.away == away, cached.home == home, cached.deviceId == deviceId,
+            cached.token == token
+        {
+            return cached.selector
+        }
+        let selector = endpoints.serverSelector(
+            away: away, home: home, deviceId: deviceId, token: token, network: network)
+        serverSelector = (selector, away, home, deviceId, token)
+        return selector
     }
 
     /// `https` always. `http` only for local development. No user or password in the address.

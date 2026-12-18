@@ -27,6 +27,29 @@ public actor OpenJournalClient {
         return try JSONDecoder().decode(Health.self, from: data).version
     }
 
+    /// True when the server answers `GET /v1/health` with `"ok": true`. Sends no token. Any failure is false.
+    public func isHealthy() async -> Bool {
+        struct Health: Decodable { let ok: Bool }
+        guard let (data, _) = try? await send("GET", "/v1/health", auth: false, redirects: .noRedirects) else {
+            return false
+        }
+        return (try? JSONDecoder().decode(Health.self, from: data))?.ok == true
+    }
+
+    /// Asks the server to prove it knows this device's token (`POST /v1/proof`). Never sends the token, even when
+    /// this client has one, and follows no redirect: only the address asked may answer. Returns the raw proof;
+    /// `ProofProbe` checks it.
+    public func proof(deviceId: String, nonce: String) async throws -> Data {
+        struct Answer: Decodable { let proof: String }
+        let body = try JSONEncoder().encode(["deviceId": deviceId, "nonce": nonce])
+        let (data, _) = try await send(
+            "POST", "/v1/proof", body: body, auth: false, redirects: .noRedirects, exactURL: true)
+        guard let proof = Data(base64Encoded: try JSONDecoder().decode(Answer.self, from: data).proof) else {
+            throw OpenJournalAPIError.invalidResponse
+        }
+        return proof
+    }
+
     public func pair(code: String, deviceName: String) async throws -> PairResult {
         let body = try JSONEncoder().encode(["code": code, "deviceName": deviceName])
         let (data, _) = try await send("POST", "/v1/pair", body: body, auth: false)
@@ -55,16 +78,27 @@ public actor OpenJournalClient {
     /// Follows `more` until the feed ends. Every version the server returns is kept, in `seq` order.
     /// Throws `feedChanged` if the feed id changes between pages (a restore during the sync).
     public func allChanges(since: Int64) async throws -> (changes: [Change], cursor: Int64, feedId: String) {
-        let feed = try await changePages(since: since)
+        try await allChanges(since: since, beforeNextPage: {})
+    }
+
+    /// `allChanges(since:)` that calls `beforeNextPage` before each page after the first; an error it throws stops
+    /// the pull.
+    public func allChanges(since: Int64, beforeNextPage: @Sendable () async throws -> Void) async throws
+        -> (changes: [Change], cursor: Int64, feedId: String)
+    {
+        let feed = try await changePages(since: since, beforeNextPage: beforeNextPage)
         return (feed.pages.flatMap(\.changes), feed.pages.last?.cursor ?? since, feed.feedId)
     }
 
-    /// `allChanges(since:)` page by page: every page the server sent, in order. It fetches every page before it
-    /// returns.
-    public func changePages(since: Int64) async throws -> (pages: [ChangesPage], feedId: String) {
+    /// `allChanges(since:beforeNextPage:)` page by page: every page the server sent, in order, with the same call
+    /// of `beforeNextPage` before each page after the first. It fetches every page before it returns.
+    public func changePages(since: Int64, beforeNextPage: @Sendable () async throws -> Void) async throws
+        -> (pages: [ChangesPage], feedId: String)
+    {
         var pages: [ChangesPage] = []
         var cursor = since
         while true {
+            if !pages.isEmpty { try await beforeNextPage() }
             let page = try await changes(since: cursor)
             guard pages.first.map({ $0.feedId == page.feedId }) ?? true else { throw OpenJournalAPIError.feedChanged }
             pages.append(page)
@@ -100,9 +134,12 @@ public actor OpenJournalClient {
 
     private static func wireID(_ id: UUID) -> String { id.uuidString.lowercased() }
 
+    /// Every request goes through `RedirectGuard`: a redirect never takes the token to another origin. `exactURL`
+    /// also refuses an answer from any origin or path but the one asked.
     private func send(
         _ method: String, _ path: String, query: String? = nil, body: Data? = nil,
-        contentType: String = "application/json", auth: Bool = true
+        contentType: String = "application/json", auth: Bool = true, redirects: RedirectGuard = .sameOrigin,
+        exactURL: Bool = false
     ) async throws -> (Data, HTTPURLResponse) {
         guard var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else {
             throw OpenJournalAPIError.badRequest
@@ -118,10 +155,18 @@ public actor OpenJournalClient {
             request.httpBody = body
             request.setValue(contentType, forHTTPHeaderField: "Content-Type")
         }
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await session.data(for: request, delegate: redirects)
         guard let http = response as? HTTPURLResponse else { throw OpenJournalAPIError.invalidResponse }
+        if exactURL, !Self.isSameEndpoint(http.url, url) { throw OpenJournalAPIError.invalidResponse }
         guard (200..<300).contains(http.statusCode) else { throw Self.error(status: http.statusCode, body: data) }
         return (data, http)
+    }
+
+    /// The answer came from the URL that was asked: same origin and path. The network may report the host in
+    /// lowercase, so the URLs are not compared as text.
+    private static func isSameEndpoint(_ answered: URL?, _ asked: URL) -> Bool {
+        guard let answered, RedirectGuard.isSameOrigin(answered, asked) else { return false }
+        return answered.path(percentEncoded: true) == asked.path(percentEncoded: true)
     }
 
     private static func error(status: Int, body: Data) -> OpenJournalAPIError {

@@ -36,6 +36,14 @@ final class AppModel {
     @ObservationIgnored private let config: AppConfig
     @ObservationIgnored private let storeDirectory: URL
     @ObservationIgnored private let makeAPI: @Sendable (URL, String) -> any JournalAPI
+    @ObservationIgnored private let endpoints: EndpointFactory
+    /// Pick the server's and Immich's home or away address. Made once from the stored addresses and pairing; the
+    /// Addresses sheet changes their home addresses.
+    @ObservationIgnored private(set) var serverSelector: EndpointSelector?
+    @ObservationIgnored private(set) var immichSelector: EndpointSelector?
+    @ObservationIgnored private var networkMonitor: NetworkMonitor?
+    /// Advanced on every network change and every return from the background: a home choice from before is dropped.
+    @ObservationIgnored let network: NetworkGeneration
     @ObservationIgnored private var store: LocalStore?
     @ObservationIgnored private var engine: SyncEngine?
     @ObservationIgnored private var wasBackgrounded = false
@@ -49,6 +57,8 @@ final class AppModel {
         config: AppConfig,
         storeDirectory: URL = AppModel.defaultStoreDirectory,
         makeAPI: @escaping @Sendable (URL, String) -> any JournalAPI = { OpenJournalClient(baseURL: $0, token: $1) },
+        endpoints: EndpointFactory = EndpointFactory(),
+        network: NetworkGeneration = NetworkGeneration(),
         now: @escaping () -> ContinuousClock.Instant = { ContinuousClock.now },
         notificationCenter: NotificationCenter = .default
     ) {
@@ -56,6 +66,8 @@ final class AppModel {
         self.config = config
         self.storeDirectory = storeDirectory
         self.makeAPI = makeAPI
+        self.endpoints = endpoints
+        self.network = network
         self.lock = AppLock(vault: vault, now: now)
         lock.lockAfter = Self.clampedLockAfter(config.lockAfter)
         route()
@@ -97,7 +109,8 @@ final class AppModel {
         }
         if let start {
             setupFlow = SetupFlow(
-                start: start, allowsNewJournal: !LocalStore.holdsData(in: storeDirectory), vault: vault, config: config)
+                start: start, allowsNewJournal: !LocalStore.holdsData(in: storeDirectory), vault: vault, config: config,
+                endpoints: endpoints, network: network)
             screen = .setup
         } else {
             setupFlow = nil
@@ -113,7 +126,8 @@ final class AppModel {
     }
 
     func beginRecovery() {
-        recoveryFlow = SetupFlow(start: .restore, allowsNewJournal: false, vault: vault, config: config)
+        recoveryFlow = SetupFlow(
+            start: .restore, allowsNewJournal: false, vault: vault, config: config, endpoints: endpoints, network: network)
     }
 
     func cancelRecovery() { recoveryFlow = nil }
@@ -178,6 +192,8 @@ final class AppModel {
             wasBackgrounded = true
             lock.didEnterBackground()
         case .active:
+            // The iPhone may be on another network now: no home choice from before the background is used.
+            if wasBackgrounded { network.advance() }
             lock.willEnterForeground()
             if lock.state == .locked, screen == .journal { lockNow() }
             if wasBackgrounded {
@@ -243,16 +259,69 @@ final class AppModel {
         lastSyncError = error is CancellationError ? nil : error
     }
 
+    // MARK: Network
+
+    /// Watches the network path (Wi-Fi joined or left, VPN up or down) for the life of the app. Each change drops the
+    /// home choices at once; the sync waits until the path settles.
+    func startNetworkMonitor() {
+        guard networkMonitor == nil else { return }
+        networkMonitor = NetworkMonitor(generation: network) { [weak self] in
+            self?.networkSettled()
+        }
+    }
+
+    /// The network changed: the home addresses must prove themselves again, and an open journal syncs on the
+    /// address that fits the new network.
+    func networkChanged() {
+        network.advance()
+        networkSettled()
+    }
+
+    /// After a network change: an open journal syncs (the next pick proves the home address again).
+    func networkSettled() {
+        guard repository != nil, lock.state == .unlocked else { return }
+        startSync()
+    }
+
+    /// The model for the Addresses sheet, or nil before setup is done.
+    func makeAddressesModel() -> AddressesModel? {
+        guard let server = try? selectorsIfNeeded(), let token = try? vault.secret(.deviceToken), !token.isEmpty
+        else { return nil }
+        let proof = endpoints.makeServerProof(config.deviceId ?? "", token)
+        let checks = AddressesModel.Checks(
+            serverAway: HealthProbe.openJournal(), serverHome: proof, immich: endpoints.immichPing)
+        // A sync after a save: the next pick proves the new address, and no stopped pull leaves "Offline" standing.
+        return AddressesModel(
+            config: config, server: server, immich: immichSelector, checks: checks,
+            onSaved: { [weak self] in self?.networkSettled() })
+    }
+
     // MARK: Helpers
+
+    /// Makes the selectors from the stored addresses and pairing. Returns the server's selector.
+    private func selectorsIfNeeded() throws -> EndpointSelector {
+        if let serverSelector { return serverSelector }
+        guard let url = config.serverURL, let token = try vault.secret(.deviceToken), !token.isEmpty else {
+            throw KeyVaultError.notFound
+        }
+        let server = endpoints.serverSelector(
+            away: url, home: config.serverHomeURL, deviceId: config.deviceId, token: token, network: network)
+        serverSelector = server
+        if let immichURL = config.immichURL {
+            immichSelector = endpoints.immichSelector(away: immichURL, home: config.immichHomeURL, server: server)
+        }
+        return server
+    }
 
     private func makeEngineIfNeeded() throws -> SyncEngine {
         if let engine { return engine }
-        guard let url = config.serverURL,
-            let token = (try vault.secret(.deviceToken)), !token.isEmpty
-        else { throw KeyVaultError.notFound }
+        guard let token = (try vault.secret(.deviceToken)), !token.isEmpty else { throw KeyVaultError.notFound }
+        let selector = try selectorsIfNeeded()
         try FileManager.default.createDirectory(at: storeDirectory, withIntermediateDirectories: true)
         let store = try LocalStore(directory: storeDirectory)
-        let engine = SyncEngine(api: makeAPI(url, token), store: store)
+        let makeAPI = self.makeAPI
+        let api = FailoverJournalAPI(selector: selector) { makeAPI($0, token) }
+        let engine = SyncEngine(api: api, store: store)
         self.store = store
         self.engine = engine
         return engine

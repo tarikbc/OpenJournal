@@ -84,6 +84,9 @@ private func occurrences(of needle: String, in text: String) -> Int {
         #expect(html.contains(#"value="""#) && html.contains("Not in Immich"))
         #expect(html.contains(#"data-decision="review""#))
         #expect(html.contains("decisions.json"))
+        // The header points to the one-click review.
+        let header = String(html[..<html.range(of: "</header>")!.lowerBound])
+        #expect(header.contains("<code>openjournal-migrate review --out &lt;this folder&gt;</code>"))
         // The empty entry has no section.
         #expect(!html.contains("2026-12-12.html"))
 

@@ -61,12 +61,13 @@ let dayString = "2026-12-11"
 
 func immich(
     _ id: String, at date: Date = base, type: String = "IMAGE", w: Int = 4000, h: Int = 3000,
-    duration: Int? = nil, trashed: Bool = false, noSize: Bool = false, motion: String? = nil
+    duration: Int? = nil, trashed: Bool = false, noSize: Bool = false, motion: String? = nil,
+    local: String? = nil
 ) -> ImmichAsset {
     let f = ISO8601DateFormatter()
     f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
     var json: [String: Any] = [
-        "id": id, "type": type, "localDateTime": f.string(from: date),
+        "id": id, "type": type, "localDateTime": local ?? f.string(from: date),
         "fileCreatedAt": f.string(from: date), "checksum": "x", "width": w, "height": h,
         "isTrashed": trashed,
     ]
@@ -142,6 +143,75 @@ func todaySource(_ a: [ImmichAsset]) -> FakeSource { FakeSource([dayString: a]) 
         #expect(c.timeTolerance == 2)
         #expect(c.aspectTolerance == 0.03)
         #expect(c.dayRadius == 1)
+        #expect(c.loneTimeAcceptDistance == 0.75)
+        #expect(Matcher.version == 4)
+    }
+
+    @Test func loneTimeMatchAboveLoneLimitGoesToReview() async throws {
+        var h = Harness()
+        let a = h.asset("a")
+        let local = "2026-12-11T09:00:00.000Z"
+        func run(_ d: Float, at date: Date = base) async throws -> MatchResult {
+            try await h.run(
+                [h.entry([a])], source: todaySource([immich("I1", at: date, local: local)]),
+                comparer: FakeComparer(["I1": d]), config: MatcherConfig())[0]
+        }
+        // Up to 0.75: linked automatically, as before.
+        let ok = try await run(0.70)
+        #expect(ok.status == .matched && ok.immichAssetId == "I1" && ok.method == .time)
+        #expect(ok.suggested == nil && ok.immichLocalDateTime == local)
+        let edge = try await run(0.75)
+        #expect(edge.status == .matched)
+        // 0.75 to 0.85: review, with the time candidate pre-selected.
+        let mid = try await run(0.80)
+        #expect(mid.status == .review && mid.immichAssetId == nil && mid.method == nil)
+        #expect(mid.candidates == ["I1"] && mid.suggested == "I1")
+        #expect(mid.distance == 0.80 && mid.timeDiff == 0)
+        #expect(mid.immichLocalDateTime == local)
+        // Above 0.85: review without a suggestion, as before.
+        let far = try await run(0.90)
+        #expect(far.status == .review && far.candidates == ["I1"] && far.suggested == nil)
+        #expect(far.immichLocalDateTime == nil)
+        // The same for a capture time shifted by whole hours, with a note.
+        let shifted = try await run(0.80, at: base.addingTimeInterval(3 * 3600))
+        #expect(shifted.status == .review && shifted.suggested == "I1")
+        #expect(shifted.note == "shifted time" && shifted.timeDiff == 3 * 3600)
+        let shiftedOk = try await run(0.70, at: base.addingTimeInterval(3 * 3600))
+        #expect(shiftedOk.status == .matched && shiftedOk.method == .timeShifted)
+    }
+
+    @Test func immichLocalDateTimeIsStored() async throws {
+        var h = Harness()
+        // A matched by time, b matched by picture, c in review with a suggestion, d in review
+        // without one, e unmatched.
+        let a = h.asset("a"), b = h.asset("b", date: nil), c = h.asset("c", date: nil)
+        let d = h.asset("d", date: nil), e = h.asset("e", date: nil)
+        let src = todaySource([
+            immich("T", local: "2026-12-11T23:30:00.000Z"),
+            immich("P", at: base.addingTimeInterval(600), local: "2026-12-10T22:10:00.000Z"),
+            immich("S", at: base.addingTimeInterval(1200), local: "2026-12-11T01:20:00.000Z"),
+            immich("R1", at: base.addingTimeInterval(1800), local: "2026-12-11T02:00:00.000Z"),
+            immich("R2", at: base.addingTimeInterval(2400), local: "2026-12-11T03:00:00.000Z"),
+        ])
+        let cmp = FakeComparer([
+            "a.heic|T": 0.3,
+            "b.heic|P": 0.3, "b.heic|S": 0.95, "b.heic|R1": 0.95, "b.heic|R2": 0.95, "b.heic|T": 0.95,
+            "c.heic|S": 0.55, "c.heic|P": 0.95, "c.heic|R1": 0.95, "c.heic|R2": 0.95, "c.heic|T": 0.95,
+            "d.heic|R1": 0.4, "d.heic|R2": 0.42, "d.heic|P": 0.95, "d.heic|S": 0.95, "d.heic|T": 0.95,
+            "e.heic|T": 0.99, "e.heic|P": 0.99, "e.heic|S": 0.99, "e.heic|R1": 0.99, "e.heic|R2": 0.99,
+        ])
+        let r = try await h.run(
+            [h.entry([a, b, c, d, e])], source: src, comparer: cmp, config: MatcherConfig())
+        #expect(r.map(\.status) == [.matched, .matched, .review, .review, .unmatched])
+        #expect(r[0].immichLocalDateTime == "2026-12-11T23:30:00.000Z")
+        #expect(r[1].immichLocalDateTime == "2026-12-10T22:10:00.000Z")
+        #expect(r[2].suggested == "S" && r[2].immichLocalDateTime == "2026-12-11T01:20:00.000Z")
+        #expect(r[3].suggested == nil && r[3].immichLocalDateTime == nil)
+        #expect(r[4].immichLocalDateTime == nil)
+        // Saved and read back with the result.
+        let out = tempFolder("oj-out")
+        try MatchStore.save(MatchFile(config: MatcherConfig(), results: r), out: out)
+        #expect(try MatchStore.load(out: out)?.results == r)
     }
 
     @Test func exactTimeIsMatched() async throws {

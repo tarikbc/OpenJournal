@@ -158,3 +158,26 @@ func TestCreateInviteClearsLockout(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestTokenHashForDevice(t *testing.T) {
+	st := openTemp(t)
+	now := time.Unix(1_800_000_000, 0)
+	code, _ := st.CreateInvite(now)
+	id, tok, err := st.RedeemInvite(code, "iPhone", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.TokenHashForDevice(id)
+	if err != nil || !bytes.Equal(got, codes.HashToken(tok)) {
+		t.Fatalf("hash %x, %v", got, err)
+	}
+	if _, err := st.TokenHashForDevice("00000000000000000000000000000000"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("unknown: %v", err)
+	}
+	if err := st.RevokeDevice(id, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.TokenHashForDevice(id); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("revoked: %v", err)
+	}
+}

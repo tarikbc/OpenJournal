@@ -15,7 +15,9 @@ struct OpenJournalApp: App {
         #if DEBUG
         if CommandLine.arguments.contains("-uitest-memory") { return AppModel.uitestMemory() }
         #endif
-        return AppModel(vault: KeychainVault(), config: AppConfig())
+        let model = AppModel(vault: KeychainVault(), config: AppConfig())
+        model.startNetworkMonitor()
+        return model
     }
 }
 

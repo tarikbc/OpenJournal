@@ -627,6 +627,34 @@ struct SyncEngineTests {
         }
     }
 
+    @Test func failoverForwardsPages() async throws {
+        try await withLab { lab in
+            for n in 0..<30 {
+                let id = UUID()
+                let blob = try EntryCipher.seal(.entry(makeEntry(id, "entry \(n)")), id: id, revision: 1, key: lab.key)
+                _ = try await lab.server.putEntry(id: id, revision: 1, blob: blob)
+            }
+            await lab.server.setPageSize(10)
+            let home = URL(string: "http://journal.local:8097")!
+            let selector = EndpointSelector(
+                away: URL(string: "https://journal.example.com")!, home: home, probe: { _ in true })
+            let server = lab.server
+            let a = try lab.device(api: FailoverJournalAPI(selector: selector) { _ in server })
+            let before = await a.store.generation
+
+            let report = try await a.engine.sync(key: lab.key)
+
+            // Through the failover wrapper the engine still gets three pages: three commits, each with its page's
+            // changes and cursor, all from the home address.
+            #expect(report.pulled == 30)
+            #expect(await a.store.generation - before == 3)
+            #expect(await a.store.ids().count == 30)
+            #expect(await a.store.cursor == 30)
+            #expect(await a.store.feedId == lab.server.feedId)
+            #expect(await selector.lastChoice == home)
+        }
+    }
+
     // MARK: Other rules
 
     @Test func sameRevisionDifferentBlobKeepsBoth() async throws {
@@ -1040,10 +1068,20 @@ actor CallLog: JournalAPI {
     /// Every put of `id` throws `error` without reaching the server.
     func refusePuts(of id: UUID, with error: OpenJournalAPIError) { refusals[id] = error }
 
-    func allChanges(since: Int64) async throws -> (changes: [Change], cursor: Int64, feedId: String) {
+    func allChanges(since: Int64, beforeNextPage: @Sendable () async throws -> Void) async throws
+        -> (changes: [Change], cursor: Int64, feedId: String)
+    {
         begin("pull")
         defer { inFlight -= 1 }
-        return try await inner.allChanges(since: since)
+        return try await inner.allChanges(since: since, beforeNextPage: beforeNextPage)
+    }
+
+    func changePages(since: Int64, beforeNextPage: @Sendable () async throws -> Void) async throws
+        -> (pages: [ChangesPage], feedId: String)
+    {
+        begin("pull")
+        defer { inFlight -= 1 }
+        return try await inner.changePages(since: since, beforeNextPage: beforeNextPage)
     }
 
     func putEntry(id: UUID, revision: UInt64, blob: Data) async throws -> PutResult {
@@ -1116,13 +1154,26 @@ private actor HoldPullAPI: JournalAPI {
         self.release = release
     }
 
-    func allChanges(since: Int64) async throws -> (changes: [Change], cursor: Int64, feedId: String) {
+    func allChanges(since: Int64, beforeNextPage: @Sendable () async throws -> Void) async throws
+        -> (changes: [Change], cursor: Int64, feedId: String)
+    {
+        await holdFirstPull()
+        return try await inner.allChanges(since: since, beforeNextPage: beforeNextPage)
+    }
+
+    func changePages(since: Int64, beforeNextPage: @Sendable () async throws -> Void) async throws
+        -> (pages: [ChangesPage], feedId: String)
+    {
+        await holdFirstPull()
+        return try await inner.changePages(since: since, beforeNextPage: beforeNextPage)
+    }
+
+    private func holdFirstPull() async {
         if !held {
             held = true
             await entered.open()
             await release.wait()
         }
-        return try await inner.allChanges(since: since)
     }
 
     func putEntry(id: UUID, revision: UInt64, blob: Data) async throws -> PutResult {

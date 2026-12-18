@@ -4,9 +4,16 @@ services:
     restart: unless-stopped
     mem_limit: 128m
     ports:
-      # The server speaks plain HTTP. It must sit behind a TLS proxy (for example Caddy or nginx):
-      # publish it on localhost only and never on a LAN or the internet without TLS in front.
+      # The server speaks plain HTTP. For the away address it must sit behind a TLS proxy (for example Caddy or
+      # nginx): publish it on localhost only and never on the internet without TLS in front.
       - "127.0.0.1:8096:8096"
+      # Optional home address on your LAN, in plain HTTP (for example http://yourserver.local:8097). The app sends
+      # its token there only after the server proves it knows that token (POST /v1/proof, spec/FORMAT.md), so plain
+      # HTTP on the LAN is allowed only together with the proof. Never publish this port on the internet. Any proxy in
+      # front of either port must pass the Host header unchanged: the proof is bound to it.
+      # Replace <LAN-IP> with the server's own address on your LAN (for example 192.168.1.10), so the port is
+      # published on that interface only and not on every interface of the host.
+      # - "<LAN-IP>:8097:8096"
     volumes:
       # The image runs as the nonroot user (uid 65532). Before the first start:
       #   mkdir -p data && sudo chown 65532:65532 data

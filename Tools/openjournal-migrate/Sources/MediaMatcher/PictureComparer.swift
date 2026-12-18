@@ -220,7 +220,8 @@ public actor VisionComparer: PictureComparer {
         let outcome: Result<(Data, URLResponse), Error>
         do {
             outcome = .success(
-                try await session.data(for: client.thumbnailRequest(id: id, size: .thumbnail)))
+                try await session.data(
+                    for: client.thumbnailRequest(id: id, size: .thumbnail), delegate: RedirectGuard.sameOrigin))
         } catch {
             outcome = .failure(error)
         }
