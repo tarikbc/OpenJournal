@@ -152,6 +152,12 @@ The Apple Journal import (`openjournal-migrate import`) writes ordinary version 
 - Places from maps have `source` `migration`. Workouts, activities, music, contacts and states of mind become `extras`
   of kind `workout`, `activity`, `music`, `contact` and `mood`, with a one-line `text`. Audio becomes attachments of kind `audio`.
 
+### Places from Google location history
+
+`openjournal-migrate places` adds `Place`s with `source` `migration` (no new value) to entries that have no places.
+It changes only `places`, and `updatedAt` as any edit does; `createdAt`, `day`, `source`, title, body and media stay
+the same.
+
 ### Deleted
 
 A delete is a new revision whose payload is a tombstone:

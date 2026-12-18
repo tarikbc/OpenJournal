@@ -6,6 +6,7 @@ import OpenJournalCore
 // openjournal-migrate match: finds each journal photo and video in Immich.
 // openjournal-migrate review: see ReviewCommand.swift.
 // openjournal-migrate import: see ImportCommand.swift.
+// openjournal-migrate places: see PlacesCommand.swift.
 // Reads the export and Immich (searches and thumbnails only); writes only to --out.
 // Prints counts only: never titles, text, file names or Immich ids.
 
@@ -43,6 +44,9 @@ if CommandLine.arguments.dropFirst().first == "review" {
 }
 if CommandLine.arguments.dropFirst().first == "import" {
     await ImportCommand.run(Array(CommandLine.arguments.dropFirst()))
+}
+if CommandLine.arguments.dropFirst().first == "places" {
+    await PlacesCommand.run(Array(CommandLine.arguments.dropFirst()))
 }
 
 let options: MatchOptions

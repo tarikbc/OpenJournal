@@ -7,4 +7,4 @@ OpenJournal is an end-to-end encrypted journal. A Go server stores only encrypte
 - `server/` — the Go server (stores encrypted entries only).
 - `Packages/OpenJournalCore/` — the Swift package: model, encryption, sync, and the Immich and server clients.
 - `App/` — the iPhone app (iOS 26+). Build it yourself in Xcode; see `App/Config/Local.xcconfig.example` for your team ID.
-- `Tools/openjournal-migrate/` — a Mac tool for moving from Apple Journal. Today it matches the photos and videos of an Apple Journal export to your Immich library and writes a review page; importing the entries comes in a later version. See its [README](Tools/openjournal-migrate/README.md).
+- `Tools/openjournal-migrate/` — a Mac tool for moving from Apple Journal. It matches the photos and videos of an Apple Journal export to your Immich library, lets you review the matches, imports the entries to your server, and adds places from Google location history. See its [README](Tools/openjournal-migrate/README.md).

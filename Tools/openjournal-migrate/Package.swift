@@ -8,6 +8,7 @@ let package = Package(
         .library(name: "AppleJournalExport", targets: ["AppleJournalExport"]),
         .library(name: "MediaMatcher", targets: ["MediaMatcher"]),
         .library(name: "JournalImport", targets: ["JournalImport"]),
+        .library(name: "TimelinePlaces", targets: ["TimelinePlaces"]),
         .executable(name: "openjournal-migrate", targets: ["openjournal-migrate"]),
     ],
     dependencies: [
@@ -27,10 +28,16 @@ let package = Package(
                 "AppleJournalExport", "MediaMatcher",
                 .product(name: "OpenJournalCore", package: "OpenJournalCore"),
             ]),
+        .target(
+            name: "TimelinePlaces",
+            dependencies: [
+                "JournalImport", "MediaMatcher",
+                .product(name: "OpenJournalCore", package: "OpenJournalCore"),
+            ]),
         .executableTarget(
             name: "openjournal-migrate",
             dependencies: [
-                "AppleJournalExport", "MediaMatcher", "JournalImport",
+                "AppleJournalExport", "MediaMatcher", "JournalImport", "TimelinePlaces",
                 .product(name: "OpenJournalCore", package: "OpenJournalCore"),
             ]),
         .testTarget(
@@ -44,6 +51,12 @@ let package = Package(
             name: "MediaMatcherTests",
             dependencies: [
                 "MediaMatcher", "AppleJournalExport",
+                .product(name: "OpenJournalCore", package: "OpenJournalCore"),
+            ]),
+        .testTarget(
+            name: "TimelinePlacesTests",
+            dependencies: [
+                "TimelinePlaces", "JournalImport", "MediaMatcher",
                 .product(name: "OpenJournalCore", package: "OpenJournalCore"),
             ]),
         .testTarget(

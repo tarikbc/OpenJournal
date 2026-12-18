@@ -23,8 +23,9 @@ public struct MatchOptions: Sendable {
         Usage: openjournal-migrate match --export <folder> --immich <https url> --out <folder> [--limit <entries>]
                openjournal-migrate review --out <folder> [--export <folder>] [--immich <url>] [--no-open]
                openjournal-migrate import --out <folder> [--commit --server <url> [--invite <code>]] [...]
+               openjournal-migrate places --timeline <file> [--timeline <file>…] --server <url> [--invite <code>] [--commit]
         The Immich API key comes from the IMMICH_API_KEY environment variable.
-        Run openjournal-migrate import --help for the options of import.
+        Run openjournal-migrate import --help or openjournal-migrate places --help for the options of each.
         """
 
     public static func parse(_ arguments: [String], environment: [String: String]) throws -> MatchOptions {

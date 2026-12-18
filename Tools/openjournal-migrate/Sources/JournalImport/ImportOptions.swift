@@ -209,7 +209,7 @@ public struct ImportOptions: Sendable, CustomStringConvertible, CustomDebugStrin
 
     /// An invite code as `openjournal invite` makes it: 8 Crockford Base32 characters, in any case;
     /// "-" and spaces are ignored (as the server ignores them).
-    static func isInviteCode(_ text: String) -> Bool {
+    public static func isInviteCode(_ text: String) -> Bool {
         let code = text.uppercased().filter { $0 != "-" && $0 != " " }
         return code.count == 8 && code.allSatisfy { inviteAlphabet.contains($0) }
     }

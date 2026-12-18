@@ -309,17 +309,30 @@ private struct LiveMedia {
         return try #require(try json(data)["items"] as? [[String: Any]])
     }
 
-    /// Sends `text` over a new TCP connection and returns everything the server sends back.
+    /// Sends `text` over a new TCP connection and returns everything the server sends back: up to
+    /// the end of the answer, or what came before the connection failed, waited or was cancelled
+    /// (at the latest after 30 s).
     func raw(_ text: String) async -> String {
         let connection = NWConnection(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!, using: .tcp)
-        connection.start(queue: DispatchQueue(label: "raw-media-client"))
+        let queue = DispatchQueue(label: "raw-media-client")
+        let received = Bytes()
         let bytes = await withCheckedContinuation { (c: CheckedContinuation<Data, Never>) in
+            @Sendable func finish() {
+                if received.finish() { c.resume(returning: received.data) }
+            }
+            connection.stateUpdateHandler = { state in
+                switch state {
+                case .failed, .waiting, .cancelled: finish()
+                default: break
+                }
+            }
+            connection.start(queue: queue)
+            queue.asyncAfter(deadline: .now() + 30) { connection.cancel() }
             connection.send(content: Data(text.utf8), completion: .contentProcessed { _ in })
-            let received = Bytes()
             @Sendable func read() {
                 connection.receive(minimumIncompleteLength: 1, maximumLength: 1 << 20) { data, _, done, error in
                     if let data { received.append(data) }
-                    if done || error != nil { c.resume(returning: received.data) } else { read() }
+                    if done || error != nil { finish() } else { read() }
                 }
             }
             read()
@@ -336,11 +349,19 @@ private struct LiveMedia {
 private final class Bytes: @unchecked Sendable {
     private let lock = NSLock()
     private var bytes = Data()
+    private var finished = false
     func append(_ d: Data) { lock.withLock { bytes.append(d) } }
     var data: Data { lock.withLock { bytes } }
+    /// True the first time only: the answer is resumed once.
+    func finish() -> Bool {
+        lock.withLock {
+            defer { finished = true }
+            return !finished
+        }
+    }
 }
 
-@Suite(.serialized) struct ReviewMediaServerTests {
+@Suite(.serialized, .timeLimit(.minutes(2))) struct ReviewMediaServerTests {
     @Test func theJournalVideoAnswersRanges() async throws {
         let live = try await LiveMedia()
         defer { live.server.stop() }
