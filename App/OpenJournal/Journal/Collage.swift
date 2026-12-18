@@ -93,6 +93,27 @@ struct CollageView: View {
     /// Opens the viewer at a media index. Nil: the cells are not buttons (the whole card is).
     var open: ((Int) -> Void)?
 
+    @Environment(\.displayScale) private var displayScale
+
+    /// What a cell loads: in the reading view every cell loads Immich's preview (as the viewer does); on a card the
+    /// large cell loads the preview scaled down to the cell's pixels, and the small cells load thumbnails.
+    struct Picture: Equatable, Sendable {
+        let size: ImmichMediaSize
+        let fill: PixelSize?
+    }
+
+    static func picture(style: CollageStyle, isLarge: Bool, cell: CGSize, scale: CGFloat) -> Picture {
+        switch style {
+        case .edge:
+            return Picture(size: .preview, fill: nil)
+        case .card:
+            guard isLarge, let fill = PixelSize(points: cell, scale: scale) else {
+                return Picture(size: .thumbnail, fill: nil)
+            }
+            return Picture(size: .preview, fill: fill)
+        }
+    }
+
     var body: some View {
         GeometryReader { proxy in
             let width = proxy.size.width
@@ -102,24 +123,39 @@ struct CollageView: View {
             case .none:
                 EmptyView()
             case .single:
-                cell(at: 0, corners: corners(top: true, leading: true, trailing: true), atTop: true)
-                    .frame(width: width, height: height)
+                cell(
+                    at: 0, corners: corners(top: true, leading: true, trailing: true), atTop: true,
+                    size: CGSize(width: width, height: height)
+                )
+                .frame(width: width, height: height)
             case .pair, .trio:
                 let large = ((width - gap) * 2 / 3).rounded()
                 let side = width - gap - large
                 HStack(spacing: gap) {
-                    cell(at: 0, corners: corners(top: true, leading: true, trailing: false), atTop: true)
-                        .frame(width: large, height: height)
+                    cell(
+                        at: 0, corners: corners(top: true, leading: true, trailing: false), atTop: true,
+                        size: CGSize(width: large, height: height)
+                    )
+                    .frame(width: large, height: height)
                     if layout.shape == .pair {
-                        cell(at: 1, corners: corners(top: true, leading: false, trailing: true), atTop: true)
-                            .frame(width: side, height: height)
+                        cell(
+                            at: 1, corners: corners(top: true, leading: false, trailing: true), atTop: true,
+                            size: CGSize(width: side, height: height)
+                        )
+                        .frame(width: side, height: height)
                     } else {
                         let top = ((height - gap) / 2).rounded()
                         VStack(spacing: gap) {
-                            cell(at: 1, corners: corners(top: true, leading: false, trailing: true), atTop: true)
-                                .frame(width: side, height: top)
-                            cell(at: 2, corners: corners(top: false, leading: false, trailing: true), atTop: false)
-                                .frame(width: side, height: height - gap - top)
+                            cell(
+                                at: 1, corners: corners(top: true, leading: false, trailing: true), atTop: true,
+                                size: CGSize(width: side, height: top)
+                            )
+                            .frame(width: side, height: top)
+                            cell(
+                                at: 2, corners: corners(top: false, leading: false, trailing: true), atTop: false,
+                                size: CGSize(width: side, height: height - gap - top)
+                            )
+                            .frame(width: side, height: height - gap - top)
                         }
                     }
                 }
@@ -138,7 +174,9 @@ struct CollageView: View {
             bottomTrailingRadius: inner, topTrailingRadius: top && trailing ? outer : inner, style: .continuous)
     }
 
-    @ViewBuilder private func cell(at position: Int, corners: UnevenRoundedRectangle, atTop: Bool) -> some View {
+    @ViewBuilder private func cell(
+        at position: Int, corners: UnevenRoundedRectangle, atTop: Bool, size: CGSize
+    ) -> some View {
         if layout.cells.indices.contains(position) {
             switch layout.cells[position] {
             case .map:
@@ -149,7 +187,9 @@ struct CollageView: View {
                 }
             case .media(let index, let more):
                 if media.indices.contains(index) {
-                    mediaCell(index: index, more: more, isLarge: position == 0, inset: atTop ? topInset : 0)
+                    mediaCell(
+                        index: index, more: more, inset: atTop ? topInset : 0,
+                        picture: Self.picture(style: style, isLarge: position == 0, cell: size, scale: displayScale))
                         .clipShape(corners)
                         .contentShape(corners)
                 }
@@ -157,11 +197,9 @@ struct CollageView: View {
         }
     }
 
-    @ViewBuilder private func mediaCell(index: Int, more: Int, isLarge: Bool, inset: CGFloat) -> some View {
+    @ViewBuilder private func mediaCell(index: Int, more: Int, inset: CGFloat, picture request: Picture) -> some View {
         let ref = media[index]
-        // Thumbnails everywhere, except the reading view's large cell, which is as big as a preview.
-        let size: ImmichMediaSize = style == .edge && isLarge ? .preview : .thumbnail
-        let picture = MediaImageView(ref: ref, size: size)
+        let picture = MediaImageView(ref: ref, size: request.size, fill: request.fill)
             .overlay {
                 if ref.type == .video { PlayBadge(large: style == .edge).padding(.top, inset) }
             }
@@ -247,14 +285,18 @@ struct MapTile: View {
     @Environment(\.mapSnapshots) private var snapshots
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.displayScale) private var displayScale
-    @State private var image: UIImage?
+    /// The picture loaded for a key (the key changes with the size or the appearance).
+    @State private var loaded: (key: MapSnapshots.Key, image: UIImage)?
+
+    /// How long a tile waits before it asks Apple Maps: a card that scrolls past quickly asks nothing.
+    static let startDelay: Duration = .milliseconds(150)
 
     var body: some View {
         GeometryReader { proxy in
             let key = MapSnapshots.Key(
                 point: point, width: Int(proxy.size.width.rounded()), height: Int(proxy.size.height.rounded()),
                 dark: colorScheme == .dark, scale: displayScale)
-            let shown = image ?? snapshots?.cached(key)
+            let shown = loaded.flatMap { $0.key == key ? $0.image : nil } ?? snapshots?.cached(key)
             ZStack {
                 MapBackground()
                 if let shown {
@@ -271,8 +313,10 @@ struct MapTile: View {
             }
             .frame(width: proxy.size.width, height: proxy.size.height)
             .task(id: key) {
-                guard let snapshots, key.width > 0, key.height > 0 else { return }
-                image = await snapshots.snapshot(key)
+                guard let snapshots, key.width > 0, key.height > 0,
+                    let image = await snapshots.snapshot(key, after: Self.startDelay)
+                else { return }
+                loaded = (key, image)
             }
         }
         .clipped()
@@ -304,7 +348,8 @@ private struct MapBackground: View {
 }
 
 /// Map pictures for the map tiles, in memory only (never on disk), emptied on every lock: a picture shows where an
-/// entry was written. One snapshot per point, size and appearance.
+/// entry was written. One snapshot per point, size and appearance. The least recently used pictures go above
+/// `capacity` decoded bytes (the imported journal has hundreds of places).
 @MainActor
 final class MapSnapshots {
     struct Key: Hashable, Sendable {
@@ -313,34 +358,50 @@ final class MapSnapshots {
         var height: Int
         var dark: Bool
         var scale: CGFloat
-
-        fileprivate var name: NSString {
-            "\(point.latitude),\(point.longitude),\(width)x\(height),\(dark),\(scale)" as NSString
-        }
     }
 
-    private let cache = NSCache<NSString, UIImage>()
+    static let defaultCapacity = 32 * 1024 * 1024
+
+    /// Decoded bytes kept at most.
+    let capacity: Int
+    private var index = LRUIndex<Key>()
+    private var images: [Key: UIImage] = [:]
     /// Advanced by `clear()`: a snapshot that started before is not kept.
     private var generation = 0
     private let makeImage: @MainActor (Key) async -> UIImage?
 
     /// `makeImage` draws the map for a key; the default asks Apple Maps.
-    init(countLimit: Int = 120, makeImage: (@MainActor (Key) async -> UIImage?)? = nil) {
-        cache.countLimit = countLimit
+    init(capacity: Int = MapSnapshots.defaultCapacity, makeImage: (@MainActor (Key) async -> UIImage?)? = nil) {
+        self.capacity = capacity
         self.makeImage = makeImage ?? { await MapSnapshots.appleMap($0) }
     }
 
+    /// The decoded bytes kept now.
+    var totalCost: Int { index.totalCost }
+
     func cached(_ key: Key) -> UIImage? {
-        cache.object(forKey: key.name)
+        guard let image = images[key] else { return nil }
+        index.touch(key)
+        return image
     }
 
     func store(_ image: UIImage, for key: Key) {
-        cache.setObject(image, forKey: key.name)
+        let cost = ThumbnailStore.cost(of: image)
+        guard cost <= capacity else { return }
+        images[key] = image
+        index.insert(key, cost: cost)
+        for old in index.evict(toFit: capacity) { images[old] = nil }
     }
 
-    /// The cached picture, or a new one from Apple Maps (nil when it fails or the task is cancelled).
-    func snapshot(_ key: Key) async -> UIImage? {
+    /// The cached picture, or a new one from Apple Maps after waiting `delay` (nil when it fails, or when the task is
+    /// cancelled: then, during the wait, nothing is asked).
+    func snapshot(_ key: Key, after delay: Duration = .zero) async -> UIImage? {
         if let image = cached(key) { return image }
+        if delay > .zero {
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled else { return nil }
+            if let image = cached(key) { return image }
+        }
         let started = generation
         guard let image = await makeImage(key), !Task.isCancelled, generation == started else { return nil }
         store(image, for: key)
@@ -349,7 +410,8 @@ final class MapSnapshots {
 
     func clear() {
         generation += 1
-        cache.removeAllObjects()
+        images = [:]
+        index.removeAll()
     }
 
     /// A snapshot about 700 m across, without points of interest.

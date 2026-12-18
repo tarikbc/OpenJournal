@@ -11,6 +11,10 @@ protocol MediaLoading: Sendable {
     func storedImage(id: String, size: ImmichMediaSize) async -> UIImage?
     /// The picture from memory, disk, or Immich.
     func image(id: String, size: ImmichMediaSize) async throws -> UIImage
+    /// As `cachedImage(id:size:)`, for the picture scaled down to fill a cell (`fill` nil: the whole picture).
+    func cachedImage(id: String, size: ImmichMediaSize, fill: PixelSize?) -> UIImage?
+    /// As `image(id:size:)`, scaled down to fill a cell (`fill` nil: the whole picture).
+    func image(id: String, size: ImmichMediaSize, fill: PixelSize?) async throws -> UIImage
     /// True when Immich has the asset. False when Immich says it does not (404), or the asset is in Immich's trash.
     /// Throws when Immich cannot answer (offline, refused key): that is never "missing".
     func exists(id: String) async throws -> Bool
@@ -21,6 +25,15 @@ protocol MediaLoading: Sendable {
 }
 
 extension MediaLoading {
+    /// A loader that cannot scale down gives the whole picture.
+    func cachedImage(id: String, size: ImmichMediaSize, fill: PixelSize?) -> UIImage? {
+        cachedImage(id: id, size: size)
+    }
+
+    func image(id: String, size: ImmichMediaSize, fill: PixelSize?) async throws -> UIImage {
+        try await image(id: id, size: size)
+    }
+
     /// A player item for the video of the asset. The key travels in a header, never in the URL.
     @MainActor func playerItem(id: String) async throws -> AVPlayerItem {
         AVPlayerItem(asset: try await playbackAsset(id: id))
@@ -73,7 +86,11 @@ actor ImmichMedia: MediaLoading {
     // MARK: Pictures
 
     nonisolated func cachedImage(id: String, size: ImmichMediaSize) -> UIImage? {
-        store.memoryImage(for: ThumbnailKey(assetId: id, size: size))
+        cachedImage(id: id, size: size, fill: nil)
+    }
+
+    nonisolated func cachedImage(id: String, size: ImmichMediaSize, fill: PixelSize?) -> UIImage? {
+        store.memoryImage(for: ThumbnailKey(assetId: id, size: size, fill: fill))
     }
 
     func storedImage(id: String, size: ImmichMediaSize) async -> UIImage? {
@@ -91,8 +108,14 @@ actor ImmichMedia: MediaLoading {
     }
 
     func image(id: String, size: ImmichMediaSize) async throws -> UIImage {
+        try await image(id: id, size: size, fill: nil)
+    }
+
+    /// The picture at `size`, decoded whole (`fill` nil) or scaled down to fill a cell. Immich's file is fetched and
+    /// kept on disk once per size; each cell size keeps its own smaller picture in memory.
+    func image(id: String, size: ImmichMediaSize, fill: PixelSize?) async throws -> UIImage {
         guard Self.isAssetId(id) else { throw ImmichMediaError.notAnAssetId }
-        let key = ThumbnailKey(assetId: id, size: size)
+        let key = ThumbnailKey(assetId: id, size: size, fill: fill)
         if let image = await store.image(for: key) { return image }
         let generation = store.generation
         let session = session

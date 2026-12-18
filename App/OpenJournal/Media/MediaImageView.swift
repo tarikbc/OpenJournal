@@ -6,6 +6,15 @@ import UIKit
 /// The library code (plan 2b-1 Task 3) provides it through `\.pendingPhotoLoader`.
 protocol PendingPhotoLoading: Sendable {
     func image(for photo: PendingPhoto, size: ImmichMediaSize) async -> UIImage?
+    /// The picture scaled to just fill a cell of `fill` pixels.
+    func image(for photo: PendingPhoto, fill: PixelSize) async -> UIImage?
+}
+
+extension PendingPhotoLoading {
+    /// A loader that cannot scale gives its large picture.
+    func image(for photo: PendingPhoto, fill: PixelSize) async -> UIImage? {
+        await image(for: photo, size: .preview)
+    }
 }
 
 extension EnvironmentValues {
@@ -56,23 +65,29 @@ final class MediaImageModel {
 
     let ref: MediaRef
     let size: ImmichMediaSize
+    /// Nil: the whole picture. Otherwise the picture is scaled down to just fill a cell of this many pixels.
+    let fill: PixelSize?
     private(set) var state: State
     @ObservationIgnored private let media: (any MediaLoading)?
     @ObservationIgnored private let library: (any PendingPhotoLoading)?
 
     init(
-        ref: MediaRef, size: ImmichMediaSize, media: (any MediaLoading)?, library: (any PendingPhotoLoading)? = nil
+        ref: MediaRef, size: ImmichMediaSize, fill: PixelSize? = nil, media: (any MediaLoading)?,
+        library: (any PendingPhotoLoading)? = nil
     ) {
         self.ref = ref
         self.size = size
+        self.fill = fill
         self.media = media
         self.library = library
-        state = Self.initialState(ref: ref, size: size, media: media)
+        state = Self.initialState(ref: ref, size: size, fill: fill, media: media)
     }
 
     /// A picture that is in memory shows at once, with no loading frame.
-    static func initialState(ref: MediaRef, size: ImmichMediaSize, media: (any MediaLoading)?) -> State {
-        guard case .immich(let id) = ref.link, let image = media?.cachedImage(id: id, size: size) else {
+    static func initialState(
+        ref: MediaRef, size: ImmichMediaSize, fill: PixelSize? = nil, media: (any MediaLoading)?
+    ) -> State {
+        guard case .immich(let id) = ref.link, let image = media?.cachedImage(id: id, size: size, fill: fill) else {
             return .loading
         }
         return .image(image)
@@ -92,7 +107,7 @@ final class MediaImageModel {
             return
         }
         do {
-            state = .image(try await media.image(id: id, size: size))
+            state = .image(try await media.image(id: id, size: size, fill: fill))
         } catch {
             guard let failure = await MediaFailure.classify(error, id: id, media: media), !Task.isCancelled else {
                 return
@@ -110,7 +125,13 @@ final class MediaImageModel {
     }
 
     private func loadPending(_ photo: PendingPhoto) async {
-        guard let library, let image = await library.image(for: photo, size: size) else {
+        let picture: UIImage?
+        if let library, let fill {
+            picture = await library.image(for: photo, fill: fill)
+        } else {
+            picture = await library?.image(for: photo, size: size)
+        }
+        guard let image = picture else {
             if !Task.isCancelled { state = .onIPhone }
             return
         }
@@ -125,6 +146,8 @@ struct MediaImageView: View {
     let ref: MediaRef
     var size: ImmichMediaSize = .thumbnail
     var contentMode: ContentMode = .fill
+    /// The cell's size in pixels, to decode the picture scaled down to fill it. Nil: the whole picture.
+    var fill: PixelSize? = nil
 
     @Environment(\.mediaLoader) private var media
     @Environment(\.pendingPhotoLoader) private var library
@@ -133,14 +156,15 @@ struct MediaImageView: View {
     private struct LoadKey: Equatable {
         let ref: MediaRef
         let size: ImmichMediaSize
+        let fill: PixelSize?
         let hasMedia: Bool
         let hasLibrary: Bool
     }
 
     var body: some View {
         // A view that gets another link keeps its old model until the task runs: never show the old picture.
-        let current = model.flatMap { $0.ref == ref && $0.size == size ? $0 : nil }
-        let state = current?.state ?? MediaImageModel.initialState(ref: ref, size: size, media: media)
+        let current = model.flatMap { $0.ref == ref && $0.size == size && $0.fill == fill ? $0 : nil }
+        let state = current?.state ?? MediaImageModel.initialState(ref: ref, size: size, fill: fill, media: media)
         Color.clear
             .overlay { content(state) }
             .clipped()
@@ -148,8 +172,8 @@ struct MediaImageView: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(Self.accessibilityLabel(ref: ref, state: state))
             .accessibilityAddTraits(.isImage)
-            .task(id: LoadKey(ref: ref, size: size, hasMedia: media != nil, hasLibrary: library != nil)) {
-                let model = MediaImageModel(ref: ref, size: size, media: media, library: library)
+            .task(id: LoadKey(ref: ref, size: size, fill: fill, hasMedia: media != nil, hasLibrary: library != nil)) {
+                let model = MediaImageModel(ref: ref, size: size, fill: fill, media: media, library: library)
                 self.model = model
                 await model.load()
             }

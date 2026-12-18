@@ -491,6 +491,17 @@ actor LibraryPhotos: PendingPhotoLoading {
         await image(localIdentifier: photo.localIdentifier, size: size)
     }
 
+    /// The picture of a photo still only on this iPhone, just big enough to fill a cell of `fill` pixels (at most the
+    /// preview size). The photo's own size says how big; either orientation is covered.
+    nonisolated func image(for photo: PendingPhoto, fill: PixelSize) async -> UIImage? {
+        guard library.access().canRead else { return nil }
+        let longSide = max(
+            fill.longSideToFill(sourceWidth: photo.pixelWidth, sourceHeight: photo.pixelHeight),
+            fill.longSideToFill(sourceWidth: photo.pixelHeight, sourceHeight: photo.pixelWidth))
+        let maxPixelSize = min(CGFloat(longSide), Self.maxPixelSize(.preview))
+        return await library.image(localIdentifier: photo.localIdentifier, maxPixelSize: maxPixelSize)
+    }
+
     /// The picture of a library photo or video (for example an "On iPhone" cell of Today's photos). Never asks for
     /// access.
     nonisolated func image(localIdentifier: String, size: ImmichMediaSize) async -> UIImage? {

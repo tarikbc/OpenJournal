@@ -365,6 +365,139 @@ struct TimelineTests {
     }
 }
 
+// MARK: Fix round 1: picture sizes and the map cache
+
+extension TimelineTests {
+    /// The reading view loads Immich's preview in every cell; a card's large cell loads the preview scaled down to the
+    /// cell's pixels; a card's small cells load thumbnails.
+    @Test func cellPictureSizes() throws {
+        let large = CGSize(width: 234, height: 180)
+        let small = CGSize(width: 117, height: 88)
+        let edgeLarge = CollageView.picture(style: .edge, isLarge: true, cell: CGSize(width: 268, height: 380), scale: 3)
+        let edgeSmall = CollageView.picture(style: .edge, isLarge: false, cell: small, scale: 3)
+        #expect(edgeLarge == CollageView.Picture(size: .preview, fill: nil))
+        #expect(edgeSmall == CollageView.Picture(size: .preview, fill: nil))
+        #expect(
+            CollageView.picture(style: .card, isLarge: true, cell: large, scale: 3)
+                == CollageView.Picture(size: .preview, fill: PixelSize(width: 702, height: 540)))
+        #expect(
+            CollageView.picture(style: .card, isLarge: true, cell: CGSize(width: 233.4, height: 180), scale: 2)
+                == CollageView.Picture(size: .preview, fill: PixelSize(width: 467, height: 360)))
+        #expect(
+            CollageView.picture(style: .card, isLarge: false, cell: small, scale: 3)
+                == CollageView.Picture(size: .thumbnail, fill: nil))
+        // Before layout (no size yet) a card cell never asks for a whole preview.
+        #expect(
+            CollageView.picture(style: .card, isLarge: true, cell: .zero, scale: 3)
+                == CollageView.Picture(size: .thumbnail, fill: nil))
+        #expect(PixelSize(points: .zero, scale: 3) == nil)
+    }
+
+    /// A picture decoded for a cell is just big enough to fill it, never larger than the cell needs and never larger
+    /// than the picture itself; the memory never keeps the whole preview for a card.
+    @Test func scaledDecodeNeverExceedsTheCell() async throws {
+        func pixels(_ image: UIImage) -> CGSize {
+            CGSize(width: image.size.width * image.scale, height: image.size.height * image.scale)
+        }
+        let cell = PixelSize(width: 300, height: 200)
+        let wide = TestPictures.png(width: 2000, height: 1500)
+        let wideImage = try #require(ThumbnailStore.decode(wide, fill: cell))
+        #expect(pixels(wideImage).width <= 300 && pixels(wideImage).height <= 225)
+        #expect(pixels(wideImage).width >= 300 && pixels(wideImage).height >= 200)
+        #expect(cell.longSideToFill(sourceWidth: 2000, sourceHeight: 1500) == 300)
+
+        let tall = TestPictures.png(width: 1500, height: 2000)
+        let tallImage = try #require(ThumbnailStore.decode(tall, fill: cell))
+        #expect(max(pixels(tallImage).width, pixels(tallImage).height) <= 400)
+        #expect(pixels(tallImage).width >= 300)
+
+        // Smaller than the cell: never scaled up.
+        let tiny = try #require(ThumbnailStore.decode(TestPictures.png(width: 120, height: 90), fill: cell))
+        #expect(pixels(tiny) == CGSize(width: 120, height: 90))
+        #expect(cell.longSideToFill(sourceWidth: 120, sourceHeight: 90) == 120)
+        #expect(ThumbnailStore.decode(Data("not a picture".utf8), fill: cell) == nil)
+
+        // Through the media layer: Immich's preview file is kept on disk once; the memory keeps only the picture for
+        // the cell, and no whole preview.
+        let folder = TemporaryFolder()
+        defer { folder.cleanUp() }
+        let id = "6f1c2a50-0001-4a8e-9c1d-000000000001"
+        let server = FakeImmichServer(pictures: [id: wide])
+        let store = ThumbnailStore(directory: folder.url)
+        let media = server.media(store: store)
+        let card = try await media.image(id: id, size: .preview, fill: cell)
+        #expect(pixels(card).width <= 300 && pixels(card).height <= 225)
+        #expect(media.cachedImage(id: id, size: .preview, fill: cell) != nil)
+        #expect(media.cachedImage(id: id, size: .preview) == nil)
+        #expect(store.memoryCount == 1)
+        #expect(folder.files == [ThumbnailKey(assetId: id, size: .preview).fileName])
+        // The viewer's whole preview comes from the same file, without asking Immich again.
+        let requests = server.requests.count
+        let whole = try await media.image(id: id, size: .preview)
+        #expect(pixels(whole) == CGSize(width: 2000, height: 1500))
+        #expect(server.requests.count == requests)
+        #expect(
+            ThumbnailKey(assetId: id, size: .preview, fill: cell).fileName
+                == ThumbnailKey(assetId: id, size: .preview).fileName)
+
+        // A photo still on this iPhone is asked for at the size that fills the cell in either orientation.
+        let photo = LibraryAsset(
+            localIdentifier: "P/L0/001", type: .photo, capturedAt: Self.written, modifiedAt: nil, pixelWidth: 4032,
+            pixelHeight: 3024, duration: 0)
+        let fake = FakePhotoLibrary(items: [.init(asset: photo, original: nil)], picture: TestPictures.image())
+        let library = LibraryPhotos(library: fake, cacheFile: folder.url.appendingPathComponent("checksums.json"))
+        let cardCell = PixelSize(width: 702, height: 540)
+        let pending = PendingPhoto(
+            localIdentifier: "P/L0/001", sha1Base64: "AAAAAAAAAAAAAAAAAAAAAAAAAAA=", capturedAt: Self.written,
+            pixelWidth: 4032, pixelHeight: 3024)
+        #expect(await library.image(for: pending, fill: cardCell) != nil)
+        let asked = try #require(fake.imageSizes.last)
+        let needed = max(
+            cardCell.longSideToFill(sourceWidth: 4032, sourceHeight: 3024),
+            cardCell.longSideToFill(sourceWidth: 3024, sourceHeight: 4032))
+        #expect(asked == CGFloat(needed))
+        #expect(asked < 1600 && asked >= 702)
+    }
+
+    /// Map pictures go, least recently used first, above the cache's cost; a tile that leaves during its wait asks
+    /// Apple Maps nothing.
+    @Test func mapCacheEvictsOverItsCost() async throws {
+        let picture = TestPictures.image(width: 40, height: 30)
+        let cost = ThumbnailStore.cost(of: picture)
+        let snapshots = MapSnapshots(capacity: cost * 2) { _ in picture }
+        func key(_ number: Int) -> MapSnapshots.Key {
+            MapSnapshots.Key(
+                point: GeoPoint(latitude: Double(number), longitude: 0), width: 40, height: 30, dark: false, scale: 1)
+        }
+        #expect(MapSnapshots.defaultCapacity == 32 * 1024 * 1024)
+        snapshots.store(picture, for: key(1))
+        snapshots.store(picture, for: key(2))
+        #expect(snapshots.cached(key(1)) != nil)  // key 1 is now the most recently used
+        snapshots.store(picture, for: key(3))
+        #expect(snapshots.cached(key(2)) == nil)
+        #expect(snapshots.cached(key(1)) != nil && snapshots.cached(key(3)) != nil)
+        #expect(snapshots.totalCost == cost * 2)
+        // A picture larger than the whole cache is not kept.
+        let huge = MapSnapshots(capacity: cost - 1)
+        huge.store(picture, for: key(1))
+        #expect(huge.cached(key(1)) == nil && huge.totalCost == 0)
+
+        // The wait before a snapshot: a cancel during it asks nothing.
+        let calls = Counter()
+        let delayed = MapSnapshots { _ in
+            calls.increment()
+            return picture
+        }
+        let leaving = Task { await delayed.snapshot(key(4), after: .milliseconds(150)) }
+        leaving.cancel()
+        #expect(await leaving.value == nil)
+        #expect(calls.value == 0)
+        #expect(await delayed.snapshot(key(4), after: .milliseconds(10)) != nil)
+        #expect(calls.value == 1)
+        #expect(MapTile.startDelay == .milliseconds(150))
+    }
+}
+
 private final class Counter: @unchecked Sendable {
     private let lock = NSLock()
     private var count = 0

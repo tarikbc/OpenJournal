@@ -1,16 +1,48 @@
 import CryptoKit
 import Foundation
+import ImageIO
 import OpenJournalCore
 import Synchronization
 import UIKit
 
-/// One cached picture: an Immich asset at one size.
+/// The size of a cell in pixels. A picture decoded for it (`ThumbnailStore.decode(_:fill:)`) is just big enough to
+/// fill it: never the full picture, and never larger than the picture itself.
+struct PixelSize: Hashable, Sendable {
+    var width: Int
+    var height: Int
+
+    /// `points` at `scale`, rounded up. Nil for an empty size.
+    init?(points: CGSize, scale: CGFloat) {
+        let width = Int((points.width * scale).rounded(.up))
+        let height = Int((points.height * scale).rounded(.up))
+        guard width > 0, height > 0 else { return nil }
+        self.init(width: width, height: height)
+    }
+
+    init(width: Int, height: Int) {
+        self.width = width
+        self.height = height
+    }
+
+    /// The long side, in pixels, of a picture of `sourceWidth` × `sourceHeight` scaled down to just fill this size
+    /// (aspect fill). Never more than the picture's own long side.
+    func longSideToFill(sourceWidth: Int, sourceHeight: Int) -> Int {
+        guard sourceWidth > 0, sourceHeight > 0 else { return max(width, height) }
+        let scale = min(1, max(Double(width) / Double(sourceWidth), Double(height) / Double(sourceHeight)))
+        return max(1, Int((Double(max(sourceWidth, sourceHeight)) * scale).rounded(.up)))
+    }
+}
+
+/// One cached picture: an Immich asset at one size, decoded whole or scaled down to fill a cell (`fill`).
 struct ThumbnailKey: Hashable, Sendable {
     let assetId: String
     let size: ImmichMediaSize
+    /// Nil: the whole picture. Otherwise the memory keeps the picture decoded for this cell size only; the disk keeps
+    /// the file Immich sent, once per asset and size.
+    var fill: PixelSize? = nil
 
-    /// The file name on disk: the SHA-256 of the size and the id, in hex. The folder shows no asset id, and no id can
-    /// name a path outside the folder.
+    /// The file name on disk: the SHA-256 of the size and the id, in hex (the same for every `fill`). The folder shows
+    /// no asset id, and no id can name a path outside the folder.
     var fileName: String {
         SHA256.hash(data: Data("\(size.rawValue)/\(assetId)".utf8)).map { String(format: "%02x", $0) }.joined()
     }
@@ -142,7 +174,7 @@ final class ThumbnailStore: Sendable {
     func image(for key: ThumbnailKey) async -> UIImage? {
         if let image = memoryImage(for: key) { return image }
         let generation = generation
-        guard let data = await disk.data(for: key), let image = Self.decode(data) else { return nil }
+        guard let data = await disk.data(for: key), let image = Self.decode(data, fill: key.fill) else { return nil }
         remember(image, for: key, generation: generation)
         return image
     }
@@ -152,7 +184,7 @@ final class ThumbnailStore: Sendable {
     /// when the memory was cleared since, the picture stays out of memory.
     @concurrent
     func store(_ data: Data, for key: ThumbnailKey, generation: Int) async -> UIImage? {
-        guard let image = Self.decode(data) else { return nil }
+        guard let image = Self.decode(data, fill: key.fill) else { return nil }
         await disk.write(data, for: key)
         remember(image, for: key, generation: generation)
         return image
@@ -173,6 +205,32 @@ final class ThumbnailStore: Sendable {
     static func decode(_ data: Data) -> UIImage? {
         guard let image = UIImage(data: data) else { return nil }
         return image.preparingForDisplay() ?? image
+    }
+
+    /// Decodes the whole picture (`fill` nil), or a copy scaled down to just fill `fill` (ImageIO, without decoding
+    /// the whole picture first): a timeline card never holds a full-size preview.
+    static func decode(_ data: Data, fill: PixelSize?) -> UIImage? {
+        guard let fill else { return decode(data) }
+        let sourceOptions = [kCGImageSourceShouldCache: false] as CFDictionary
+        guard let source = CGImageSourceCreateWithData(data as CFData, sourceOptions),
+            CGImageSourceGetCount(source) > 0,
+            let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+        else { return nil }
+        var width = properties[kCGImagePropertyPixelWidth] as? Int ?? 0
+        var height = properties[kCGImagePropertyPixelHeight] as? Int ?? 0
+        // EXIF orientations 5 to 8 turn the picture a quarter.
+        if let orientation = properties[kCGImagePropertyOrientation] as? UInt32, orientation >= 5 {
+            swap(&width, &height)
+        }
+        let options =
+            [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceThumbnailMaxPixelSize: fill.longSideToFill(sourceWidth: width, sourceHeight: height),
+            ] as CFDictionary
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options) else { return nil }
+        return UIImage(cgImage: image)
     }
 
     /// Decoded bytes.
