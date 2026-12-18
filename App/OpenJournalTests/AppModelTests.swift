@@ -162,6 +162,54 @@ struct AppModelTests {
         #expect(model.screen == .journal)
     }
 
+    @Test func memoryCacheClearedOnLock() async throws {
+        let rig = try Rig()
+        let center = NotificationCenter()
+        let folder = TemporaryFolder()
+        defer { folder.cleanUp() }
+        let thumbnails = ThumbnailStore(directory: folder.url)
+        let api = rig.api
+        let model = AppModel(
+            vault: rig.vault, config: rig.config, storeDirectory: rig.directory, makeAPI: { _, _ in api },
+            thumbnails: thumbnails, now: { rig.clock.instant }, notificationCenter: center)
+        await model.unlock()
+        await model.syncTask?.value
+        // The media layer sits on the same store, on Immich's selector.
+        let media = try #require(model.media)
+        #expect(media.store === thumbnails)
+        #expect(media.endpoint.selector === model.immichSelector)
+
+        let id = UUID().uuidString.lowercased()
+        let key = ThumbnailKey(assetId: id, size: .thumbnail)
+        _ = await thumbnails.store(TestPictures.png(), for: key, generation: thumbnails.generation)
+        #expect(media.cachedImage(id: id, size: .thumbnail) != nil)
+
+        // The iPhone locks: the decoded pictures go with the key.
+        center.post(name: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil)
+        #expect(model.screen == .locked)
+        #expect(thumbnails.memoryCount == 0)
+        #expect(media.cachedImage(id: id, size: .thumbnail) == nil)
+        // The protected file stays for the next unlock.
+        #expect(folder.files == [key.fileName])
+
+        // The lock after time in the background empties it too.
+        await model.unlock()
+        _ = await thumbnails.store(TestPictures.png(), for: key, generation: thumbnails.generation)
+        #expect(thumbnails.memoryCount == 1)
+        model.scenePhase(.background)
+        rig.clock.advance(120)
+        model.scenePhase(.active)
+        #expect(model.screen == .locked)
+        #expect(thumbnails.memoryCount == 0)
+
+        // A memory warning empties it while unlocked.
+        await model.unlock()
+        _ = await thumbnails.store(TestPictures.png(), for: key, generation: thumbnails.generation)
+        center.post(name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
+        #expect(thumbnails.memoryCount == 0)
+        #expect(model.screen == .journal)
+    }
+
     @Test func restoreRouteWithLocalEntriesNeverCreatesJournal() async throws {
         let rig = try Rig()
         // Paired and Immich set, but no journal key (Face ID changed): the restore step.

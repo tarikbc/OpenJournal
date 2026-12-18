@@ -1,0 +1,257 @@
+import OpenJournalCore
+import SwiftUI
+import UIKit
+
+/// Gives the picture of a photo that is still only on this iPhone (a pending link), from the photo library.
+/// The library code (plan 2b-1 Task 3) provides it through `\.pendingPhotoLoader`.
+protocol PendingPhotoLoading: Sendable {
+    func image(for photo: PendingPhoto, size: ImmichMediaSize) async -> UIImage?
+}
+
+extension EnvironmentValues {
+    /// Immich media for the views. Nil before the journal opens, or without an Immich key.
+    @Entry var mediaLoader: (any MediaLoading)? = nil
+    /// Photos still on this iPhone. Nil until the library code provides it.
+    @Entry var pendingPhotoLoader: (any PendingPhotoLoading)? = nil
+}
+
+/// Why a picture or a video of an Immich link cannot show.
+enum MediaFailure: Equatable, Sendable {
+    /// Immich says the asset is not there (404) or it is in Immich's trash. The link stays in the entry.
+    case missing
+    /// Immich cannot give it now: offline, a refused key, or an error on Immich's side. Never treated as missing.
+    case offline
+
+    /// Sorts a load error. A transport error is offline at once. An answer from Immich that is not a picture asks
+    /// `exists(id:)`: only Immich's "not found" makes the asset missing. Nil when the load was cancelled.
+    static func classify(_ error: Error, id: String, media: any MediaLoading) async -> MediaFailure? {
+        if error is CancellationError { return nil }
+        if let error = error as? URLError { return error.code == .cancelled ? nil : .offline }
+        if (error as? ImmichMediaError) == .notAnAssetId { return .missing }
+        if let error = error as? ImmichError, error == .unauthorized || error == .forbidden { return .offline }
+        do {
+            return try await media.exists(id: id) ? .offline : .missing
+        } catch {
+            return .offline
+        }
+    }
+}
+
+/// Loads the picture of one media link and says what to show until it can.
+@MainActor @Observable
+final class MediaImageModel {
+    enum State: Equatable {
+        case loading
+        case image(UIImage)
+        /// "Not in Immich": a neutral placeholder.
+        case missing
+        /// Immich cannot give the picture now: a cached smaller picture, or nil for the blurred placeholder.
+        case offline(UIImage?)
+        /// A photo still on this iPhone that the library cannot show (yet).
+        case onIPhone
+    }
+
+    static let missingText = "Not in Immich"
+    static let onIPhoneText = "On iPhone"
+
+    let ref: MediaRef
+    let size: ImmichMediaSize
+    private(set) var state: State
+    @ObservationIgnored private let media: (any MediaLoading)?
+    @ObservationIgnored private let library: (any PendingPhotoLoading)?
+
+    init(
+        ref: MediaRef, size: ImmichMediaSize, media: (any MediaLoading)?, library: (any PendingPhotoLoading)? = nil
+    ) {
+        self.ref = ref
+        self.size = size
+        self.media = media
+        self.library = library
+        state = Self.initialState(ref: ref, size: size, media: media)
+    }
+
+    /// A picture that is in memory shows at once, with no loading frame.
+    static func initialState(ref: MediaRef, size: ImmichMediaSize, media: (any MediaLoading)?) -> State {
+        guard case .immich(let id) = ref.link, let image = media?.cachedImage(id: id, size: size) else {
+            return .loading
+        }
+        return .image(image)
+    }
+
+    func load() async {
+        switch ref.link {
+        case .immich(let id): await loadImmich(id)
+        case .pending(let photo): await loadPending(photo)
+        }
+    }
+
+    private func loadImmich(_ id: String) async {
+        if case .image = state { return }
+        guard let media else {
+            state = .offline(nil)
+            return
+        }
+        do {
+            state = .image(try await media.image(id: id, size: size))
+        } catch {
+            guard let failure = await MediaFailure.classify(error, id: id, media: media), !Task.isCancelled else {
+                return
+            }
+            switch failure {
+            case .missing:
+                state = .missing
+            case .offline:
+                // Offline full screen still shows the thumbnail when this iPhone has it.
+                let fallback = size == .preview ? await media.storedImage(id: id, size: .thumbnail) : nil
+                guard !Task.isCancelled else { return }
+                state = .offline(fallback)
+            }
+        }
+    }
+
+    private func loadPending(_ photo: PendingPhoto) async {
+        guard let library, let image = await library.image(for: photo, size: size) else {
+            if !Task.isCancelled { state = .onIPhone }
+            return
+        }
+        guard !Task.isCancelled else { return }
+        state = .image(image)
+    }
+}
+
+/// The picture of one media link: an Immich thumbnail or preview, a photo still on this iPhone, or a placeholder
+/// ("Not in Immich", blurred while Immich is offline). It fills the space it is given; give it a frame.
+struct MediaImageView: View {
+    let ref: MediaRef
+    var size: ImmichMediaSize = .thumbnail
+    var contentMode: ContentMode = .fill
+
+    @Environment(\.mediaLoader) private var media
+    @Environment(\.pendingPhotoLoader) private var library
+    @State private var model: MediaImageModel?
+
+    private struct LoadKey: Equatable {
+        let ref: MediaRef
+        let size: ImmichMediaSize
+        let hasMedia: Bool
+        let hasLibrary: Bool
+    }
+
+    var body: some View {
+        // A view that gets another link keeps its old model until the task runs: never show the old picture.
+        let current = model.flatMap { $0.ref == ref && $0.size == size ? $0 : nil }
+        let state = current?.state ?? MediaImageModel.initialState(ref: ref, size: size, media: media)
+        Color.clear
+            .overlay { content(state) }
+            .clipped()
+            .contentShape(.rect)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Self.accessibilityLabel(ref: ref, state: state))
+            .accessibilityAddTraits(.isImage)
+            .task(id: LoadKey(ref: ref, size: size, hasMedia: media != nil, hasLibrary: library != nil)) {
+                let model = MediaImageModel(ref: ref, size: size, media: media, library: library)
+                self.model = model
+                await model.load()
+            }
+    }
+
+    @ViewBuilder private func content(_ state: MediaImageModel.State) -> some View {
+        switch state {
+        case .image(let image), .offline(.some(let image)):
+            Image(uiImage: image)
+                .resizable()
+                .aspectRatio(contentMode: contentMode)
+        case .loading:
+            ZStack {
+                Rectangle().fill(Color(.secondarySystemBackground))
+                if size == .preview { ProgressView() }
+            }
+        case .missing:
+            MediaPlaceholder(systemImage: "photo.badge.exclamationmark", text: MediaImageModel.missingText)
+        case .offline(.none):
+            BlurredMediaPlaceholder()
+        case .onIPhone:
+            MediaPlaceholder(systemImage: "iphone", text: MediaImageModel.onIPhoneText)
+        }
+    }
+
+    static func accessibilityLabel(ref: MediaRef, state: MediaImageModel.State) -> String {
+        let kind =
+            switch ref.type {
+            case .photo: "Photo"
+            case .video: "Video"
+            case .livePhoto: "Live Photo"
+            }
+        let note: String? =
+            switch state {
+            case .missing: MediaImageModel.missingText
+            case .offline(.none): "Immich is offline"
+            case .onIPhone: MediaImageModel.onIPhoneText
+            case .loading: "Loading"
+            case .image, .offline(.some): nil
+            }
+        let caption = ref.caption?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return [kind, note, caption].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ")
+    }
+}
+
+/// A neutral placeholder with a symbol and a short text. The text drops out when the space is too small.
+struct MediaPlaceholder: View {
+    let systemImage: String
+    let text: String
+
+    var body: some View {
+        ZStack {
+            Rectangle().fill(Color(.secondarySystemBackground))
+            ViewThatFits {
+                VStack(spacing: 4) {
+                    Image(systemName: systemImage).imageScale(.large)
+                    Text(text)
+                        .font(.caption)
+                        .multilineTextAlignment(.center)
+                }
+                .padding(6)
+                Image(systemName: systemImage)
+            }
+            .foregroundStyle(.secondary)
+        }
+    }
+}
+
+/// What shows for a picture that Immich cannot give now and this iPhone has not kept: soft blurred shapes and a small
+/// offline symbol.
+struct BlurredMediaPlaceholder: View {
+    var body: some View {
+        ZStack {
+            Rectangle().fill(Color(.secondarySystemBackground))
+            GeometryReader { proxy in
+                let side = min(proxy.size.width, proxy.size.height)
+                ZStack {
+                    Circle()
+                        .fill(Color.accentColor.opacity(0.22))
+                        .frame(width: side * 0.9, height: side * 0.9)
+                        .position(x: proxy.size.width * 0.3, y: proxy.size.height * 0.35)
+                    Circle()
+                        .fill(Color(.systemGray3).opacity(0.6))
+                        .frame(width: side * 0.8, height: side * 0.8)
+                        .position(x: proxy.size.width * 0.75, y: proxy.size.height * 0.7)
+                }
+                .blur(radius: max(8, side * 0.18))
+            }
+            Image(systemName: "icloud.slash")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        }
+        .clipped()
+    }
+}
+
+#Preview("Placeholders") {
+    let missing = MediaRef(link: .immich(assetId: "not-a-uuid"), type: .photo)
+    HStack {
+        MediaImageView(ref: missing).frame(width: 120, height: 120)
+        MediaPlaceholder(systemImage: "photo.badge.exclamationmark", text: MediaImageModel.missingText)
+            .frame(width: 120, height: 120)
+        BlurredMediaPlaceholder().frame(width: 120, height: 120)
+    }
+}

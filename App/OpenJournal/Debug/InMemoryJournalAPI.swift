@@ -54,7 +54,11 @@ extension AppModel {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("oj-uitest-\(UUID().uuidString)", isDirectory: true)
         let api = InMemoryJournalAPI()
-        return AppModel(vault: vault, config: config, storeDirectory: directory, makeAPI: { _, _ in api })
+        let thumbnails = ThumbnailStore(
+            directory: FileManager.default.temporaryDirectory
+                .appendingPathComponent("oj-uitest-thumbnails-\(UUID().uuidString)", isDirectory: true))
+        return AppModel(
+            vault: vault, config: config, storeDirectory: directory, makeAPI: { _, _ in api }, thumbnails: thumbnails)
     }
 }
 #endif

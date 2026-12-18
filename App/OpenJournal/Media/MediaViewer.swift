@@ -1,0 +1,288 @@
+import AVFoundation
+import AVKit
+import OpenJournalCore
+import SwiftUI
+
+/// An entry's photos and videos full screen: swipe between them, pinch to zoom a photo, play a video. A Live Photo
+/// shows its still (the motion comes later). Pictures are Immich previews; offline, the cached thumbnail shows.
+struct MediaViewer: View {
+    let media: [MediaRef]
+    @State private var selection: Int
+    @Environment(\.dismiss) private var dismiss
+
+    init(media: [MediaRef], selection: Int = 0) {
+        self.media = media
+        _selection = State(initialValue: media.indices.contains(selection) ? selection : 0)
+    }
+
+    var body: some View {
+        TabView(selection: $selection) {
+            ForEach(Array(media.enumerated()), id: \.offset) { index, ref in
+                MediaViewerPage(ref: ref, isCurrent: index == selection)
+                    .accessibilityValue(media.count > 1 ? "\(index + 1) of \(media.count)" : "")
+                    .tag(index)
+            }
+        }
+        .tabViewStyle(.page(indexDisplayMode: media.count > 1 ? .always : .never))
+        .indexViewStyle(.page(backgroundDisplayMode: .interactive))
+        .background(Color.black.ignoresSafeArea())
+        .overlay(alignment: .topLeading) {
+            Button { dismiss() } label: {
+                Image(systemName: "xmark")
+                    .font(.body.weight(.semibold))
+                    .frame(width: 24, height: 24)
+            }
+            .buttonStyle(.glass)
+            .buttonBorderShape(.circle)
+            .controlSize(.large)
+            .accessibilityLabel("Close")
+            .accessibilityIdentifier("mediaViewerClose")
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+        }
+        .overlay(alignment: .bottom) {
+            if let caption = caption {
+                Text(caption)
+                    .font(.callout)
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .glassEffect(in: .rect(cornerRadius: 18))
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, media.count > 1 ? 44 : 16)
+            }
+        }
+        .environment(\.colorScheme, .dark)
+        .statusBarHidden()
+    }
+
+    private var caption: String? {
+        guard media.indices.contains(selection) else { return nil }
+        let text = media[selection].caption?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return text.isEmpty ? nil : text
+    }
+}
+
+/// One page of the viewer.
+private struct MediaViewerPage: View {
+    let ref: MediaRef
+    let isCurrent: Bool
+
+    var body: some View {
+        switch (ref.type, ref.link) {
+        case (.video, .immich(let id)):
+            VideoPage(assetId: id, isCurrent: isCurrent)
+        case (.video, .pending), (.photo, _), (.livePhoto, _):
+            ZoomableView {
+                MediaImageView(ref: ref, size: .preview, contentMode: .fit)
+            }
+            .overlay(alignment: .topTrailing) {
+                if ref.type == .livePhoto {
+                    Label("Live", systemImage: "livephoto")
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .glassEffect()
+                        .padding(.horizontal, 16)
+                        .padding(.top, 12)
+                        .accessibilityHidden(true)
+                }
+            }
+        }
+    }
+}
+
+// MARK: Video
+
+/// Loads the player for one Immich video.
+@MainActor @Observable
+final class VideoModel {
+    enum State: Equatable {
+        case loading
+        case ready(AVPlayer)
+        case missing
+        case offline
+    }
+
+    let assetId: String
+    private(set) var state: State = .loading
+    @ObservationIgnored private let media: (any MediaLoading)?
+
+    init(assetId: String, media: (any MediaLoading)?) {
+        self.assetId = assetId
+        self.media = media
+    }
+
+    func load() async {
+        guard case .loading = state else { return }
+        guard let media else {
+            state = .offline
+            return
+        }
+        do {
+            let item = try await media.playerItem(id: assetId)
+            guard !Task.isCancelled else { return }
+            // Sound plays with the silent switch on, as in Photos.
+            try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
+            state = .ready(AVPlayer(playerItem: item))
+        } catch {
+            guard let failure = await MediaFailure.classify(error, id: assetId, media: media), !Task.isCancelled else {
+                return
+            }
+            state = failure == .missing ? .missing : .offline
+        }
+    }
+
+    func pause() {
+        if case .ready(let player) = state { player.pause() }
+    }
+}
+
+private struct VideoPage: View {
+    let assetId: String
+    let isCurrent: Bool
+    @Environment(\.mediaLoader) private var media
+    @State private var model: VideoModel?
+
+    var body: some View {
+        ZStack {
+            switch model.flatMap({ $0.assetId == assetId ? $0.state : nil }) ?? .loading {
+            case .loading:
+                ZStack {
+                    MediaImageView(
+                        ref: MediaRef(link: .immich(assetId: assetId), type: .video), size: .preview, contentMode: .fit)
+                    ProgressView()
+                }
+            case .ready(let player):
+                VideoPlayer(player: player)
+            case .missing:
+                MediaPlaceholder(systemImage: "video.badge.exclamationmark", text: MediaImageModel.missingText)
+            case .offline:
+                ZStack {
+                    MediaImageView(
+                        ref: MediaRef(link: .immich(assetId: assetId), type: .video), size: .preview, contentMode: .fit)
+                    Label("Immich is offline", systemImage: "icloud.slash")
+                        .font(.footnote)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .glassEffect()
+                }
+            }
+        }
+        .task(id: VideoKey(assetId: assetId, hasMedia: media != nil)) {
+            let model = VideoModel(assetId: assetId, media: media)
+            self.model = model
+            await model.load()
+        }
+        .onChange(of: isCurrent) { _, current in
+            if !current { model?.pause() }
+        }
+        .onDisappear { model?.pause() }
+    }
+
+    private struct VideoKey: Equatable {
+        let assetId: String
+        let hasMedia: Bool
+    }
+}
+
+// MARK: Zoom
+
+/// The zoom and pan of a picture, kept inside the picture's frame.
+struct ZoomState: Equatable {
+    static let maxScale: CGFloat = 4
+    static let doubleTapScale: CGFloat = 2.5
+
+    private(set) var scale: CGFloat = 1
+    private(set) var offset: CGSize = .zero
+    private var baseScale: CGFloat = 1
+    private var baseOffset: CGSize = .zero
+
+    var isZoomed: Bool { scale > 1.01 }
+
+    mutating func magnify(by factor: CGFloat, in size: CGSize) {
+        scale = min(max(baseScale * factor, 1), Self.maxScale)
+        offset = clamped(baseOffset, in: size)
+    }
+
+    mutating func pan(by translation: CGSize, in size: CGSize) {
+        guard isZoomed else { return }
+        offset = clamped(
+            CGSize(width: baseOffset.width + translation.width, height: baseOffset.height + translation.height), in: size)
+    }
+
+    /// The gesture ended: the next one starts from here. Back at 1x the picture centres again.
+    mutating func settle() {
+        if !isZoomed {
+            scale = 1
+            offset = .zero
+        }
+        baseScale = scale
+        baseOffset = offset
+    }
+
+    mutating func toggle() {
+        scale = isZoomed ? 1 : Self.doubleTapScale
+        offset = .zero
+        settle()
+    }
+
+    /// The picture's edges never move inside the frame.
+    private func clamped(_ offset: CGSize, in size: CGSize) -> CGSize {
+        let limitX = max(0, (size.width * scale - size.width) / 2)
+        let limitY = max(0, (size.height * scale - size.height) / 2)
+        return CGSize(
+            width: min(max(offset.width, -limitX), limitX), height: min(max(offset.height, -limitY), limitY))
+    }
+}
+
+/// Pinch to zoom up to 4x, drag to move while zoomed, double tap to zoom in or out. At 1x a horizontal swipe still
+/// goes to the next page.
+struct ZoomableView<Content: View>: View {
+    @ViewBuilder var content: Content
+    @State private var zoom = ZoomState()
+
+    var body: some View {
+        GeometryReader { proxy in
+            content
+                .frame(width: proxy.size.width, height: proxy.size.height)
+                .scaleEffect(zoom.scale)
+                .offset(zoom.offset)
+                .contentShape(.rect)
+                .simultaneousGesture(
+                    MagnifyGesture()
+                        .onChanged { value in zoom.magnify(by: value.magnification, in: proxy.size) }
+                        .onEnded { _ in withAnimation(.spring(duration: 0.25)) { zoom.settle() } }
+                )
+                // Only while zoomed: the drag then takes the touch from the page swipe.
+                .gesture(
+                    DragGesture()
+                        .onChanged { value in zoom.pan(by: value.translation, in: proxy.size) }
+                        .onEnded { _ in zoom.settle() },
+                    including: zoom.isZoomed ? .all : .subviews
+                )
+                .onTapGesture(count: 2) {
+                    withAnimation(.spring(duration: 0.3)) { zoom.toggle() }
+                }
+                .accessibilityZoomAction { action in
+                    withAnimation {
+                        switch action.direction {
+                        case .zoomIn: zoom.magnify(by: 1.5, in: proxy.size)
+                        case .zoomOut: zoom.magnify(by: 1 / 1.5, in: proxy.size)
+                        @unknown default: break
+                        }
+                        zoom.settle()
+                    }
+                }
+        }
+        .clipped()
+    }
+}
+
+#Preview("Viewer") {
+    MediaViewer(media: [
+        MediaRef(link: .immich(assetId: "8d3c5e2a-0d6f-4c39-9b5c-1f0f6a2a9e11"), type: .photo, caption: "A caption"),
+        MediaRef(link: .immich(assetId: "not-a-uuid"), type: .video),
+    ])
+}

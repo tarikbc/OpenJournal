@@ -1,0 +1,187 @@
+import AVFoundation
+import Foundation
+import Testing
+import UIKit
+import OpenJournalCore
+@testable import OpenJournal
+
+@MainActor
+struct MediaImageModelTests {
+    private func immichRef(_ id: String, type: MediaType = .photo) -> MediaRef {
+        MediaRef(link: .immich(assetId: id), type: type)
+    }
+
+    @Test func missingAssetShowsPlaceholder() async throws {
+        let folder = TemporaryFolder()
+        defer { folder.cleanUp() }
+        // The asset was deleted in Immich: no thumbnail, and the asset lookup says 404.
+        let id = UUID().uuidString.lowercased()
+        let immich = FakeImmichServer()
+        let media = immich.media(store: ThumbnailStore(directory: folder.url))
+        let model = MediaImageModel(ref: immichRef(id), size: .thumbnail, media: media)
+        #expect(model.state == .loading)
+        await model.load()
+        #expect(model.state == .missing)
+        #expect(MediaImageModel.missingText == "Not in Immich")
+        #expect(MediaImageView.accessibilityLabel(ref: model.ref, state: model.state) == "Photo, Not in Immich")
+        // It asked for the picture, then for the asset: the lookup decides "missing".
+        #expect(immich.requests.map { $0.url?.path ?? "" } == ["/api/assets/\(id)/thumbnail", "/api/assets/\(id)"])
+
+        // An asset in Immich's trash is missing too.
+        let trashed = UUID().uuidString.lowercased()
+        let withTrash = FakeImmichServer(trashed: [trashed]).media(store: ThumbnailStore(directory: folder.url))
+        let trashedModel = MediaImageModel(ref: immichRef(trashed), size: .preview, media: withTrash)
+        await trashedModel.load()
+        #expect(trashedModel.state == .missing)
+
+        // A link that holds no asset id is missing without a request.
+        let bad = MediaImageModel(ref: immichRef("../x"), size: .thumbnail, media: media)
+        await bad.load()
+        #expect(bad.state == .missing)
+    }
+
+    @Test func offlineIsNeverMissing() async throws {
+        let folder = TemporaryFolder()
+        defer { folder.cleanUp() }
+        let id = UUID().uuidString.lowercased()
+        let immich = FakeImmichServer(failure: .notConnectedToInternet)
+        let media = immich.media(store: ThumbnailStore(directory: folder.url))
+        let model = MediaImageModel(ref: immichRef(id), size: .thumbnail, media: media)
+        await model.load()
+        #expect(model.state == .offline(nil))
+        #expect(MediaImageView.accessibilityLabel(ref: model.ref, state: model.state) == "Photo, Immich is offline")
+        // A transport error never asks whether the asset exists.
+        #expect(immich.requests.count == 1)
+
+        // A refused key, or an Immich error for an asset that is there, is not "missing" either.
+        let refused = FakeMedia(picture: .failure(ImmichError.unauthorized))
+        let refusedModel = MediaImageModel(ref: immichRef(id), size: .thumbnail, media: refused)
+        await refusedModel.load()
+        #expect(refusedModel.state == .offline(nil))
+        #expect(refused.existsCalls == 0)
+        let broken = FakeMedia(picture: .failure(ImmichError.http(500)), existence: .success(true))
+        let brokenModel = MediaImageModel(ref: immichRef(id), size: .thumbnail, media: broken)
+        await brokenModel.load()
+        #expect(brokenModel.state == .offline(nil))
+        let lookupFails = FakeMedia(
+            picture: .failure(ImmichError.http(404)), existence: .failure(URLError(.timedOut)))
+        let lookupModel = MediaImageModel(ref: immichRef(id), size: .thumbnail, media: lookupFails)
+        await lookupModel.load()
+        #expect(lookupModel.state == .offline(nil))
+
+        // No Immich at all (no key): the blurred placeholder.
+        let none = MediaImageModel(ref: immichRef(id), size: .thumbnail, media: nil)
+        await none.load()
+        #expect(none.state == .offline(nil))
+    }
+
+    @Test func offlinePreviewShowsCachedThumbnail() async throws {
+        let folder = TemporaryFolder()
+        defer { folder.cleanUp() }
+        let id = UUID().uuidString.lowercased()
+        let store = ThumbnailStore(directory: folder.url)
+        // Online once: the thumbnail is kept.
+        _ = try await FakeImmichServer(pictures: [id: TestPictures.png(width: 8, height: 6)]).media(store: store)
+            .thumbnail(id: id)
+        store.clearMemory()
+
+        let offline = FakeImmichServer(failure: .networkConnectionLost).media(store: store)
+        let model = MediaImageModel(ref: immichRef(id), size: .preview, media: offline)
+        await model.load()
+        guard case .offline(let fallback?) = model.state else {
+            Issue.record("expected the cached thumbnail, got \(model.state)")
+            return
+        }
+        #expect(fallback.size == CGSize(width: 8, height: 6))
+    }
+
+    @Test func pictureInMemoryShowsAtOnce() async throws {
+        let picture = TestPictures.image()
+        let media = FakeMedia(picture: .failure(URLError(.notConnectedToInternet)), memory: picture)
+        let model = MediaImageModel(ref: immichRef(UUID().uuidString), size: .thumbnail, media: media)
+        #expect(model.state == .image(picture))
+        await model.load()
+        #expect(model.state == .image(picture))
+    }
+
+    @Test func loadedPictureShows() async throws {
+        let picture = TestPictures.image()
+        let model = MediaImageModel(
+            ref: immichRef(UUID().uuidString, type: .livePhoto), size: .preview, media: FakeMedia(picture: .success(picture)))
+        await model.load()
+        #expect(model.state == .image(picture))
+        #expect(MediaImageView.accessibilityLabel(ref: model.ref, state: model.state) == "Live Photo")
+    }
+
+    @Test func pendingPhotoUsesTheLibraryHook() async throws {
+        let pending = MediaRef(
+            link: .pending(
+                PendingPhoto(
+                    localIdentifier: "ABC/L0/001", sha1Base64: "AAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+                    capturedAt: Date(timeIntervalSince1970: 1_797_516_309), pixelWidth: 8, pixelHeight: 6)),
+            type: .photo)
+        let media = FakeMedia(picture: .failure(URLError(.notConnectedToInternet)))
+        // No library yet (Task 3 adds it): "On iPhone".
+        let waiting = MediaImageModel(ref: pending, size: .thumbnail, media: media)
+        await waiting.load()
+        #expect(waiting.state == .onIPhone)
+        // With the library: its picture.
+        let picture = TestPictures.image()
+        let shown = MediaImageModel(ref: pending, size: .thumbnail, media: media, library: FakeLibrary(picture: picture))
+        await shown.load()
+        #expect(shown.state == .image(picture))
+        #expect(media.existsCalls == 0)
+    }
+
+    @Test func videoModelSortsFailures() async throws {
+        let folder = TemporaryFolder()
+        defer { folder.cleanUp() }
+        let id = UUID().uuidString.lowercased()
+        let missing = VideoModel(assetId: id, media: FakeImmichServer().media(store: ThumbnailStore(directory: folder.url)))
+        await missing.load()
+        #expect(missing.state == .missing)
+        let offline = VideoModel(
+            assetId: id,
+            media: FakeImmichServer(failure: .notConnectedToInternet).media(store: ThumbnailStore(directory: folder.url)))
+        await offline.load()
+        #expect(offline.state == .offline)
+        let playable = VideoModel(
+            assetId: id, media: FakeImmichServer(videos: [id]).media(store: ThumbnailStore(directory: folder.url)))
+        await playable.load()
+        guard case .ready(let player) = playable.state else {
+            Issue.record("expected a player, got \(playable.state)")
+            return
+        }
+        #expect((player.currentItem?.asset as? AVURLAsset)?.url.path == "/api/assets/\(id)/video/playback")
+    }
+}
+
+struct ZoomStateTests {
+    @Test func zoomStaysInsideThePicture() {
+        let frame = CGSize(width: 100, height: 200)
+        var zoom = ZoomState()
+        // At 1x a drag does nothing (the page swipe gets it).
+        zoom.pan(by: CGSize(width: 50, height: 0), in: frame)
+        #expect(zoom.offset == .zero)
+        #expect(!zoom.isZoomed)
+
+        zoom.magnify(by: 10, in: frame)
+        #expect(zoom.scale == ZoomState.maxScale)
+        zoom.settle()
+        // At 4x the picture moves at most (4 - 1) / 2 of the frame each way.
+        zoom.pan(by: CGSize(width: 1000, height: -1000), in: frame)
+        #expect(zoom.offset == CGSize(width: 150, height: -300))
+        zoom.settle()
+
+        // Pinching back below 1x snaps to 1x, centred.
+        zoom.magnify(by: 0.1, in: frame)
+        zoom.settle()
+        #expect(zoom.scale == 1)
+        #expect(zoom.offset == .zero)
+
+        zoom.toggle()
+        #expect(zoom.scale == ZoomState.doubleTapScale)
+        zoom.toggle()
+        #expect(zoom.scale == 1)
+    }
+}

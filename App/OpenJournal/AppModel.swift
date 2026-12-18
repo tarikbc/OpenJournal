@@ -31,6 +31,11 @@ final class AppModel {
     var errorMessage: String?
     /// The latest sync task started.
     private(set) var syncTask: Task<Void, Never>?
+    /// Immich pictures and videos for the views. Made at the first unlock; nil without an Immich address or key. It
+    /// asks Immich's selector for the address on every request.
+    private(set) var media: ImmichMedia?
+    /// Immich thumbnails and previews, for the life of the process. Its memory half is emptied on every lock.
+    @ObservationIgnored let thumbnails: ThumbnailStore
 
     @ObservationIgnored private let vault: KeyVault
     @ObservationIgnored private let config: AppConfig
@@ -51,6 +56,7 @@ final class AppModel {
     /// Every sync task that is still running (unlock, after a save, pull to refresh). `lockNow()` cancels all.
     @ObservationIgnored private var syncTasks: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private var deviceLockObservation: NotificationObservation?
+    @ObservationIgnored private var memoryWarningObservation: NotificationObservation?
 
     init(
         vault: KeyVault,
@@ -59,6 +65,7 @@ final class AppModel {
         makeAPI: @escaping @Sendable (URL, String) -> any JournalAPI = { OpenJournalClient(baseURL: $0, token: $1) },
         endpoints: EndpointFactory = EndpointFactory(),
         network: NetworkGeneration = NetworkGeneration(),
+        thumbnails: ThumbnailStore = ThumbnailStore(),
         now: @escaping () -> ContinuousClock.Instant = { ContinuousClock.now },
         notificationCenter: NotificationCenter = .default
     ) {
@@ -68,6 +75,7 @@ final class AppModel {
         self.makeAPI = makeAPI
         self.endpoints = endpoints
         self.network = network
+        self.thumbnails = thumbnails
         self.lock = AppLock(vault: vault, now: now)
         lock.lockAfter = Self.clampedLockAfter(config.lockAfter)
         route()
@@ -76,6 +84,11 @@ final class AppModel {
             center: notificationCenter, name: UIApplication.protectedDataWillBecomeUnavailableNotification
         ) { [weak self] in
             self?.lockNow()
+        }
+        memoryWarningObservation = NotificationObservation(
+            center: notificationCenter, name: UIApplication.didReceiveMemoryWarningNotification
+        ) { [weak self] in
+            self?.thumbnails.clearMemory()
         }
     }
 
@@ -156,6 +169,7 @@ final class AppModel {
         lastSyncError = nil
         do {
             let engine = try makeEngineIfNeeded()
+            makeMediaIfNeeded()
             guard let store else { return }
             let repository = JournalRepository(store: store, engine: engine, key: key)
             try await repository.load()
@@ -182,6 +196,8 @@ final class AppModel {
         syncTask = nil
         repository?.close()
         repository = nil
+        // Decoded pictures go too. The files in Caches/thumbnails stay (protected while the iPhone is locked).
+        thumbnails.clearMemory()
         if screen == .journal { screen = .locked }
     }
 
@@ -311,6 +327,14 @@ final class AppModel {
             immichSelector = endpoints.immichSelector(away: immichURL, home: config.immichHomeURL, server: server)
         }
         return server
+    }
+
+    /// Makes the Immich media layer on Immich's selector. Without an Immich key the views show placeholders.
+    private func makeMediaIfNeeded() {
+        guard media == nil, let selector = immichSelector,
+            let key = (try? vault.secret(.immichAPIKey)) ?? nil, !key.isEmpty
+        else { return }
+        media = ImmichMedia(selector: selector, apiKey: key, store: thumbnails)
     }
 
     private func makeEngineIfNeeded() throws -> SyncEngine {
