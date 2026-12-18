@@ -122,8 +122,23 @@ import Testing
         let changed = try String(contentsOf: out.appendingPathComponent("run.json"), encoding: .utf8)
         #expect(changed.contains("photos.example.org") && changed.contains("0.8"))
         try MatchOptions.checkServer(out: out, immich: a)
+        // A run.json of matcher version 3 (thresholds without loneTimeAcceptDistance) is read.
+        try Data(
+            #"{"immich": "https://photos.example.org", "matcherVersion": 3, "config": {"acceptDistance": 0.62, "reviewDistance": 0.85, "pictureReviewAbove": 0.5, "timeTolerance": 2, "aspectTolerance": 0.03, "dayRadius": 1}}"#
+                .utf8
+        ).write(to: out.appendingPathComponent("run.json"))
+        try MatchOptions.checkServer(out: out, immich: a)
+        try MatchOptions.recordRun(out: out, immich: a, config: MatcherConfig())
+        #expect(try MatchOptions.recordedServer(out: out)?.absoluteString == "https://photos.example.org")
+        // The export folder of the last match is recorded, for the review command.
+        let export = URL(fileURLWithPath: "/tmp/some export", isDirectory: true)
+        try MatchOptions.recordRun(out: out, immich: a, config: MatcherConfig(), export: export)
+        #expect(try MatchOptions.recordedExport(out: out)?.path == "/tmp/some export")
         // An older run.json (the server only) is still read.
         try Data(#"{"immich": "https://photos.example.org"}"#.utf8).write(to: out.appendingPathComponent("run.json"))
         try MatchOptions.checkServer(out: out, immich: a)
+        #expect(try MatchOptions.recordedExport(out: out) == nil)
+        #expect(try MatchOptions.recordedServer(out: out)?.absoluteString == "https://photos.example.org")
+        #expect(try MatchOptions.recordedServer(out: tempFolder("oj-outdir")) == nil)
     }
 }

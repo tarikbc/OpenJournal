@@ -128,7 +128,10 @@ public struct MatchRunner: Sendable {
         for (key, r) in all {
             guard let id = r.suggested else { continue }
             let held = holders[id]?.contains { $0 != key } == true
-            if held || suggested[id, default: 0] > 1 { all[key]?.suggested = nil }
+            if held || suggested[id, default: 0] > 1 {
+                all[key]?.suggested = nil
+                if r.status == .review { all[key]?.immichLocalDateTime = nil }
+            }
         }
     }
 

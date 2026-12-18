@@ -91,7 +91,8 @@ if let day = entries.first?.day,
 }
 let config = MatcherConfig()
 do {
-    try MatchOptions.recordRun(out: options.out, immich: options.immich, config: config)
+    try MatchOptions.recordRun(
+        out: options.out, immich: options.immich, config: config, export: export.root)
 } catch {
     fail("Cannot write to the out folder.", code: 1)
 }

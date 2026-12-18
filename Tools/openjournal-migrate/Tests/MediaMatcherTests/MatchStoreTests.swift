@@ -101,13 +101,13 @@ final class ProgressLog: @unchecked Sendable {
         let data = try Data(contentsOf: MatchStore.file(out: out))
         let json = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
         #expect(json["schema"] as? Int == 1)
-        #expect(json["matcherVersion"] as? Int == 3 && Matcher.version == 3)
+        #expect(json["matcherVersion"] as? Int == 4 && Matcher.version == 4)
         // No report yet: the key is there, with null.
         #expect(json.keys.contains("reportId") && json["reportId"] is NSNull)
         let config = try #require(json["config"] as? [String: Any])
         #expect(Set(config.keys) == [
             "timeTolerance", "aspectTolerance", "acceptDistance", "reviewDistance",
-            "pictureReviewAbove", "dayRadius",
+            "pictureReviewAbove", "dayRadius", "loneTimeAcceptDistance",
         ])
         #expect(config["acceptDistance"] as? Double == 0.62)
         let first = try #require((json["results"] as? [[String: Any]])?.first)
@@ -297,8 +297,9 @@ final class ProgressLog: @unchecked Sendable {
         #expect(byId["b"]?.status == .matched && byId["b"]?.immichAssetId == "X")
         // X is held by b (a later chunk), Y was suggested to two items: nothing is pre-selected.
         #expect(byId["a"]?.status == .review && byId["a"]?.candidates.first == "X")
-        #expect(byId["a"]?.suggested == nil)
+        #expect(byId["a"]?.suggested == nil && byId["a"]?.immichLocalDateTime == nil)
         #expect(byId["c"]?.status == .review && byId["c"]?.suggested == nil)
+        #expect(byId["c"]?.immichLocalDateTime == nil && byId["d"]?.immichLocalDateTime == nil)
         #expect(byId["d"]?.status == .review && byId["d"]?.suggested == nil)
     }
 

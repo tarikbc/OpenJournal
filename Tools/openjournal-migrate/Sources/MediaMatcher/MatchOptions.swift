@@ -112,38 +112,76 @@ public struct MatchOptions: Sendable {
         return "\(url.scheme?.lowercased() ?? "")://\(url.host?.lowercased() ?? "")\(port)\(path)"
     }
 
-    /// `run.json`. The rules fields are absent in a file from an older version.
+    /// `run.json`. The rules fields are absent in a file from an older version, and `export`
+    /// (the export folder of the last match, for the review command) too.
     private struct RunRecord: Codable {
         let immich: String
         var matcherVersion: Int?
         var config: MatcherConfig?
+        var export: String?
+
+        init(immich: String, matcherVersion: Int?, config: MatcherConfig?, export: String?) {
+            self.immich = immich
+            self.matcherVersion = matcherVersion
+            self.config = config
+            self.export = export
+        }
+
+        private enum Keys: String, CodingKey { case immich, matcherVersion, config, export }
+
+        /// Thresholds of another version may not decode; the file is still read.
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: Keys.self)
+            immich = try c.decode(String.self, forKey: .immich)
+            matcherVersion = try c.decodeIfPresent(Int.self, forKey: .matcherVersion)
+            config = (try? c.decodeIfPresent(MatcherConfig.self, forKey: .config)) ?? nil
+            export = try c.decodeIfPresent(String.self, forKey: .export)
+        }
     }
 
     private static func runFile(_ out: URL) -> URL { out.appendingPathComponent("run.json") }
 
     /// Refuses an out folder made with another Immich server: its ids would mean nothing here.
     public static func checkServer(out: URL, immich: URL) throws {
-        guard let data = try? Data(contentsOf: runFile(out)) else { return }
-        guard let record = try? JSONDecoder().decode(RunRecord.self, from: data) else {
-            throw UsageError("run.json in the out folder is damaged. Use a new out folder.")
-        }
+        guard let record = try record(out) else { return }
         guard record.immich == serverKey(immich) else {
             throw UsageError(
                 "This out folder was made with another Immich server. Use a new out folder, or the same server address.")
         }
     }
 
-    /// Writes `run.json`: the server address (never the key; the first one recorded is kept)
-    /// and the matcher version and thresholds of this run.
-    public static func recordRun(out: URL, immich: URL, config: MatcherConfig) throws {
+    /// Writes `run.json`: the server address (never the key; the first one recorded is kept),
+    /// the matcher version and thresholds of this run, and the export folder (when given; else
+    /// the one recorded before is kept).
+    public static func recordRun(
+        out: URL, immich: URL, config: MatcherConfig, export: URL? = nil
+    ) throws {
         let earlier = (try? Data(contentsOf: runFile(out)))
             .flatMap { try? JSONDecoder().decode(RunRecord.self, from: $0) }
         let record = RunRecord(
             immich: earlier?.immich ?? serverKey(immich), matcherVersion: Matcher.version,
-            config: config)
+            config: config, export: export?.standardizedFileURL.path ?? earlier?.export)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         try encoder.encode(record).write(to: runFile(out), options: .atomic)
+    }
+
+    private static func record(_ out: URL) throws -> RunRecord? {
+        guard let data = try? Data(contentsOf: runFile(out)) else { return nil }
+        guard let record = try? JSONDecoder().decode(RunRecord.self, from: data) else {
+            throw UsageError("run.json in the out folder is damaged. Use a new out folder.")
+        }
+        return record
+    }
+
+    /// The Immich server recorded in `run.json`, or nil when there is no `run.json` yet.
+    public static func recordedServer(out: URL) throws -> URL? {
+        try record(out).flatMap { URL(string: $0.immich) }
+    }
+
+    /// The export folder of the last match, or nil when none is recorded.
+    public static func recordedExport(out: URL) throws -> URL? {
+        try record(out)?.export.map { URL(fileURLWithPath: $0, isDirectory: true) }
     }
 
     /// True when the folder looks synced (iCloud Drive, a cloud storage provider, Dropbox).

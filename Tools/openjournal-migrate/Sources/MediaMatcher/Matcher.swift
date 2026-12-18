@@ -33,14 +33,19 @@ public struct MatchResult: Codable, Sendable, Equatable {
     /// The export file, relative to the export root (for example `Resources/<UUID>.heic`).
     public var file: String?
     /// For `review`: the candidate the report pre-selects, a clear picture-only match above
-    /// `MatcherConfig.pictureReviewAbove`. Never an asset that another item holds.
+    /// `MatcherConfig.pictureReviewAbove`, or a lone time match above
+    /// `MatcherConfig.loneTimeAcceptDistance`. Never an asset that another item holds.
     public var suggested: String?
+    /// The Immich `localDateTime` (local wall time with a literal `Z`) of `immichAssetId`
+    /// (`matched`) or of `suggested` (`review`); nil otherwise. Its first 10 characters are
+    /// the photo's day in its own time zone.
+    public var immichLocalDateTime: String?
 
     public init(
         entryFile: String, assetId: String, status: MatchStatus, immichAssetId: String? = nil,
         method: MatchMethod? = nil, distance: Float? = nil, candidates: [String] = [],
         note: String? = nil, retry: Bool = false, timeDiff: TimeInterval? = nil,
-        file: String? = nil, suggested: String? = nil
+        file: String? = nil, suggested: String? = nil, immichLocalDateTime: String? = nil
     ) {
         self.entryFile = entryFile
         self.assetId = assetId
@@ -54,6 +59,7 @@ public struct MatchResult: Codable, Sendable, Equatable {
         self.timeDiff = timeDiff
         self.file = file
         self.suggested = suggested
+        self.immichLocalDateTime = immichLocalDateTime
     }
 }
 
@@ -71,6 +77,10 @@ public struct MatcherConfig: Codable, Sendable, Equatable {
     /// and a different one overlap: it goes to review, with the match suggested.
     public var pictureReviewAbove: Float = 0.50
     public var dayRadius: Int = 1
+    /// A lone time match (exact or shifted, one candidate) is linked automatically only up to
+    /// this distance; up to `reviewDistance` it goes to review with the candidate suggested.
+    /// Two wrong lone time matches in a spot check scored 0.81 and 0.84.
+    public var loneTimeAcceptDistance: Float = 0.75
 
     public init() {}
     public init(acceptDistance: Float, reviewDistance: Float) {
@@ -94,6 +104,8 @@ public final class MatchSession: Sendable {
         var pairs: [String: Float] = [:]
         /// Immich id -> `fileCreatedAt`, for the time difference of a result.
         var createdAt: [String: Date] = [:]
+        /// Immich id -> `localDateTime`, for the photo day of a result.
+        var localTimes: [String: String] = [:]
         /// Immich id -> the export assets that hold it as `matched`.
         var claims: [String: [Claim]] = [:]
         /// Export asset key -> the Immich id it holds.
@@ -135,7 +147,7 @@ public final class MatchSession: Sendable {
 public struct Matcher: Sendable {
     /// Bump whenever the matching rules change (filters, constants, what goes to review), so a
     /// rerun matches everything again instead of reusing results made under the old rules.
-    public static let version = 3
+    public static let version = 4
 
     let source: CandidateSource
     let comparer: PictureComparer
@@ -265,6 +277,12 @@ public struct Matcher: Sendable {
             scored[i].result.distance =
                 scored[i].file.flatMap { state.pairs[Matcher.pairKey($0, id)] }
         }
+        // The local time of the linked or suggested asset, for the photo day.
+        for i in scored.indices where !scored[i].fixed {
+            let r = scored[i].result
+            let id = r.status == .matched ? r.immichAssetId : r.status == .review ? r.suggested : nil
+            scored[i].result.immichLocalDateTime = id.flatMap { state.localTimes[$0] }
+        }
         return scored.map(\.result)
     }
 
@@ -347,6 +365,7 @@ public struct Matcher: Sendable {
             for c in list where seen.insert(c.id).inserted {
                 candidates.append(c)
                 state.createdAt[c.id] = c.fileCreatedAt
+                state.localTimes[c.id] = c.localDateTime
                 if day == entry.day { onEntryDay.insert(c.id) }
             }
         }
@@ -477,7 +496,7 @@ public struct Matcher: Sendable {
                 guard let d = s.first?.1 else {
                     return finish(reviewOrUnmatched(merged([c.id], edited)))
                 }
-                if d <= config.reviewDistance {
+                if d <= min(config.loneTimeAcceptDistance, config.reviewDistance) {
                     return finish(
                         make(
                             MatchResult(
@@ -486,7 +505,14 @@ public struct Matcher: Sendable {
                                 method: shifted ? .timeShifted : .time, distance: d),
                             timeDiff: gap(c), alt: merged([c.id], edited)))
                 }
-                return finish(reviewOrUnmatched(merged([c.id], edited)))
+                let note: String? = shifted ? "shifted time" : nil
+                if d <= config.reviewDistance {
+                    // Where a lone time match can be wrong: review, with it suggested.
+                    var item = reviewOrUnmatched(merged([c.id], edited), note: note)
+                    item.result.suggested = c.id
+                    return finish(item)
+                }
+                return finish(reviewOrUnmatched(merged([c.id], edited), note: note))
             }
             if near.count > 1 {
                 let s = try await scoreAll(near)
