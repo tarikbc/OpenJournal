@@ -220,6 +220,16 @@ private func photoBody(id: String, file: String) -> String {
         #expect(Set(e.issues.map(\.kind)) == [.assetWithoutIdOrFile, .gridItemOutsideGrid])
     }
 
+    @Test func emptyAssetGridIsIgnored() throws {
+        let e = ExportParser.parseEntry(
+            html: Data(
+                #"<html><body><p class="p1"><span class="s1"><div class="pageContainer"><div class="pageHeader">x</div><div class="assetGrid"></div><div class="title">T</div></div></span></p></body></html>"#
+                    .utf8),
+            fileName: "2026-01-02.html", sourceFile: "Entries/2026-01-02.html", exportRoot: nil)
+        #expect(e.entry?.assets.isEmpty == true)
+        #expect(e.issues.isEmpty)
+    }
+
     @Test func exportRootMayBeNestedFolder() throws {
         let root = try makeExport(entries: ["2026-01-02.html": photoBody(id: "A", file: "A.heic")])
         let outer = FileManager.default.temporaryDirectory.appendingPathComponent("oj-outer-\(UUID().uuidString)")

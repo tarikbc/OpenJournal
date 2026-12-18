@@ -82,7 +82,10 @@ public enum ExportParser {
 
             let item = hasClass("gridItem")
             let grid = hasClass("assetGrid")
-            let query = "//div[\(item) or (\(grid) and not(.//div[\(item)]))]"
+            // An assetGrid without gridItems is one asset only when it carries an
+            // assetType_ class or an image; empty grids (entries without media) are ignored.
+            let bareGrid = "\(grid) and not(.//div[\(item)]) and (contains(@class, 'assetType_') or .//img[@src])"
+            let query = "//div[\(item) or (\(bareGrid))]"
             for case let node as XMLElement in try doc.nodes(forXPath: query) {
                 let cls = node.attribute(forName: "class")?.stringValue ?? ""
                 let isItem = cls.split(whereSeparator: \.isWhitespace).contains("gridItem")
