@@ -59,12 +59,28 @@ func place(_ name: String, at point: GeoPoint, source: PlaceSource = .search) ->
     Place(name: name, latitude: point.latitude, longitude: point.longitude, source: source)
 }
 
-/// An entry on `day` with `media` (photos, in this order) and `places`.
+/// The moment "yyyy-MM-dd HH:mm" on the clocks of `zone`; stops the run for a text that is not one.
+func moment(_ text: String, zone: String = "America/Sao_Paulo") -> Date {
+    let parts = text.split(separator: " ")
+    let clock = parts.count == 2 ? parts[1].split(separator: ":").compactMap { Int($0) } : []
+    var calendar = Calendar(identifier: .gregorian)
+    guard let day = parts.first.flatMap({ CalendarDay(String($0)) }), clock.count == 2,
+        let timeZone = TimeZone(identifier: zone)
+    else { preconditionFailure("not a moment: \(text) in \(zone)") }
+    calendar.timeZone = timeZone
+    let components = DateComponents(year: day.year, month: day.month, day: day.day, hour: clock[0], minute: clock[1])
+    guard let date = calendar.date(from: components) else { preconditionFailure("not a moment: \(text)") }
+    return date
+}
+
+/// An entry on the journal day `day`, written at `created` on the clocks of `zone` (its `timeZone`), with `media`
+/// (photos, in this order) and `places`.
 func entry(
-    _ day: String, media: [MediaLink] = [], places: [Place] = [], conflictOf: UUID? = nil, id: UUID = UUID()
+    _ day: String, created: String = "2026-12-14 21:00", zone: String = "America/Sao_Paulo",
+    media: [MediaLink] = [], places: [Place] = [], conflictOf: UUID? = nil, id: UUID = UUID()
 ) -> Entry {
-    Entry(
-        id: id, day: day, timeZone: "America/Sao_Paulo", createdAt: Date(timeIntervalSince1970: 1_797_000_000),
-        updatedAt: Date(timeIntervalSince1970: 1_797_000_000), body: "",
+    let createdAt = moment(created, zone: zone)
+    return Entry(
+        id: id, day: day, timeZone: zone, createdAt: createdAt, updatedAt: createdAt, body: "",
         media: media.map { MediaRef(link: $0, type: .photo) }, places: places, conflictOf: conflictOf)
 }
