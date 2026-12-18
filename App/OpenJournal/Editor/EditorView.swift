@@ -20,8 +20,9 @@ struct EditorServices {
 }
 
 /// The editor (screen 3): Cancel, the journal day, Done; the photos and videos in a row (tap to view, drag or the
-/// context menu to reorder, remove); the title; the places; the Markdown text; the note "Encrypted on this iPhone";
-/// and a floating glass toolbar: Today's photos, the photo library, Place, and Text style.
+/// context menu to reorder, remove); the title; the places; the text as rich text (bullets, bold and italic, stored
+/// as Markdown: `RichTextController`); the note "Encrypted on this iPhone"; and a floating glass toolbar: Today's
+/// photos, the photo library, Place, and Text style.
 ///
 /// It edits a draft that the app made and registered (`AppModel.openEditor`). The app saves that draft when it leaves
 /// the foreground and before the device lock, and unregisters it when the editor's sheet is dismissed, never when a
@@ -34,7 +35,9 @@ struct EditorView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
     let draft: EditorDraft
-    @State private var selection: TextSelection?
+    @State private var editor = RichTextController()
+    /// A new entry put the cursor in its text once (a viewer closing over the editor does not do it again).
+    @State private var focusedOnOpen = false
     @State private var saveFailed = false
     @State private var confirmDiscard = false
     /// Discard could not undo what was stored while the editor was open: the entry changed on another device.
@@ -47,7 +50,7 @@ struct EditorView: View {
     @State private var viewer: ViewerTarget?
     @FocusState private var focus: Field?
 
-    private enum Field: Hashable { case title, body }
+    private enum Field: Hashable { case title }
 
     private struct ViewerTarget: Identifiable {
         let id = UUID()
@@ -74,7 +77,7 @@ struct EditorView: View {
                     .font(.title.bold())
                     .focused($focus, equals: .title)
                     .submitLabel(.next)
-                    .onSubmit { focus = .body }
+                    .onSubmit { editor.focus() }
                     .padding(.horizontal, 20)
                     .padding(.top, 16)
                     .accessibilityIdentifier("entryTitleField")
@@ -82,11 +85,9 @@ struct EditorView: View {
                     placeChips
                         .padding(.top, 10)
                 }
-                TextEditor(text: $draft.text, selection: $selection)
-                    .font(.body)
-                    .scrollContentBackground(.hidden)
-                    .scrollDismissesKeyboard(.interactively)
-                    .focused($focus, equals: .body)
+                // A new entry's text starts with an empty bullet; the text view has the accessibility identifier
+                // "entryBodyEditor".
+                RichTextEditor(controller: editor, markdown: draft.text) { draft.text = $0 }
                     .overlay(alignment: .topLeading) {
                         if draft.text.isEmpty {
                             Text("Start writing…")
@@ -99,15 +100,13 @@ struct EditorView: View {
                     }
                     .padding(.horizontal, 15)
                     .padding(.top, 8)
-                    .accessibilityLabel("Entry text")
-                    .accessibilityIdentifier("entryBodyEditor")
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .background(Color(.systemBackground))
             .safeAreaBar(edge: .bottom) { bottomBar }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { topBar }
-            .animation(.snappy, value: focus == .body)
+            .animation(.snappy, value: editor.isEditing)
             .animation(.snappy, value: draft.media)
             .sheet(item: $todayPhotos) { model in
                 TodayPhotosView(model: model) { selection in
@@ -143,6 +142,7 @@ struct EditorView: View {
                 Text(Self.libraryProblemMessage(problem))
             }
             .onChange(of: pickerItems) { _, items in addPicked(items) }
+            .task { await focusNewEntry() }
         }
         // A swipe down must never drop typed text.
         .interactiveDismissDisabled(draft.hasUnsavedChanges)
@@ -237,7 +237,7 @@ struct EditorView: View {
     // MARK: Media row
 
     /// Smaller while typing in the text, so more of the text shows above the keyboard.
-    private var tileSide: CGFloat { focus == .body ? 56 : 112 }
+    private var tileSide: CGFloat { editor.isEditing ? 56 : 112 }
 
     private var mediaRow: some View {
         ScrollView(.horizontal, showsIndicators: false) {
@@ -264,7 +264,7 @@ struct EditorView: View {
     private func mediaTile(_ ref: MediaRef, index: Int) -> some View {
         let count = draft.media.count
         let shape = Self.tileShape(index: index, count: count, side: tileSide)
-        let compact = focus == .body
+        let compact = editor.isEditing
         return MediaImageView(ref: ref, size: .thumbnail)
             .frame(width: tileSide, height: tileSide)
             .clipShape(shape)
@@ -423,7 +423,7 @@ struct EditorView: View {
 
     private var bottomBar: some View {
         VStack(spacing: 10) {
-            if focus == nil {
+            if focus == nil && !editor.isEditing {
                 Label("Encrypted on this iPhone. Syncs when online.", systemImage: "lock")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
@@ -485,33 +485,13 @@ struct EditorView: View {
         }
     }
 
-
     // MARK: Text style
 
-    private var selectedRange: Range<String.Index>? {
-        switch selection?.indices {
-        case .selection(let range):
-            return range
-        case .multiSelection(let set):
-            guard let first = set.ranges.first, let last = set.ranges.last else { return nil }
-            return first.lowerBound..<last.upperBound
-        case .none:
-            return nil
-        @unknown default:
-            return nil
-        }
-    }
-
-    /// On when the selected words (or the cursor's lines, for List) have the style; a change adds or removes its
-    /// Markdown.
+    /// On when the selection (or the cursor's word or line) has the style; a change applies it in the text view.
     private func styleBinding(_ style: TextStyle) -> Binding<Bool> {
         Binding(
-            get: { draft.isActive(style, selection: selectedRange) },
-            set: { _ in
-                let range = draft.toggle(style, selection: selectedRange)
-                selection = TextSelection(range: range)
-                focus = .body
-            })
+            get: { editor.activeStyles.contains(style) },
+            set: { _ in editor.toggle(style) })
     }
 
     // MARK: Actions
@@ -555,6 +535,14 @@ struct EditorView: View {
             return "OpenJournal sees only the photos you chose. Choose more photos, then add them again."
         }
         return "They could not be read on this iPhone. Try again."
+    }
+
+    /// A new entry opens ready for the first topic: the cursor after its empty bullet, the keyboard up. An entry that
+    /// is opened to read or edit does not take the focus.
+    private func focusNewEntry() async {
+        guard isNew, !focusedOnOpen, RichMarkdown.isBlank(draft.text) else { return }
+        focusedOnOpen = true
+        await editor.focusWhenShown()
     }
 
     private func cancel() {
