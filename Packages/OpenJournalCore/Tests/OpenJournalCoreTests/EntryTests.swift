@@ -145,7 +145,7 @@ private func specEntryExample() throws -> String {
                 id: UUID(uuidString: "7c9e6679-7425-40de-944b-e07fc1f90ae7")!, kind: "audio", fileName: "memo.m4a",
                 byteCount: 2048)
         ],
-        extras: [Extra(kind: "weather", text: "Clear, 21 C")], source: "iphone",
+        extras: [Extra(kind: "weather", text: "Clear, 21 C")],
         conflictOf: UUID(uuidString: "9b2c4d6e-8f10-4a12-b345-6789abcdef01")!)
     #expect(decoded == .entry(expected))
     // The example is exactly what the encoder writes.

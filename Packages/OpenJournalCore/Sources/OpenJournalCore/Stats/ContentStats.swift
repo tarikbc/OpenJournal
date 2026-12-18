@@ -86,16 +86,20 @@ public struct ContentStats: Equatable, Sendable {
     public let wordsPerMonth: [MonthCount]
     /// At most `topPlaceCount` groups of places, most entries first, then by the folded name A–Z.
     public let topPlaces: [PlaceGroupStat]
-    /// At most `topMoodCount` mood words, most entries first, then A–Z.
+    /// At most `topMoodCount` mood words, most entries first, then by the folded word A–Z. Words are compared folded
+    /// (case and accents ignored, as place names) and count once per entry; a word shows as its first spelling (the
+    /// oldest entry's).
     public let topMoods: [WordCount]
-    /// The words of `topMoods` per month, by month, then by word A–Z. Months with no such word are left out.
+    /// The words of `topMoods` per month, by month, then by the folded word A–Z, each with the spelling of
+    /// `topMoods`. Months with no such word are left out.
     public let moodMonths: [MoodMonth]
     /// The same months as `wordsPerMonth`.
     public let mediaPerMonth: [MonthMedia]
     /// Photos and Live Photos, also those still on the iPhone only.
     public let photoCount: Int
     public let videoCount: Int
-    /// The entries on today's month and day in earlier years, newest first.
+    /// The entries on today's month and day in earlier years, newest first. On 29 February it shows the 29 February
+    /// entries of earlier leap years; in other years those entries do not show (28 February shows only 28 February).
     public let onThisDay: [PastEntry]
 
     init(entries: [Entry], today: CalendarDay) {
@@ -235,7 +239,8 @@ public struct ContentStats: Equatable, Sendable {
 
     private struct MonthWord: Hashable {
         let month: StatsMonth
-        let word: String
+        /// The folded word.
+        let key: [UInt8]
     }
 
     /// How many entries of one group have a name (folded).
@@ -308,25 +313,35 @@ public struct ContentStats: Equatable, Sendable {
         return groups.prefix(topPlaceCount).map(\.stat)
     }
 
-    /// The top mood words and their months. A word counts once per entry (`moodWords`).
+    /// The top mood words and their months. A word counts once per entry (`moodWords`); words are compared folded
+    /// (case and accents ignored, as place names), and a word shows as its first spelling in counted order.
     private static func moods(of counted: [Counted]) -> ([WordCount], [MoodMonth]) {
-        var totals: [String: Int] = [:]
+        var folder = Folder()
+        var totals: [[UInt8]: Int] = [:]
+        var spellings: [[UInt8]: String] = [:]
         var byMonth: [MonthWord: Int] = [:]
         for item in counted {
             let month = StatsMonth(item.day)
+            var seen: Set<[UInt8]> = []
             for word in moodWords(item.entry.extras) {
-                totals[word, default: 0] += 1
-                byMonth[MonthWord(month: month, word: word), default: 0] += 1
+                let key = folder.fold(word)
+                guard seen.insert(key).inserted else { continue }
+                if spellings[key] == nil { spellings[key] = word }
+                totals[key, default: 0] += 1
+                byMonth[MonthWord(month: month, key: key), default: 0] += 1
             }
         }
-        let top = totals.sorted { a, b in a.value != b.value ? a.value > b.value : a.key < b.key }
-            .prefix(topMoodCount)
-            .map { WordCount(word: $0.key, count: $0.value) }
-        let kept = Set(top.map(\.word))
-        let months = byMonth.filter { kept.contains($0.key.word) }
-            .map { MoodMonth(month: $0.key.month, word: $0.key.word, count: $0.value) }
-            .sorted { a, b in a.month != b.month ? a.month < b.month : a.word < b.word }
-        return (top, months)
+        let top = totals.sorted { a, b in
+            a.value != b.value ? a.value > b.value : a.key.lexicographicallyPrecedes(b.key)
+        }
+        .prefix(topMoodCount)
+        let kept = Set(top.map(\.key))
+        let months = byMonth.filter { kept.contains($0.key.key) }
+            .sorted { a, b in
+                a.key.month != b.key.month ? a.key.month < b.key.month : a.key.key.lexicographicallyPrecedes(b.key.key)
+            }
+            .map { MoodMonth(month: $0.key.month, word: spellings[$0.key.key] ?? "", count: $0.value) }
+        return (top.map { WordCount(word: spellings[$0.key] ?? "", count: $0.value) }, months)
     }
 
     /// A letter or a number (Unicode general categories L and N).

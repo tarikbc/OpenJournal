@@ -173,6 +173,21 @@ struct ContentStatsTests {
         #expect(stats.topMoods == [WordCount(word: "Calm", count: 1), WordCount(word: "Family", count: 1)])
     }
 
+    @Test func moodWordsFoldCaseAndAccents() {
+        let first = entry("2026-12-01", extras: [mood("Calm · X")])
+        let second = entry("2026-12-02", extras: [mood("calm · Y")])
+        let stats = content([second, first])
+        #expect(stats.topMoods == [WordCount(word: "Calm", count: 2)])
+        #expect(stats.moodMonths == [MoodMonth(month: month(2026, 12), word: "Calm", count: 2)])
+        // Accents fold too, and two spellings in one entry count once; ties go A–Z by the folded word.
+        let accents = content([
+            entry("2026-11-30", extras: [mood("Ánimo, ánimo, Calm · Z")]), entry("2026-12-03", extras: [mood("animo")]),
+        ])
+        #expect(accents.topMoods == [WordCount(word: "Ánimo", count: 2), WordCount(word: "Calm", count: 1)])
+        let mixed = content([entry("2026-12-01", extras: [mood("calm, Anxious")])])
+        #expect(mixed.topMoods.map(\.word) == ["Anxious", "calm"])
+    }
+
     // MARK: Photos
 
     @Test func photosAndVideosPerMonth() {
@@ -216,6 +231,18 @@ struct ContentStatsTests {
         #expect(
             content([lastYear, earlier, sevenYears], today: today).onThisDay.map(\.id)
                 == [lastYear.id, earlier.id, sevenYears.id])
+    }
+
+    @Test func onThisDayOnLeapDay() {
+        let leapDay = entry("2024-02-29")
+        let dayBefore = entry("2024-02-28")
+        // On 29 February: the 29 February entries of earlier leap years.
+        let leap = content([dayBefore, leapDay], today: d("2028-02-29"))
+        #expect(leap.onThisDay == [PastEntry(id: leapDay.id, day: "2024-02-29", yearsAgo: 4)])
+        // In other years 29 February does not show: 28 February shows only 28 February.
+        let plain = content([dayBefore, leapDay], today: d("2027-02-28"))
+        #expect(plain.onThisDay == [PastEntry(id: dayBefore.id, day: "2024-02-28", yearsAgo: 3)])
+        #expect(content([leapDay], today: d("2027-03-01")).onThisDay.isEmpty)
     }
 
     // MARK: What counts
