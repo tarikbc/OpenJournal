@@ -139,4 +139,17 @@ enum EntryDay {
         let c = calendar().dateComponents([.year, .month, .day], from: date)
         return String(format: "%04d-%02d-%02d", c.year ?? 1970, c.month ?? 1, c.day ?? 1)
     }
+
+    /// The hour a journal day ends. An entry is about a day, not about the moment it is written: an entry started
+    /// before this hour belongs to the day before, because it is the evening entry written after midnight.
+    static let dayEndsAtHour = 5
+
+    /// The day a new entry started at `now` is about (see `dayEndsAtHour`).
+    static func journalDay(for now: Date) -> String {
+        let calendar = calendar()
+        guard calendar.component(.hour, from: now) < dayEndsAtHour,
+            let dayBefore = calendar.date(byAdding: .day, value: -1, to: now)
+        else { return string(from: now) }
+        return string(from: dayBefore)
+    }
 }
