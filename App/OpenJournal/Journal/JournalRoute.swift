@@ -1,4 +1,5 @@
 import Foundation
+import OpenJournalCore
 
 /// Where a journal day opens (a calendar tap, a day to fill, later a reminder): a new entry on an empty day, the one
 /// entry of the day, or the list of the day's entries.
@@ -31,4 +32,12 @@ enum TimelineRoute: Hashable {
     case day(String)
     /// The empty days from the habit start to yesterday.
     case daysToFill
+    /// Every entry on one map (G2); a focus opens on a place with its entries.
+    case places(PlacesFocus?)
+}
+
+/// Where the Places page opens: a region around `center`, with the sheet of `entryIDs` open.
+struct PlacesFocus: Hashable, Sendable {
+    let center: GeoPoint
+    let entryIDs: [UUID]
 }

@@ -18,6 +18,18 @@ public struct MapPin: Equatable, Sendable, Identifiable {
     public let kind: MapPinKind
     /// The photos at a photo pin's spot (1 or more); 0 for a place pin.
     public let photoCount: Int
+
+    public init(
+        id: String, entryID: UUID, day: String, point: GeoPoint, name: String?, kind: MapPinKind, photoCount: Int
+    ) {
+        self.id = id
+        self.entryID = entryID
+        self.day = day
+        self.point = point
+        self.name = name
+        self.kind = kind
+        self.photoCount = photoCount
+    }
 }
 
 /// Photos of one entry taken near each other.

@@ -101,11 +101,15 @@ struct SearchChips: View {
         let filter = model.filter
         ScrollView(.horizontal) {
             HStack(spacing: 8) {
-                chip("All", id: "all", isOn: filter.isEmpty) { model.filter = SearchFilter() }
-                chip("With photos", id: "photos", isOn: filter.withPhotos) { model.filter.withPhotos.toggle() }
-                chip("Places", id: "places", isOn: filter.withPlaces) { model.filter.withPlaces.toggle() }
+                GlassChip("All", identifier: "searchChip-all", isOn: filter.isEmpty) { model.filter = SearchFilter() }
+                GlassChip("With photos", identifier: "searchChip-photos", isOn: filter.withPhotos) {
+                    model.filter.withPhotos.toggle()
+                }
+                GlassChip("Places", identifier: "searchChip-places", isOn: filter.withPlaces) {
+                    model.filter.withPlaces.toggle()
+                }
                 ForEach(model.years, id: \.self) { year in
-                    chip(String(year), id: String(year), isOn: filter.year == year) {
+                    GlassChip(String(year), identifier: "searchChip-\(year)", isOn: filter.year == year) {
                         model.filter.year = filter.year == year ? nil : year
                     }
                 }
@@ -114,23 +118,6 @@ struct SearchChips: View {
             .padding(.vertical, 6)
         }
         .scrollIndicators(.hidden)
-    }
-
-    @ViewBuilder private func chip(
-        _ title: String, id: String, isOn: Bool, action: @escaping () -> Void
-    ) -> some View {
-        let button = Button(action: action) {
-            Text(title)
-                .font(.subheadline.weight(.semibold))
-                .lineLimit(1)
-        }
-        .accessibilityIdentifier("searchChip-\(id)")
-        .accessibilityAddTraits(isOn ? .isSelected : [])
-        if isOn {
-            button.buttonStyle(.glassProminent)
-        } else {
-            button.buttonStyle(.glass)
-        }
     }
 }
 
@@ -158,66 +145,20 @@ private struct PlaceMatchRow: View {
     }
 }
 
-/// One matching entry: the first photo or video (or a quiet tile), the marked title, the date and the first place,
-/// and the marked part of the text. Without a title, the text leads. At the largest text sizes the picture goes above
-/// the text, and the text gets more lines.
+/// One matching entry (`EntryListRow`): the first photo or video (or a quiet tile), the marked title, the date and the
+/// first place, and the marked part of the text.
 struct SearchHitRow: View {
     let hit: SearchHit
 
-    @Environment(\.dynamicTypeSize) private var typeSize
-    /// The thumbnail grows with the text size, up to a limit.
-    @ScaledMetric(relativeTo: .headline) private var scaledThumbnail: CGFloat = 56
-
     var body: some View {
-        let isLarge = typeSize.isAccessibilitySize
-        let layout = isLarge
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
-            : AnyLayout(HStackLayout(alignment: .top, spacing: 12))
-        layout {
-            thumbnail(side: min(scaledThumbnail, 96))
-            VStack(alignment: .leading, spacing: 3) {
-                if let title = hit.title {
-                    Text(SearchResultsView.attributed(title))
-                        .font(.headline)
-                        .foregroundStyle(.primary)
-                        .lineLimit(isLarge ? 4 : 2)
-                }
-                Text(footer)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(isLarge ? 3 : 1)
-                if !hit.snippet.text.isEmpty {
-                    Text(SearchResultsView.attributed(hit.snippet))
-                        .font(hit.title == nil ? .body : .subheadline)
-                        .foregroundStyle(hit.title == nil ? .primary : .secondary)
-                        .lineLimit(isLarge ? 8 : 3)
-                }
-            }
-            .multilineTextAlignment(.leading)
-        }
-        .padding(.vertical, 2)
+        EntryListRow(
+            media: hit.firstMedia, tileSymbol: hit.placeNames.isEmpty ? "text.alignleft" : "mappin.and.ellipse",
+            title: hit.title.map(SearchResultsView.attributed), footer: footer,
+            text: SearchResultsView.attributed(hit.snippet))
     }
 
     /// "16 December 2026 · Pinheiros market" (the journal day in the iPhone's language).
     private var footer: String {
         [EntryDay.dateTitle(hit.day, style: .long), hit.placeNames.first].compactMap { $0 }.joined(separator: " · ")
-    }
-
-    @ViewBuilder private func thumbnail(side: CGFloat) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
-        Group {
-            if let media = hit.firstMedia {
-                MediaImageView(ref: media, size: .thumbnail)
-            } else {
-                ZStack {
-                    Rectangle().fill(Color(.tertiarySystemFill))
-                    Image(systemName: hit.placeNames.isEmpty ? "text.alignleft" : "mappin.and.ellipse")
-                        .foregroundStyle(.secondary)
-                }
-                .accessibilityHidden(true)
-            }
-        }
-        .frame(width: side, height: side)
-        .clipShape(shape)
     }
 }
