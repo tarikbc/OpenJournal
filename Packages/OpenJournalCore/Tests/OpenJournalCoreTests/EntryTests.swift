@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Testing
 
@@ -167,17 +168,36 @@ private func specEntryExample() throws -> String {
 @Test func contentHashIgnoresSealAndRevision() throws {
     let key = JournalKey.generate()
     let payload = EntryPayload.entry(sampleEntry())
-    let hash = try payload.contentHash()
+    let hash = try payload.contentHash(key: key)
     #expect(Data(base64Encoded: hash)?.count == 32)
     // The same content sealed twice, at other revisions, opens to the same hash.
     let one = try EntryCipher.seal(payload, id: entryID, revision: 1, key: key)
     let five = try EntryCipher.seal(payload, id: entryID, revision: 5, key: key)
     #expect(one != five)
-    #expect(try EntryCipher.open(one, id: entryID, revision: 1, key: key).contentHash() == hash)
-    #expect(try EntryCipher.open(five, id: entryID, revision: 5, key: key).contentHash() == hash)
+    #expect(try EntryCipher.open(one, id: entryID, revision: 1, key: key).contentHash(key: key) == hash)
+    #expect(try EntryCipher.open(five, id: entryID, revision: 5, key: key).contentHash(key: key) == hash)
     // Any change of content changes it.
     var edited = sampleEntry()
     edited.body += "!"
-    #expect(try EntryPayload.entry(edited).contentHash() != hash)
-    #expect(try EntryPayload.deleted(id: entryID, deletedAt: edited.updatedAt).contentHash() != hash)
+    #expect(try EntryPayload.entry(edited).contentHash(key: key) != hash)
+    #expect(try EntryPayload.deleted(id: entryID, deletedAt: edited.updatedAt).contentHash(key: key) != hash)
+}
+
+@Test func contentHashIsKeyed() throws {
+    let payload = EntryPayload.deleted(id: entryID, deletedAt: sampleEntry().updatedAt)
+    let one = try JournalKey(rawRepresentation: Data(repeating: 1, count: 32), keyVersion: 1)
+    let two = try JournalKey(rawRepresentation: Data(repeating: 2, count: 32), keyVersion: 1)
+    let hash = try payload.contentHash(key: one)
+    // The same key gives the same hash; another key gives another one.
+    #expect(try payload.contentHash(key: one) == hash)
+    #expect(try payload.contentHash(key: two) != hash)
+    // A guessable payload (a deletion) does not give its plain SHA-256: the hash needs the journal key.
+    let canonical = try JournalJSON.encode(payload)
+    #expect(hash != Data(SHA256.hash(data: canonical)).base64EncodedString())
+    // HMAC-SHA256 over the canonical JSON, with a key made by HKDF-SHA256 (no salt,
+    // info "openjournal-content-hash", 32 bytes) from the journal key.
+    let hashKey = HKDF<SHA256>.deriveKey(
+        inputKeyMaterial: one.symmetricKey, info: Data("openjournal-content-hash".utf8), outputByteCount: 32)
+    let expected = Data(HMAC<SHA256>.authenticationCode(for: canonical, using: hashKey)).base64EncodedString()
+    #expect(hash == expected)
 }

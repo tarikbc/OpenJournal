@@ -118,7 +118,7 @@ private struct E2EDevice: Sendable {
         let blob = try EntryCipher.seal(payload, id: id, revision: revision, key: key)
         try await store.put(
             id: id, revision: revision, baseRevision: base, blob: blob, dirty: true,
-            contentHash: try payload.contentHash())
+            contentHash: try payload.contentHash(key: key))
     }
 
     /// The body of each of `ids` stored on this device.

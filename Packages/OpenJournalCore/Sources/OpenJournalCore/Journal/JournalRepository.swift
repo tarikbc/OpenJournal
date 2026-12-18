@@ -191,7 +191,7 @@ public final class JournalRepository {
         let blob = try EntryCipher.seal(canonical, id: id, revision: revision, key: key)
         try store.put(
             id: id, revision: revision, baseRevision: base, blob: blob, dirty: true,
-            contentHash: try canonical.contentHash())
+            contentHash: try canonical.contentHash(key: key))
         return canonical
     }
 }

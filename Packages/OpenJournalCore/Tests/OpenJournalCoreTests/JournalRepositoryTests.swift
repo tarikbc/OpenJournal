@@ -293,7 +293,11 @@ struct JournalRepositoryTests {
             let second = try await r.save(e, original: first)
 
             let known = await a.store.knownContent(first.id)
-            #expect(known == [try EntryPayload.entry(first).contentHash(), try EntryPayload.entry(second).contentHash()])
+            #expect(
+                known == [
+                    try EntryPayload.entry(first).contentHash(key: lab.key),
+                    try EntryPayload.entry(second).contentHash(key: lab.key),
+                ])
 
             try await r.delete(second)
             let withDelete = await a.store.knownContent(first.id)

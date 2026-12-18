@@ -896,7 +896,7 @@ struct Lab: Sendable {
         let blob = try EntryCipher.seal(payload, id: id, revision: revision, key: key)
         try await device.store.put(
             id: id, revision: revision, baseRevision: base, blob: blob, dirty: true,
-            contentHash: try payload.contentHash())
+            contentHash: try payload.contentHash(key: key))
     }
 
     func write(_ id: UUID, _ body: String, at updatedAt: Date = defaultUpdatedAt, on device: Device) async throws {

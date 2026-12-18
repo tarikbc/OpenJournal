@@ -208,7 +208,7 @@ public actor SyncEngine {
         // app version or the right key.
         guard let local = store.record(id) else {
             let payload = open(change, key: key)
-            try storeIncoming(change, payload: payload, store: store)
+            try storeIncoming(change, payload: payload, key: key, store: store)
             if payload != nil { return .stored }
             try store.markUnreadable(id: id, serverRevision: incoming)
             return .unreadable
@@ -235,7 +235,7 @@ public actor SyncEngine {
                 try store.markUnreadable(id: id, serverRevision: incoming)
                 return .unreadable
             }
-            try storeIncoming(change, payload: payload, store: store)
+            try storeIncoming(change, payload: payload, key: key, store: store)
             return .stored
         }
         let localBlob = try store.blob(id)
@@ -258,7 +258,7 @@ public actor SyncEngine {
     /// base of our local edit. After a restore that version is either one this device has held (an ancestor of
     /// ours), or an edit this device never saw: another device's edit that reached the server only after the
     /// restore, made before or after it. Device clocks cannot tell these apart, so the engine decides by content
-    /// (`EntryPayload.contentHash`, and `LocalStore.knownContent`):
+    /// (`EntryPayload.contentHash(key:)`, and `LocalStore.knownContent`):
     /// - the same content as ours: it is adopted (stored clean at its revision); no copy, no push;
     /// - content this device has held: an ancestor, so ours is pushed again (returns nil);
     /// - other content, or a blob that does not open: both are kept (`keepBoth`), and nothing is pushed over it.
@@ -272,11 +272,11 @@ public actor SyncEngine {
         guard let ours = try? EntryCipher.open(localBlob, id: change.id, revision: local.revision, key: key) else {
             return local.dirty ? nil : try keepBoth(change, local: local, localBlob: localBlob, key: key, store: store)
         }
-        guard let theirs = open(change, key: key), let theirHash = try? theirs.contentHash() else {
+        guard let theirs = open(change, key: key), let theirHash = try? theirs.contentHash(key: key) else {
             return try keepBoth(change, local: local, localBlob: localBlob, key: key, store: store)
         }
-        if theirHash == (try? ours.contentHash()) {
-            try storeIncoming(change, payload: theirs, store: store)
+        if theirHash == (try? ours.contentHash(key: key)) {
+            try storeIncoming(change, payload: theirs, key: key, store: store)
             return .stored
         }
         if store.knownContent(change.id).contains(theirHash) { return nil }
@@ -311,11 +311,12 @@ public actor SyncEngine {
             let copy = EntryPayload.entry(entry)
             let sealed = try EntryCipher.seal(copy, id: newID, revision: 1, key: key)
             try store.put(
-                id: newID, revision: 1, baseRevision: 0, blob: sealed, dirty: true, contentHash: try copy.contentHash())
+                id: newID, revision: 1, baseRevision: 0, blob: sealed, dirty: true,
+                contentHash: try copy.contentHash(key: key))
             copyID = newID
         }
         let theirs = open(change, key: key)
-        try storeIncoming(change, payload: theirs, store: store)
+        try storeIncoming(change, payload: theirs, key: key, store: store)
         if theirs != nil { return .keptBoth(copy: copyID, incomingOpens: true) }
         try store.markUnreadable(id: change.id, serverRevision: change.revision)
         return .keptBoth(copy: copyID, incomingOpens: false)
@@ -323,10 +324,12 @@ public actor SyncEngine {
 
     /// Stores the incoming version clean. `payload` is its opened payload (nil when it does not open); its content
     /// hash is remembered with it.
-    private static func storeIncoming(_ change: Change, payload: EntryPayload?, store: isolated LocalStore) throws {
+    private static func storeIncoming(
+        _ change: Change, payload: EntryPayload?, key: JournalKey, store: isolated LocalStore
+    ) throws {
         try store.put(
             id: change.id, revision: change.revision, baseRevision: change.revision, blob: change.blob, dirty: false,
-            contentHash: try payload?.contentHash())
+            contentHash: try payload?.contentHash(key: key))
     }
 
     // MARK: Push

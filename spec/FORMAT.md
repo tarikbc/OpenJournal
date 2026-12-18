@@ -216,8 +216,10 @@ lacks (base revision 0) or holds at a lower revision (base revision = the server
 them by the normal rule: base revision + 1.
 Ancestry rule: a restored server can hold a version that this device never saw: another device's edit that reached the
 server only after the restore, made before or after it. Device clocks cannot tell such an edit from an old version, so
-the client decides by content. It keeps, for each entry, the content hashes (SHA-256 of the canonical plaintext payload,
-base64) of the versions it has held: saved locally or pulled, the most recent 64. When the server holds a lower
+the client decides by content. It keeps, for each entry, the content hashes of the versions it has held: saved locally
+or pulled, the most recent 64. A content hash is HMAC-SHA256 of the canonical plaintext payload JSON, base64, with a key
+made from the journal key by HKDF-SHA256 (no salt, info `openjournal-content-hash`, 32 bytes). Without the journal key
+a stored hash tells nothing about the content. When the server holds a lower
 revision than the local copy, or one at or below the base of a local edit, the client:
 - adopts it when its content equals the local content (stores it at its revision; no copy, no push);
 - pushes the local version again only when its content is one of the known hashes (an older version of its own);

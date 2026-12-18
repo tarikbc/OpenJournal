@@ -268,10 +268,15 @@ public enum EntryPayload: Codable, Sendable, Equatable, Hashable {
 }
 
 extension EntryPayload {
-    /// SHA-256 of the canonical JSON (`JournalJSON.encode`), base64. The same content gives the same hash at any
-    /// revision and under any seal. Sync keeps the hashes of the versions a device has held
-    /// (`LocalStore.knownContent`).
-    public func contentHash() throws -> String {
-        Data(SHA256.hash(data: try JournalJSON.encode(self))).base64EncodedString()
+    /// HMAC-SHA256 of the canonical JSON (`JournalJSON.encode`), base64. Its key is derived from the journal key
+    /// (HKDF-SHA256, no salt, info `openjournal-content-hash`, 32 bytes), so a stored hash tells nothing about the
+    /// content without the journal key, not even for a guessable payload such as a deletion. The same content
+    /// under the same journal key gives the same hash at any revision and under any seal. Sync keeps the hashes
+    /// of the versions a device has held (`LocalStore.knownContent`).
+    public func contentHash(key: JournalKey) throws -> String {
+        let hashKey = HKDF<SHA256>.deriveKey(
+            inputKeyMaterial: key.symmetricKey, info: Data("openjournal-content-hash".utf8), outputByteCount: 32)
+        let code = HMAC<SHA256>.authenticationCode(for: try JournalJSON.encode(self), using: hashKey)
+        return Data(code).base64EncodedString()
     }
 }

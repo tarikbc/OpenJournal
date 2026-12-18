@@ -111,7 +111,7 @@ public actor LocalStore {
     /// A crash never pairs a record with another revision's blob.
     /// `unreadableRevision` is kept while it is greater than the new `baseRevision` (the new version does not
     /// build on the server's unreadable one, so it must not be pushed over it); otherwise it is cleared.
-    /// `contentHash` is `EntryPayload.contentHash()` of the blob's payload, when the caller knows it (every local
+    /// `contentHash` is `EntryPayload.contentHash(key:)` of the blob's payload, when the caller knows it (every local
     /// save, and every pulled version that opens). It is added to `knownContent(_:)` in the same state write.
     /// Pass nil for a blob that does not open, or one sealed again with the same payload.
     public func put(
@@ -142,7 +142,7 @@ public actor LocalStore {
         if let old { try? FileManager.default.removeItem(at: entriesURL.appendingPathComponent(old)) }
     }
 
-    /// Content hashes (`EntryPayload.contentHash()`) of the versions of this entry that this device has held:
+    /// Content hashes (`EntryPayload.contentHash(key:)`) of the versions of this entry that this device has held:
     /// saved locally or pulled, the most recent `knownContentLimit`, oldest first. Sync uses them to tell a
     /// version this device has seen (an ancestor of its own) from an edit it has never seen.
     public func knownContent(_ id: UUID) -> [String] { state.records[Self.key(id)]?.known ?? [] }
