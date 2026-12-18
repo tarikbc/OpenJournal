@@ -5,6 +5,7 @@ import OpenJournalCore
 
 // openjournal-migrate match: finds each journal photo and video in Immich.
 // openjournal-migrate review: see ReviewCommand.swift.
+// openjournal-migrate import: see ImportCommand.swift.
 // Reads the export and Immich (searches and thumbnails only); writes only to --out.
 // Prints counts only: never titles, text, file names or Immich ids.
 
@@ -39,6 +40,9 @@ func countsLine(_ c: MatchCounts) -> String {
 
 if CommandLine.arguments.dropFirst().first == "review" {
     await ReviewCommand.run(Array(CommandLine.arguments.dropFirst()))
+}
+if CommandLine.arguments.dropFirst().first == "import" {
+    await ImportCommand.run(Array(CommandLine.arguments.dropFirst()))
 }
 
 let options: MatchOptions
