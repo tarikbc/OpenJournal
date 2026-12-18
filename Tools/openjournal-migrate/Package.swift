@@ -22,7 +22,11 @@ let package = Package(
                 .product(name: "OpenJournalCore", package: "OpenJournalCore"),
             ]),
         .testTarget(
-            name: "AppleJournalExportTests", dependencies: ["AppleJournalExport"],
+            name: "AppleJournalExportTests",
+            dependencies: [
+                "AppleJournalExport",
+                .product(name: "OpenJournalCore", package: "OpenJournalCore"),
+            ],
             resources: [.copy("Fixtures")]),
         .testTarget(name: "MediaMatcherTests", dependencies: ["MediaMatcher"]),
     ],

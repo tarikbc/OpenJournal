@@ -1,4 +1,5 @@
 import AVFoundation
+import OpenJournalCore
 import CoreGraphics
 import Foundation
 import ImageIO
@@ -40,7 +41,9 @@ private func writeImage(
     return CGImageDestinationFinalize(dest)
 }
 
-private func writeVideo(_ url: URL, width: Int, height: Int, seconds: Int) async throws {
+private func writeVideo(
+    _ url: URL, width: Int, height: Int, seconds: Int, rotation: CGFloat = 0
+) async throws {
     let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
     let input = AVAssetWriterInput(
         mediaType: .video,
@@ -54,10 +57,11 @@ private func writeVideo(_ url: URL, width: Int, height: Int, seconds: Int) async
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
             kCVPixelBufferWidthKey as String: width, kCVPixelBufferHeightKey as String: height,
         ])
+    input.transform = CGAffineTransform(rotationAngle: rotation)
     writer.add(input)
     writer.startWriting()
     writer.startSession(atSourceTime: .zero)
-    for i in 0...seconds {
+    for i in 0..<seconds {
         var buffer: CVPixelBuffer?
         CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_32BGRA, nil, &buffer)
         let pb = try #require(buffer)
@@ -70,6 +74,7 @@ private func writeVideo(_ url: URL, width: Int, height: Int, seconds: Int) async
         adaptor.append(pb, withPresentationTime: CMTime(value: Int64(i), timescale: 1))
     }
     input.markAsFinished()
+    writer.endSession(atSourceTime: CMTime(value: Int64(seconds), timescale: 1))
     await writer.finishWriting()
     if writer.status != .completed { throw writer.error ?? CocoaError(.fileWriteUnknown) }
 }
@@ -103,15 +108,36 @@ private func writeVideo(_ url: URL, width: Int, height: Int, seconds: Int) async
         #expect(info.isVideo)
         #expect(info.width == 320 && info.height == 240)
         let d = try #require(info.duration)
-        #expect(abs(d - 2.0) <= 0.1 || abs(d - 3.0) <= 0.1)
+        #expect(abs(d - 2.0) <= 0.1)
+    }
+
+    @Test func rotatedVideoSwapsSize() async throws {
+        for (name, angle) in [("r90.mov", CGFloat.pi / 2), ("r270.mov", CGFloat.pi * 3 / 2)] {
+            let url = tempURL(name)
+            try await writeVideo(url, width: 320, height: 240, seconds: 2, rotation: angle)
+            let info = try await MediaProbe.probe(url)
+            #expect(info.isVideo && info.width == 240 && info.height == 320, "\(name)")
+        }
+        let url = tempURL("r180.mov")
+        try await writeVideo(url, width: 320, height: 240, seconds: 2, rotation: .pi)
+        let info = try await MediaProbe.probe(url)
+        #expect(info.width == 320 && info.height == 240)
+    }
+
+    @Test func heicOrientationSwapsSize() async throws {
+        let url = tempURL("a.heic")
+        let written = try writeImage(url, type: .heic, width: 800, height: 400, orientation: 6)
+        guard written else { Issue.record("HEIC writing is unavailable on this machine"); return }
+        let info = try await MediaProbe.probe(url)
+        #expect(info.width == 400 && info.height == 800)
     }
 
     @Test func wrongExtensionStillWorks() async throws {
         let heic = tempURL("a.jpeg")
-        if try writeImage(heic, type: .heic, width: 640, height: 480) {
-            let info = try await MediaProbe.probe(heic)
-            #expect(info.width == 640 && info.height == 480 && !info.isVideo)
-        }
+        let written = try writeImage(heic, type: .heic, width: 640, height: 480)
+        guard written else { Issue.record("HEIC writing is unavailable on this machine"); return }
+        let info0 = try await MediaProbe.probe(heic)
+        #expect(info0.width == 640 && info0.height == 480 && !info0.isVideo)
         let png = tempURL("b.heic")
         try writeImage(png, type: .png, width: 120, height: 80)
         let info = try await MediaProbe.probe(png)
@@ -128,8 +154,9 @@ private func writeVideo(_ url: URL, width: Int, height: Int, seconds: Int) async
     }
 
     /// Runs only with OJ_REAL_EXPORT set. Prints counts only.
-    @Test func realExportProbeSample() async throws {
-        guard let path = ProcessInfo.processInfo.environment["OJ_REAL_EXPORT"] else { return }
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["OJ_REAL_EXPORT"] != nil))
+    func realExportProbeSample() async throws {
+        let path = try #require(ProcessInfo.processInfo.environment["OJ_REAL_EXPORT"])
         let folder = URL(fileURLWithPath: path)
         let fm = FileManager.default
         var root = folder
@@ -162,5 +189,62 @@ private func writeVideo(_ url: URL, width: Int, height: Int, seconds: Int) async
         print("REAL failedByExt=\(failedByExt.sorted { $0.key < $1.key })")
         print("REAL aspectHistogram=\(histogram.sorted { Double($0.key)! < Double($1.key)! })")
         #expect(failed == 0)
+    }
+
+    /// Runs only with OJ_REAL_EXPORT, IMMICH_URL and IMMICH_API_KEY set. Prints counts only.
+    @Test(
+        .enabled(
+            if: ["OJ_REAL_EXPORT", "IMMICH_URL", "IMMICH_API_KEY"].allSatisfy {
+                ProcessInfo.processInfo.environment[$0] != nil
+            }))
+    func realSizesAgreeWithImmich() async throws {
+        let env = ProcessInfo.processInfo.environment
+        let folder = URL(fileURLWithPath: try #require(env["OJ_REAL_EXPORT"]))
+        let urlString = try #require(env["IMMICH_URL"])
+        let client = ImmichClient(
+            baseURL: try #require(URL(string: urlString)),
+            apiKey: try #require(env["IMMICH_API_KEY"]))
+        let fm = FileManager.default
+        var root = folder
+        if !fm.fileExists(atPath: folder.appendingPathComponent("Entries").path) {
+            let subs = ((try? fm.contentsOfDirectory(atPath: folder.path)) ?? [])
+                .map { folder.appendingPathComponent($0) }
+                .filter { fm.fileExists(atPath: $0.appendingPathComponent("Entries").path) }
+            root = try #require(subs.first)
+        }
+        let result = try ExportParser.parse(folder: folder)
+        var candidates: [(day: String, file: String, date: Date)] = []
+        for entry in result.entries {
+            for a in entry.assets where [.photo, .livePhoto, .video].contains(a.kind) {
+                if let f = a.file, let d = a.sidecar?.date { candidates.append((entry.day, f, d)) }
+            }
+        }
+        let step = max(1, candidates.count / 40)
+        let sample = candidates.enumerated().filter { $0.offset % step == 0 }.prefix(40).map(\.element)
+        var dayCache: [String: [ImmichAsset]] = [:]
+        struct Tally { var pairs = 0, agree = 0, swapped = 0, differs = 0 }
+        var image = Tally(), video = Tally()
+        var skipped = 0
+        for c in sample {
+            if dayCache[c.day] == nil {
+                dayCache[c.day] = try await client.assets(on: DayWindow(day: c.day))
+            }
+            let near = dayCache[c.day]!.filter { abs($0.fileCreatedAt.timeIntervalSince(c.date)) <= 2 }
+            guard near.count == 1, let w = near[0].width, let h = near[0].height, w > 0, h > 0,
+                let info = try? await MediaProbe.probe(root.appendingPathComponent(c.file))
+            else { skipped += 1; continue }
+            func ratio(_ a: Int, _ b: Int) -> Double { Double(a) / Double(b) }
+            func close(_ x: Double, _ y: Double) -> Bool { abs(x - y) / y <= 0.03 }
+            let mine = ratio(info.width, info.height), theirs = ratio(w, h)
+            var t = info.isVideo ? video : image
+            t.pairs += 1
+            if close(mine, theirs) { t.agree += 1 }
+            else if close(1 / mine, theirs) { t.swapped += 1 }
+            else { t.differs += 1 }
+            if info.isVideo { video = t } else { image = t }
+        }
+        print("LIVE sample=\(sample.count) unmatchedOrSkipped=\(skipped)")
+        print("LIVE image pairs=\(image.pairs) agree=\(image.agree) agreeOnlySwapped=\(image.swapped) differs=\(image.differs)")
+        print("LIVE video pairs=\(video.pairs) agree=\(video.agree) agreeOnlySwapped=\(video.swapped) differs=\(video.differs)")
     }
 }
