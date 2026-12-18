@@ -106,6 +106,8 @@ final class AppModel {
     @ObservationIgnored let currentDate: () -> Date
     /// The reminder settings (Settings › Journal › Reminders). Made at unlock and dropped on lock, like the calendar.
     private(set) var reminders: RemindersModel?
+    /// On-device search over the open journal. Made at unlock; the lock clears it (query, results, index) and drops it.
+    private(set) var search: SearchModel?
     /// The iPhone's local notifications (a fake in tests).
     @ObservationIgnored let notifications: any NotificationScheduling
     /// The plain day marker that the bedtime check reads. The lock never deletes it.
@@ -282,6 +284,7 @@ final class AppModel {
             reminders = RemindersModel(
                 config: config, center: notifications, marker: marker, now: currentDate,
                 onChange: { [weak self] in self?.entriesChanged() })
+            search = SearchModel(repository: repository)
             screen = .journal
             observeEntries(of: repository)
             entriesChanged()
@@ -346,6 +349,9 @@ final class AppModel {
         calendar = nil
         // The day marker stays: the bedtime check reads it while the journal is locked.
         reminders = nil
+        // The search's query, results and index go too, also from a view that still holds the model.
+        search?.clear()
+        search = nil
         // A day not shown yet waits for the next unlock; its route is chosen again from the entries then.
         if habitRoute != nil, let habitRouteDay { pendingDay = habitRouteDay }
         habitRoute = nil

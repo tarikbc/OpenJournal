@@ -4,7 +4,8 @@ import SwiftUI
 /// The journal (screen 1): a timeline of entry cards with collages, newest journal day first, grouped by month.
 /// "+" opens Today's photos, then the editor; a card opens the reading view (screen 4). The Calendar button opens the
 /// calendar with the streaks. A journal day asked for elsewhere (`AppModel.habitRoute`: a calendar tap on an empty
-/// day, a day to fill) opens here when no sheet is up: Today's photos on that day, then the editor.
+/// day, a day to fill) opens here when no sheet is up: Today's photos on that day, then the editor. The search field
+/// sits next to "+" in the bottom bar; while the search is open, its results (screen 7) take the place of the cards.
 ///
 /// The timeline is lazy: only the cards on screen are drawn, with thumbnails. Entries come decrypted from the
 /// repository; nothing here decrypts or logs them.
@@ -25,6 +26,8 @@ struct JournalListView: View {
     /// The entry as its card showed it when Delete was chosen (the shown-entry rule).
     @State private var deleteTarget: Entry?
     @State private var deleteProblem: EntryDeletion.Outcome?
+    /// The search field is open (focused, or with text).
+    @State private var isSearchPresented = false
 
     init(model: AppModel) {
         self.model = model
@@ -35,7 +38,11 @@ struct JournalListView: View {
         NavigationStack(path: $path) {
             Group {
                 if let repository = model.repository {
-                    timeline(repository)
+                    if let search = model.search, isSearchPresented || search.isActive {
+                        SearchResultsView(model: search)
+                    } else {
+                        timeline(repository)
+                    }
                 } else {
                     Color.clear
                 }
@@ -43,6 +50,9 @@ struct JournalListView: View {
             .background(Color(.systemGroupedBackground))
             .navigationTitle("Journal")
             .toolbar { toolbar }
+            .searchable(text: searchText, isPresented: $isSearchPresented, prompt: "Search")
+            .autocorrectionDisabled()
+            .onChange(of: isSearchPresented) { _, isPresented in searchPresentationChanged(isPresented) }
             .navigationDestination(for: TimelineRoute.self) { route in
                 destination(route)
             }
@@ -110,6 +120,8 @@ struct JournalListView: View {
     // MARK: Toolbar
 
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
+        // iOS leaves a custom large title out of the accessibility tree: VoiceOver gets the same header above the
+        // timeline (`accessibleHeader`).
         ToolbarItem(placement: .largeTitle) {
             VStack(alignment: .leading, spacing: 0) {
                 Text(EntryDay.headerTitle(today).uppercased())
@@ -120,9 +132,7 @@ struct JournalListView: View {
                     .font(.largeTitle.bold())
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .accessibilityElement(children: .combine)
-            .accessibilityAddTraits(.isHeader)
-            .accessibilityIdentifier("journalHeader")
+            .accessibilityHidden(true)
         }
         ToolbarItem(placement: .topBarTrailing) {
             Button { path.append(.calendar) } label: { Image(systemName: "calendar") }
@@ -145,7 +155,8 @@ struct JournalListView: View {
             .accessibilityLabel("More")
             .accessibilityIdentifier("moreButton")
         }
-        ToolbarSpacer(.flexible, placement: .bottomBar)
+        DefaultToolbarItem(kind: .search, placement: .bottomBar)
+        ToolbarSpacer(.fixed, placement: .bottomBar)
         ToolbarItem(placement: .bottomBar) {
             Button { newEntry() } label: {
                 Image(systemName: "plus")
@@ -200,6 +211,34 @@ struct JournalListView: View {
         }
         .refreshable { await model.refresh() }
         .accessibilityIdentifier("timeline")
+        .safeAreaInset(edge: .top, spacing: 0) { accessibleHeader }
+    }
+
+    // MARK: Search
+
+    /// The search field's text: the open journal's search query.
+    private var searchText: Binding<String> {
+        Binding(get: { model.search?.query ?? "" }, set: { model.search?.query = $0 })
+    }
+
+    /// The search opened: make its index ahead of the first word. It closed (Cancel): no query and no chip are left.
+    private func searchPresentationChanged(_ isPresented: Bool) {
+        if isPresented {
+            model.search?.prepare()
+        } else {
+            model.search?.reset()
+        }
+    }
+
+    /// The large title's date and "Journal" for VoiceOver and UI tests: a heading one point high above the timeline's
+    /// cards, with no visible part (the large title shows them).
+    private var accessibleHeader: some View {
+        Color.clear
+            .frame(maxWidth: .infinity, minHeight: 1, maxHeight: 1)
+            .accessibilityElement()
+            .accessibilityLabel("\(EntryDay.headerTitle(today)), Journal")
+            .accessibilityAddTraits(.isHeader)
+            .accessibilityIdentifier("journalHeader")
     }
 
     private func refreshToday() {

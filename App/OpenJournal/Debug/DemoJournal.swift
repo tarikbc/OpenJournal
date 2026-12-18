@@ -54,7 +54,9 @@ enum DemoJournal {
         let rainDay = day(5)
         let runDay = day(12)
         let dinnerDay = day(33)
+        let beachDay = day(70)
         let snowDay = day(340)
+        let newYearDay = day(400)
         return [
             Entry(
                 id: UUID(uuidString: "D0000000-0000-4000-8000-000000000001")!, day: marketDay, timeZone: zone,
@@ -122,6 +124,22 @@ enum DemoJournal {
                 ],
                 extras: [Extra(kind: "mood", text: "Joyful · Family")],
                 source: "apple-journal:demo-first-snow"),
+            Entry(
+                id: UUID(uuidString: "D0000000-0000-4000-8000-000000000007")!, day: beachDay, timeZone: zone,
+                createdAt: at(beachDay, 20, 15), updatedAt: at(beachDay, 20, 15), title: "Praia do Félix",
+                body: "Fomos à praia cedo. O mar estava calmo e o coração, leve.\nGrateful for the quiet morning.",
+                media: [immich(4)],
+                places: [
+                    Place(
+                        name: "Praia do Félix", address: "Ubatuba, São Paulo", latitude: -23.3925,
+                        longitude: -44.9667, source: .search)
+                ],
+                source: "iphone"),
+            Entry(
+                id: UUID(uuidString: "D0000000-0000-4000-8000-000000000008")!, day: newYearDay, timeZone: zone,
+                createdAt: at(newYearDay, 22, 0), updatedAt: at(newYearDay, 22, 0), title: "Jantar em casa",
+                body: "Jantar simples com a família.\n_Grateful_ for a slow week.",
+                source: "apple-journal:demo-dinner-at-home"),
         ]
     }
 

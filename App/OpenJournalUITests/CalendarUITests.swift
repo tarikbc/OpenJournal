@@ -103,6 +103,10 @@ final class CalendarUITests: XCTestCase {
 
         let plus = app.buttons["newEntryButton"]
         XCTAssertTrue(plus.waitForExistence(timeout: 15))
+        // The timeline's header names the journal day, not the calendar date.
+        let header = app.descendants(matching: .any)["journalHeader"]
+        XCTAssertTrue(header.waitForExistence(timeout: 5))
+        XCTAssertEqual(header.label, "\(today.formatted(.dateTime.weekday(.wide).day().month(.wide))), Journal")
         plus.tap()
         let skip = app.buttons["todayFinishButton"]
         XCTAssertTrue(skip.waitForExistence(timeout: 10))
