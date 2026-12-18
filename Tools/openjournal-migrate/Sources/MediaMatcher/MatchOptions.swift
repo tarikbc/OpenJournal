@@ -82,7 +82,7 @@ public struct MatchOptions: Sendable {
             guard isFolder.boolValue else { throw UsageError("The out path is a file. Give a folder.") }
             let names = ((try? fm.contentsOfDirectory(atPath: out.path)) ?? [])
                 .filter { $0 != ".DS_Store" }
-            let ours = names.contains("matches.json") || names.contains("cache")
+            let ours = ["matches.json", "cache", "run.json"].contains(where: names.contains)
             guard names.isEmpty || ours else {
                 throw UsageError(
                     "The out folder has other files in it. Give a new folder, or the out folder of an earlier run.")
@@ -101,6 +101,39 @@ public struct MatchOptions: Sendable {
                 throw UsageError("Cannot create the out folder.")
             }
         }
+    }
+
+    /// `scheme://host[:port][/path]`, lower-case host, without a trailing `/` or `/api`.
+    static func serverKey(_ url: URL) -> String {
+        var path = url.path
+        while path.hasSuffix("/") { path.removeLast() }
+        if path.hasSuffix("/api") { path.removeLast(4) }
+        let port = url.port.map { ":\($0)" } ?? ""
+        return "\(url.scheme?.lowercased() ?? "")://\(url.host?.lowercased() ?? "")\(port)\(path)"
+    }
+
+    private struct RunRecord: Codable { let immich: String }
+
+    private static func runFile(_ out: URL) -> URL { out.appendingPathComponent("run.json") }
+
+    /// Refuses an out folder made with another Immich server: its ids would mean nothing here.
+    public static func checkServer(out: URL, immich: URL) throws {
+        guard let data = try? Data(contentsOf: runFile(out)) else { return }
+        guard let record = try? JSONDecoder().decode(RunRecord.self, from: data) else {
+            throw UsageError("run.json in the out folder is damaged. Use a new out folder.")
+        }
+        guard record.immich == serverKey(immich) else {
+            throw UsageError(
+                "This out folder was made with another Immich server. Use a new out folder, or the same server address.")
+        }
+    }
+
+    /// Writes `run.json` with the server address (never the key) when the folder has none.
+    public static func recordServer(out: URL, immich: URL) throws {
+        guard !FileManager.default.fileExists(atPath: runFile(out).path) else { return }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        try encoder.encode(RunRecord(immich: serverKey(immich))).write(to: runFile(out), options: .atomic)
     }
 
     /// True when the folder looks synced (iCloud Drive, a cloud storage provider, Dropbox).

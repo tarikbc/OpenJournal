@@ -50,11 +50,18 @@ IMMICH_API_KEY=… Tools/openjournal-migrate/.build/release/openjournal-migrate 
 that holds `AppleJournalEntries/`). `--immich` is the address you open Immich at; it must use
 `https://` (plain `http://` only for `localhost`). Add `--limit 20` to try the first 20 entries.
 
-A full journal can take hours. The tool saves its results after each group of about 40
-entries. Press Ctrl-C to stop; run the same command again to continue where it stopped.
-Results and downloads from earlier runs are reused, and failed comparisons are tried again.
+A full journal can take hours. While the tool runs, the Mac does not go to idle sleep (keep a
+laptop open and plugged in). The tool saves its results after each group of about 40 entries.
+Press Ctrl-C to stop; run the same command again to continue where it stopped. Results and
+downloads from earlier runs are reused, and failed comparisons are tried again.
 
-At the end it prints a summary and the path of the review page.
+At the end it prints a summary and the path of the review page. When the summary says that
+items failed temporarily (for example the network or Immich was away for a moment), run the
+same command again to retry them. Missing Immich thumbnails are also counted; a rerun cannot
+fix those.
+
+An out folder belongs to one Immich server: the first run writes the server address (never
+the key) to `run.json`, and a run with another address is refused.
 
 ## Output
 
@@ -63,24 +70,30 @@ In the `--out` folder:
 | File | What it is |
 |---|---|
 | `report.html` | The review page. Open it in a browser; it loads nothing from the network. |
-| `matches.json` | One result per journal asset: `matched` (with the Immich id, the method and the picture distance), `review` (with up to 5 candidates), `unmatched` or `skipped`. |
+| `matches.json` | One result per journal asset: `matched` (with the Immich id, the method, the picture distance and up to 5 other candidates), `review` (with up to 5 candidates), `unmatched` or `skipped`. |
 | `parse-issues.json` | Problems found while reading the export. |
+| `run.json` | The Immich server address this folder belongs to (no key). |
 | `thumbs/` | Small pictures for the review page. |
 | `cache/` | Immich thumbnails and Vision feature prints, so a rerun downloads nothing twice. `cache/missing.json` lists assets whose thumbnail Immich does not have; delete it to ask again. |
 
 On the review page, filter to the review items, pick the matching picture (or "Not in
-Immich") for each one, and press **Save decisions**. The browser downloads `decisions.json`:
+Immich") for each one, and press **Save decisions**. An automatic match that is wrong can be
+corrected too: open **Wrong match** under it and pick another candidate or "Not in Immich".
+The browser downloads `decisions.json`:
 
 ```json
-[{ "assetId": "…", "entryFile": "Entries/…", "immichAssetId": "…" }]
+[
+  { "kind": "review", "assetId": "…", "entryFile": "Entries/…", "immichAssetId": "…" },
+  { "kind": "override", "assetId": "…", "entryFile": "Entries/…", "immichAssetId": null }
+]
 ```
 
-`immichAssetId` is `null` for "Not in Immich". The import step reads this file next to
-`matches.json`.
+`kind` is `review` for a review item and `override` for a corrected match. `immichAssetId` is
+`null` for "Not in Immich". The import step reads this file next to `matches.json`.
 
 ## Limits
 
-- Tested on one journal (845 entries, about 2,900 photos and videos).
+- Built for and tuned on one real journal; other exports may need changes.
 - A photo that was edited, cropped or screenshotted may look different enough to go to review.
 - The picture thresholds (`MatcherConfig`) are first guesses; check a run's report before you
   trust the automatic matches.

@@ -7,11 +7,22 @@ import OpenJournalCore
 // Reads the export and Immich (searches and thumbnails only); writes only to --out.
 // Prints counts only: never titles, text, file names or Immich ids.
 
+/// Keeps the Mac from idle sleep while the tool runs. Ended on every way out.
+var activity: (any NSObjectProtocol)?
+
+@MainActor func endActivity() {
+    if let a = activity {
+        ProcessInfo.processInfo.endActivity(a)
+        activity = nil
+    }
+}
+
 func say(_ line: String) {
     FileHandle.standardOutput.write(Data((line + "\n").utf8))
 }
 
-func fail(_ line: String, code: Int32) -> Never {
+@MainActor func fail(_ line: String, code: Int32) -> Never {
+    endActivity()
     FileHandle.standardError.write(Data((line + "\n").utf8))
     exit(code)
 }
@@ -30,6 +41,7 @@ do {
     options = try MatchOptions.parse(
         Array(CommandLine.arguments.dropFirst()), environment: ProcessInfo.processInfo.environment)
     try MatchOptions.prepareOut(options.out)
+    try MatchOptions.checkServer(out: options.out, immich: options.immich)
 } catch let error as UsageError {
     fail(error.message, code: 2)
 } catch {
@@ -58,6 +70,9 @@ say(
     "Export: \(export.entries.count) entries, \(export.issues.count) parse issues. Matching \(entries.count) entries."
 )
 
+activity = ProcessInfo.processInfo.beginActivity(
+    options: [.userInitiated, .idleSystemSleepDisabled], reason: "Matching journal media")
+
 // An ephemeral session: no URL cache, so thumbnails land only in the out folder.
 let sessionConfig = URLSessionConfiguration.ephemeral
 sessionConfig.urlCache = nil
@@ -68,29 +83,16 @@ let cache = options.out.appendingPathComponent("cache")
 let source = ImmichCandidateSource(client: client)
 let comparer = VisionComparer(client: client, cache: cache, session: session)
 
-// Check the key once before a run of hours: one day search, one thumbnail.
-if let day = entries.first?.day {
-    do {
-        let assets = try await source.assets(day: day)
-        if let id = assets.first?.id {
-            let (_, response) = try await session.data(
-                for: client.thumbnailRequest(id: id, size: .thumbnail))
-            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-            if status == 401 || status == 403 {
-                fail(
-                    "Immich refused to send thumbnails (HTTP \(status)). The API key needs the asset.view permission.",
-                    code: 1)
-            }
-        }
-    } catch ImmichError.unauthorized {
-        fail("Immich refused the API key.", code: 1)
-    } catch ImmichError.forbidden {
-        fail("Immich refused the search. The API key needs the asset.read permission.", code: 1)
-    } catch let error as URLError {
-        fail("Cannot reach Immich (URL error \(error.code.rawValue)).", code: 1)
-    } catch {
-        fail("Immich search failed: \(type(of: error)).", code: 1)
-    }
+// Check the address and the key once before a run of hours: one day search, one thumbnail.
+if let day = entries.first?.day,
+    let problem = await Preflight.check(day: day, source: source, client: client, session: session)
+{
+    fail(problem, code: 1)
+}
+do {
+    try MatchOptions.recordServer(out: options.out, immich: options.immich)
+} catch {
+    fail("Cannot write to the out folder.", code: 1)
 }
 
 let runner = MatchRunner(
@@ -112,7 +114,10 @@ var interrupts = 0
 interrupt.setEventHandler {
     MainActor.assumeIsolated {
         interrupts += 1
-        if interrupts > 1 { exit(130) }
+        if interrupts > 1 {
+            endActivity()
+            exit(130)
+        }
         say("Stopping. Press Ctrl-C again to quit at once.")
         work.cancel()
     }
@@ -124,6 +129,7 @@ switch await work.result {
 case .success(let all):
     results = all
 case .failure(let error) where error is CancellationError:
+    endActivity()
     say("Stopped after \(clock(Date().timeIntervalSince(start))). Finished chunks are saved in matches.json.")
     say("Run the same command to continue.")
     exit(130)
@@ -136,39 +142,20 @@ interrupt.cancel()
 signal(SIGINT, SIG_DFL)
 
 // The summary and the report cover every saved result of this export.
-var known = Set<String>()
-for entry in export.entries {
-    for asset in entry.assets {
-        known.insert(Matcher.key(entryFile: entry.sourceFile, assetId: asset.id))
-    }
-}
-let saved = results.filter {
-    known.contains(Matcher.key(entryFile: $0.entryFile, assetId: $0.assetId))
-}
-let counts = MatchCounts(saved)
-let byKey = MatchStore.index(saved)
-var undated = 0
-for entry in export.entries {
-    for asset in entry.assets where asset.sidecar?.date == nil {
-        let r = byKey[Matcher.key(entryFile: entry.sourceFile, assetId: asset.id)]
-        if let r, r.status != .skipped { undated += 1 }
-    }
-}
+let summary = RunSummary(
+    export: export, results: results,
+    missingThumbnails: VisionComparer.missingThumbnails(cache: cache).count)
 
 say("Writing the report.")
 let report: URL
 do {
     report = try await ReportWriter(out: options.out, exportRoot: export.root, cache: cache)
-        .write(entries: export.entries, results: saved, parseIssues: export.issues.count)
+        .write(entries: export.entries, results: summary.results, parseIssues: summary.parseIssues)
 } catch {
     fail("Cannot write the report: \(error.localizedDescription)", code: 1)
 }
+endActivity()
 
 say("Done in \(clock(Date().timeIntervalSince(start))).")
-say("Assets: \(counts.total)  \(countsLine(counts))")
-say(
-    "Matched by time \(counts.byTime), by time and picture \(counts.byTimeAndPicture), by picture \(counts.byPicture)"
-)
-say("No sidecar date: \(undated)")
-say("Parse issues: \(export.issues.count) (parse-issues.json)")
+for line in summary.lines { say(line) }
 say("Report: \(report.path)")

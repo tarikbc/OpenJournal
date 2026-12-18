@@ -80,9 +80,38 @@ import Testing
         #expect(throws: UsageError.self) { try MatchOptions.prepareOut(other) }
         #expect(try fm.attributesOfItem(atPath: other.path)[.posixPermissions] as? Int == before)
 
+        // A folder with only run.json is an earlier out folder too.
+        let started = tempFolder("oj-outdir")
+        try Data("{}".utf8).write(to: started.appendingPathComponent("run.json"))
+        try MatchOptions.prepareOut(started)
+
         // A file is refused.
         #expect(throws: UsageError.self) {
             try MatchOptions.prepareOut(other.appendingPathComponent("notes.txt"))
         }
+    }
+
+    @Test func differentServerRefused() throws {
+        let out = tempFolder("oj-outdir")
+        let a = URL(string: "https://photos.example.org")!
+        // A new out folder takes any server, and remembers it without the key.
+        try MatchOptions.checkServer(out: out, immich: a)
+        try MatchOptions.recordServer(out: out, immich: a)
+        let saved = try String(contentsOf: out.appendingPathComponent("run.json"), encoding: .utf8)
+        #expect(saved.contains("photos.example.org"))
+        #expect(!saved.lowercased().contains("key"))
+        // The same server, written another way, is fine.
+        try MatchOptions.checkServer(out: out, immich: URL(string: "https://PHOTOS.example.org/")!)
+        try MatchOptions.checkServer(out: out, immich: URL(string: "https://photos.example.org/api")!)
+        // Another server is refused with a clear message.
+        do {
+            try MatchOptions.checkServer(out: out, immich: URL(string: "https://other.example.org")!)
+            Issue.record("another server was accepted")
+        } catch let e as UsageError {
+            #expect(e.message.contains("another Immich server"))
+        }
+        // Recording again keeps the first server.
+        try MatchOptions.recordServer(out: out, immich: URL(string: "https://photos.example.org/")!)
+        #expect(try String(contentsOf: out.appendingPathComponent("run.json"), encoding: .utf8) == saved)
     }
 }
