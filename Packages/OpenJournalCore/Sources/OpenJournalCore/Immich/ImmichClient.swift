@@ -173,6 +173,30 @@ public actor ImmichClient {
     /// The name prefix of the temporary body files of `uploadAsset`.
     static let uploadBodyPrefix = "immich-upload-"
 
+    /// Removes the body files that `uploadAsset` left in `folder` (the temp folder) when its process was killed
+    /// during an upload: regular files of this user named `immich-upload-<UUID>`, last changed more than `age`
+    /// seconds before `now` (so an upload that runs now is never touched). Returns how many it removed. Errors are
+    /// ignored: a file that cannot be removed stays.
+    @discardableResult
+    public nonisolated static func removeStaleUploadBodies(
+        in folder: URL = FileManager.default.temporaryDirectory, olderThan age: TimeInterval = 3600, now: Date = Date()
+    ) -> Int {
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: folder.path) else { return 0 }
+        let cutoff = now.timeIntervalSince1970 - age
+        var removed = 0
+        for name in names where name.hasPrefix(uploadBodyPrefix) {
+            guard UUID(uuidString: String(name.dropFirst(uploadBodyPrefix.count))) != nil else { continue }
+            let path = folder.appendingPathComponent(name).path
+            var info = stat()
+            // lstat: a link is never followed, and never removed.
+            guard lstat(path, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_uid == getuid(),
+                Double(info.st_mtimespec.tv_sec) < cutoff
+            else { continue }
+            if unlink(path) == 0 { removed += 1 }
+        }
+        return removed
+    }
+
     /// Uploads `file` as a new asset: `POST /api/assets` (Immich 3.x, the key needs `asset.upload`). The
     /// `multipart/form-data` body has, in this order, `fileCreatedAt` and `fileModifiedAt` (both `createdAt`),
     /// `filename`, then `assetData` (the file). It names no device and no app: Immich 3.x has no device fields.
@@ -304,20 +328,24 @@ private struct MultipartBody {
 
 /// File access for uploads. Errors are `POSIXError`s, which hold no path.
 private enum UploadFiles {
-    /// Opens a regular file for reading.
+    /// Opens a regular file for reading. The open does not block (`O_NONBLOCK`), so a FIFO or a
+    /// device at the path is refused by the regular-file check instead of waiting for a writer;
+    /// the flag is cleared once the file is known to be regular.
     static func openForReading(_ url: URL) throws -> FileHandle {
         let fd = url.withUnsafeFileSystemRepresentation { path -> Int32 in
             guard let path else {
                 errno = EINVAL
                 return -1
             }
-            return open(path, O_RDONLY | O_CLOEXEC)
+            return open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK)
         }
         guard fd >= 0 else { throw lastError() }
         let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         var info = stat()
         guard fstat(fd, &info) == 0 else { throw lastError() }
         guard info.st_mode & S_IFMT == S_IFREG else { throw POSIXError(.EINVAL) }
+        let flags = fcntl(fd, F_GETFL)
+        guard flags >= 0, fcntl(fd, F_SETFL, flags & ~O_NONBLOCK) == 0 else { throw lastError() }
         return handle
     }
 

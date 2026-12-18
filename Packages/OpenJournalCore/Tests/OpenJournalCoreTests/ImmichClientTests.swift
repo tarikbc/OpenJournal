@@ -438,6 +438,56 @@ extension StubbedNetworkTests {
             #expect(StubURLProtocol.requests.isEmpty)
             #expect(uploadBodyFiles() == before)
         }
+
+        /// A FIFO at the path would block a plain open until a writer comes: the open does not
+        /// block, and the regular-file check refuses it.
+        @Test func uploadRefusesFifoWithoutBlocking() async throws {
+            let file = try UploadFile()
+            defer { file.remove() }
+            let fifo = file.folder.appendingPathComponent("1A2B3C4D-5E6F-4A7B-8C9D-0E1F2A3B4C5D.heic")
+            #expect(mkfifo(fifo.path, 0o600) == 0)
+            let session = StubURLProtocol.install { _ in StubResponse(status: 201, json: "{}") }
+            let client = ImmichClient(baseURL: base, apiKey: "k", session: session)
+            await #expect(throws: POSIXError(.EINVAL)) {
+                _ = try await client.uploadAsset(file: fifo, filename: "a.heic", createdAt: createdAt)
+            }
+            #expect(StubURLProtocol.requests.isEmpty)
+        }
+
+        /// Body files a killed run left behind: only old regular files with the exact name pattern go.
+        @Test func staleUploadBodiesAreRemoved() throws {
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent(
+                "oj-stale-test-\(UUID().uuidString)")
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let now = Date()
+            let old = now.addingTimeInterval(-7200)
+            func make(_ name: String, changed: Date) throws -> URL {
+                let url = folder.appendingPathComponent(name)
+                try Data("body".utf8).write(to: url)
+                try FileManager.default.setAttributes([.modificationDate: changed], ofItemAtPath: url.path)
+                return url
+            }
+            let stale = try make(ImmichClient.uploadBodyPrefix + UUID().uuidString, changed: old)
+            let fresh = try make(ImmichClient.uploadBodyPrefix + UUID().uuidString, changed: now)
+            let otherName = try make(ImmichClient.uploadBodyPrefix + "notes.txt", changed: old)
+            let unrelated = try make("photo-\(UUID().uuidString)", changed: old)
+            let staleFolder = folder.appendingPathComponent(ImmichClient.uploadBodyPrefix + UUID().uuidString)
+            try FileManager.default.createDirectory(at: staleFolder, withIntermediateDirectories: false)
+            try FileManager.default.setAttributes([.modificationDate: old], ofItemAtPath: staleFolder.path)
+            let link = folder.appendingPathComponent(ImmichClient.uploadBodyPrefix + UUID().uuidString)
+            try FileManager.default.createSymbolicLink(at: link, withDestinationURL: unrelated)
+            var times = [timeval](repeating: timeval(tv_sec: Int(old.timeIntervalSince1970), tv_usec: 0), count: 2)
+            #expect(lutimes(link.path, &times) == 0)
+
+            #expect(ImmichClient.removeStaleUploadBodies(in: folder, olderThan: 3600, now: now) == 1)
+            let exists = { (url: URL) in FileManager.default.fileExists(atPath: url.path) }
+            #expect(!exists(stale))
+            #expect(exists(fresh) && exists(otherName) && exists(unrelated) && exists(staleFolder))
+            #expect((try? FileManager.default.destinationOfSymbolicLink(atPath: link.path)) != nil)
+            // A folder that cannot be listed: nothing to do.
+            #expect(ImmichClient.removeStaleUploadBodies(in: folder.appendingPathComponent("missing")) == 0)
+        }
     }
 }
 
