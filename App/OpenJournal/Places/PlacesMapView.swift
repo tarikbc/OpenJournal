@@ -105,6 +105,7 @@ struct PlacesMapView: UIViewRepresentable {
 
     static func dismantleUIView(_ map: FramingMapView, coordinator: Coordinator) {
         map.didLayout = nil
+        map.delegate = nil
         map.removeAnnotations(map.annotations)
         coordinator.annotations = [:]
     }

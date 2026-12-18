@@ -66,6 +66,12 @@ final class PlacesModel {
         Self.unplacedText(JournalMap.unplacedCount(in: repository.entries, positions: positions.positions, year: year))
     }
 
+    /// The map's years changed (an entry was deleted, moved or synced): a chosen year that no entry has any more turns
+    /// off, and All shows.
+    func yearsChanged(to years: [Int]) {
+        if let year, !years.contains(year) { self.year = nil }
+    }
+
     /// Reads the photo positions of the entries with no place that the store has not read yet. Cancelling the page's
     /// task stops the read and keeps what it finished.
     func appear() async {

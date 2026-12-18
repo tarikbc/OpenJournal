@@ -96,7 +96,9 @@ final class SettingsUITests: XCTestCase {
         XCTAssertEqual(app.otherElements["LP.CaptionBar.TopCaption"].label, "OpenJournal-export-2026-12-18")
         app.buttons["header.closeButton"].tap()
         XCTAssertTrue(shareSheet.waitForNonExistence(timeout: 5))
-        XCTAssertTrue(row.isEnabled)
+        // The row turns on again once the sheet's close has reached the app: wait for it.
+        let enabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isEnabled == true"), object: row)
+        XCTAssertEqual(XCTWaiter().wait(for: [enabled], timeout: 5), .completed, "The export row stays off")
         XCTAssertFalse(app.staticTexts["Preparing export…"].exists)
     }
 

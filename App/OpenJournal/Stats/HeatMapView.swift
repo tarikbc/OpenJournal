@@ -10,6 +10,8 @@ struct HeatMapView: View {
 
     /// The side of a day: it grows with the text size, up to a limit.
     @ScaledMetric(relativeTo: .caption) private var scaledSide: CGFloat = 13
+    /// Room after the newest week, so the name of a month that starts there shows whole.
+    @ScaledMetric(relativeTo: .caption2) private var nameRoom: CGFloat = 28
 
     private static let spacing: CGFloat = 3
 
@@ -31,6 +33,7 @@ struct HeatMapView: View {
                     }
                 }
                 .padding(.vertical, 2)
+                .padding(.trailing, nameRoom)
             }
             .scrollIndicators(.hidden)
             .defaultScrollAnchor(.trailing)

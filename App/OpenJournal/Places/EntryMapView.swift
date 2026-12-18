@@ -159,6 +159,16 @@ struct EntryMapView: View {
     static let regionMargin = 2.0
     /// The smallest span of the first region, in degrees (about 1 km): one pin shows its streets.
     static let minimumSpan = 0.01
+    /// The empty page's text.
+    static let noPlaceText = "This entry has no place."
+    /// The empty page's text when the photo read ran and Immich was unavailable: the photos may have places.
+    static let immichEmptyText = "This entry has no place. Photo places need Immich."
+
+    /// The empty page's text: `immichEmptyText` when the entry has Immich photos to read (`read`) and the store could
+    /// not read them; else `noPlaceText`.
+    static func emptyText(read: EntryPhotoRead?, state: PhotoPositions.State?) -> String {
+        read != nil && state == .unavailable ? immichEmptyText : noPlaceText
+    }
 
     /// The map's first region: every pin with room around it, at least `minimumSpan` across. Nil (the system frames
     /// the pins) for no pin, or pins on both sides of the 180° meridian.
@@ -211,7 +221,9 @@ struct EntryMapView: View {
                 ProgressView("Finding photo places…")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                ContentUnavailableView("No places", systemImage: "map", description: Text("This entry has no place."))
+                ContentUnavailableView(
+                    "No places", systemImage: "map",
+                    description: Text(Self.emptyText(read: read, state: positions?.state)))
             }
         }
         .task(id: read) {

@@ -97,6 +97,26 @@ struct EntryMapTests {
         #expect(EntryMapCard.card(for: mapEntry("2026-12-01", places: [atZero]), positions: positions) == nil)
     }
 
+    /// The empty page names Immich when the entry's photos could not be read: they may have places.
+    @Test func emptyTextNamesImmichWhenUnavailable() async {
+        let store = PhotoPositions(source: nil)
+        let photos = mapEntry("2026-12-01", photos: [1, 2])
+        await store.load([photos])
+        #expect(store.state == .unavailable)
+        let read = EntryPhotoRead(entry: photos, store: store)
+        #expect(read != nil)
+        #expect(EntryMapView.emptyText(read: read, state: store.state) == EntryMapView.immichEmptyText)
+        #expect(EntryMapView.immichEmptyText == "This entry has no place. Photo places need Immich.")
+
+        // Immich answered with no position, or the entry has no Immich photo: no place, and nothing about Immich.
+        #expect(EntryMapView.emptyText(read: read, state: .finished) == "This entry has no place.")
+        let plain = EntryPhotoRead(entry: mapEntry("2026-12-01"), store: store)
+        #expect(plain == nil)
+        #expect(EntryMapView.emptyText(read: plain, state: .unavailable) == EntryMapView.noPlaceText)
+        // The journal is locked: no store.
+        #expect(EntryMapView.emptyText(read: nil, state: nil) == EntryMapView.noPlaceText)
+    }
+
     /// The map opens on every pin with room for their names; one pin shows about 1 km around it, not the closest zoom.
     @Test func mapRegion() throws {
         #expect(EntryMapView.region(for: []) == nil)

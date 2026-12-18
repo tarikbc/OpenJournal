@@ -59,16 +59,18 @@ private struct PlacesMapLayer: View {
     }
 }
 
-/// "All" and one chip per year with entries on the map. A year chip picks that year, or turns it off again.
+/// "All" and one chip per year with entries on the map. A year chip picks that year, or turns it off again. A chosen
+/// year that loses its last entry turns off (`PlacesModel.yearsChanged`).
 private struct PlacesYearChips: View {
     let model: PlacesModel
 
     var body: some View {
         let year = model.year
+        let years = model.years
         ScrollView(.horizontal) {
             HStack(spacing: 8) {
                 GlassChip("All", identifier: "placesChip-all", isOn: year == nil) { model.year = nil }
-                ForEach(model.years, id: \.self) { chip in
+                ForEach(years, id: \.self) { chip in
                     GlassChip(String(chip), identifier: "placesChip-\(chip)", isOn: year == chip) {
                         model.year = year == chip ? nil : chip
                     }
@@ -78,6 +80,7 @@ private struct PlacesYearChips: View {
             .padding(.vertical, 6)
         }
         .scrollIndicators(.hidden)
+        .onChange(of: years) { _, years in model.yearsChanged(to: years) }
     }
 }
 

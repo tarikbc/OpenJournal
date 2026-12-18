@@ -303,6 +303,8 @@ struct JournalListView: View {
                 PlacesView(
                     repository: repository, positions: positions, focus: focus, today: today,
                     open: { path.append(.entry($0)) })
+                // A new store (a new Immich key) makes a new page model.
+                .id(ObjectIdentifier(positions))
             }
         case .stats:
             if let stats = model.stats, let calendar = model.calendar {

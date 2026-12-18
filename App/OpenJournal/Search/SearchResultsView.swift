@@ -10,14 +10,9 @@ struct SearchResultsView: View {
 
     static let privacyNote = "Search runs on this iPhone only."
 
-    /// The marked words: the accent (#5B4BDB) in light mode; in dark mode a lighter tint of it, which reads at 6.4:1
-    /// on the dark rows (the accent itself gives 2.8:1).
-    static let markColor = Color(
-        UIColor { traits in
-            traits.userInterfaceStyle == .dark
-                ? UIColor(red: 0x9E / 255, green: 0x95 / 255, blue: 0xEA / 255, alpha: 1)
-                : UIColor(red: 0x5B / 255, green: 0x4B / 255, blue: 0xDB / 255, alpha: 1)
-        })
+    /// The marked words: the accent, #5B4BDB in light mode and its lighter dark-mode value #8276EE, which reads at
+    /// 4.7:1 on the dark rows.
+    static let markColor = Color.accentColor
 
     var body: some View {
         let results = model.results

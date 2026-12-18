@@ -525,7 +525,7 @@ enum StatsChart {
     static let second = Color.teal
 
     /// The mood words' colors, in the order of `topMoods`.
-    private static let moodColors: [Color] = [.accentColor, .teal, .orange, .pink, .green, .yellow]
+    private static let moodColors: [Color] = [.accentColor, .teal, .orange, .pink, .green, .brown]
 
     static func moodColor(_ index: Int) -> Color {
         moodColors[index % moodColors.count]

@@ -37,8 +37,15 @@ final class StatsUITests: XCTestCase {
         }
     }
 
+    /// The N of a place row's label ("Casa, 2 entries", "Praia, 1 entry").
+    private static func entryCount(in label: String) -> Int? {
+        guard let range = label.range(of: #"\d+ entr(y|ies)$"#, options: .regularExpression) else { return nil }
+        return Int(label[range].prefix { $0.isNumber })
+    }
+
     /// The demo journal: 5 of its 8 entries were written in OpenJournal, 6 places, 2 moods from Apple Journal, and no
-    /// entry on 18 December of an earlier year. A place row opens the Places page on that place, with its entries.
+    /// entry on 18 December of an earlier year. "Longest entry" opens its entry. A place row opens the Places page on
+    /// that place, with its entries.
     @MainActor
     func testStatsFromCalendar() {
         let app = launch(["-uitest-demo-journal"])
@@ -51,11 +58,26 @@ final class StatsUITests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["statsMoods"].exists)
         XCTAssertTrue(app.staticTexts["No entries on this day in past years."].exists)
 
+        let longest = app.descendants(matching: .any)["statsLongestEntry"]
+        XCTAssertTrue(longest.waitForExistence(timeout: 10))
+        scrollTo(longest, in: app)
+        longest.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["entryView"].waitForExistence(timeout: 10))
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(app.navigationBars["Stats"].waitForExistence(timeout: 10))
+
         let first = places.element(boundBy: 0)
         scrollTo(first, in: app)
+        let count = Self.entryCount(in: first.label)
+        XCTAssertNotNil(count, first.label)
         first.tap()
         XCTAssertTrue(app.navigationBars["Places"].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.descendants(matching: .any)["placeEntriesSheet"].waitForExistence(timeout: 10))
+        let sheet = app.descendants(matching: .any)["placeEntriesSheet"]
+        XCTAssertTrue(sheet.waitForExistence(timeout: 10))
+        let rows = app.buttons.matching(identifier: "placeEntryRow")
+        let shown = XCTNSPredicateExpectation(predicate: NSPredicate(format: "count == %d", count ?? -1), object: rows)
+        XCTAssertEqual(
+            XCTWaiter().wait(for: [shown], timeout: 10), .completed, "\(rows.count) rows, not \(count ?? -1)")
     }
 
     /// The demo habit journal: about 850 entries written in OpenJournal, so the writing-time chart shows.

@@ -142,6 +142,30 @@ struct PlacesModelTests {
         #expect(model.unplacedLine == "3 entries have no place.")
     }
 
+    /// A chosen year whose last entry goes (deleted, or moved to another year) turns off: All shows. Another change
+    /// keeps it.
+    @Test func goneYearTurnsOff() async throws {
+        let (journal, saved) = try await journal([
+            mapEntry("2026-12-01", places: [casa]),
+            mapEntry("2025-06-01", places: [praia]),
+            mapEntry("2024-03-01", places: [praia]),
+        ])
+        defer { journal.cleanUp() }
+        let model = PlacesModel(repository: journal.repository, positions: PhotoPositions(source: nil))
+        model.year = 2025
+
+        try await journal.repository.delete(saved[2])
+        model.yearsChanged(to: model.years)
+        #expect(model.years == [2026, 2025])
+        #expect(model.year == 2025)
+
+        try await journal.repository.delete(saved[1])
+        model.yearsChanged(to: model.years)
+        #expect(model.years == [2026])
+        #expect(model.year == nil)
+        #expect(model.pins.map(\.entryID) == [saved[0].id])
+    }
+
     @Test func entriesNewestFirst() async throws {
         let (journal, saved) = try await journal([
             mapEntry("2026-11-01", places: [casa]),
