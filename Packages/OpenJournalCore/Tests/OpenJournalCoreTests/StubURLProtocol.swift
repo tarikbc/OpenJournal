@@ -18,6 +18,14 @@ struct StubResponse: Sendable {
     var headers: [String: String] = [:]
     var body: Data = Data()
     var error: URLError?
+    var redirect: URL?
+
+    /// A redirect (307 by default) to `url`, with the same method, headers and body.
+    static func redirect(to url: URL, status: Int = 307) -> StubResponse {
+        var response = StubResponse(status: status, headers: ["Location": url.absoluteString])
+        response.redirect = url
+        return response
+    }
 
     static func failure(_ code: URLError.Code) -> StubResponse {
         var response = StubResponse(status: 0)
@@ -80,6 +88,13 @@ final class StubURLProtocol: URLProtocol, @unchecked Sendable {
         }
         let http = HTTPURLResponse(
             url: record.url, statusCode: response.status, httpVersion: "HTTP/1.1", headerFields: response.headers)!
+        if let target = response.redirect {
+            var next = request
+            next.url = target
+            if next.httpBody == nil, !record.body.isEmpty { next.httpBody = record.body }
+            // The loading system asks the task's delegate. A refused redirect ends with this 3xx response.
+            client?.urlProtocol(self, wasRedirectedTo: next, redirectResponse: http)
+        }
         client?.urlProtocol(self, didReceive: http, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: response.body)
         client?.urlProtocolDidFinishLoading(self)

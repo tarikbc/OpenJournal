@@ -18,8 +18,16 @@ import (
 
 const testNonce = "00112233445566778899aabbccddeeff"
 
+// testHost is the Host the tests reach the server at.
+const testHost = "journal.local:8097"
+
 func postProof(h http.Handler, body, remote string) *httptest.ResponseRecorder {
+	return postProofTo(h, testHost, body, remote)
+}
+
+func postProofTo(h http.Handler, host, body, remote string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest("POST", "/v1/proof", strings.NewReader(body))
+	req.Host = host
 	if remote != "" {
 		req.RemoteAddr = remote
 	}
@@ -32,10 +40,11 @@ func proofJSON(deviceID, nonce string) string {
 	return fmt.Sprintf(`{"deviceId":%q,"nonce":%q}`, deviceID, nonce)
 }
 
-// expectedProof computes the proof as a device does: the HMAC key is the SHA-256 of the token it holds.
-func expectedProof(token, nonce, deviceID string) string {
+// expectedProof computes the proof as a device does: the HMAC key is the SHA-256 of the token it holds, and host is
+// the address it asked.
+func expectedProof(token, host, nonce, deviceID string) string {
 	mac := hmac.New(sha256.New, codes.HashToken(token))
-	mac.Write([]byte("openjournal-proof-v1|" + nonce + "|" + deviceID))
+	mac.Write([]byte("openjournal-proof-v1|" + host + "|" + nonce + "|" + deviceID))
 	return base64.StdEncoding.EncodeToString(mac.Sum(nil))
 }
 
@@ -69,7 +78,7 @@ func TestProofForPairedDevice(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
 		t.Fatal(err)
 	}
-	if out.Proof != expectedProof(token, testNonce, id) {
+	if out.Proof != expectedProof(token, testHost, testNonce, id) {
 		t.Fatalf("proof %q", out.Proof)
 	}
 	// Another nonce gives another proof.
@@ -81,9 +90,38 @@ func TestProofForPairedDevice(t *testing.T) {
 
 // TestProofVector is shared with the app's ProofVectorTests: both sides must compute the same proof.
 func TestProofVector(t *testing.T) {
-	got := expectedProof("token-1", testNonce, "0123456789abcdef0123456789abcdef")
-	if got != "fsUE4s31y/buYUm0B0VipLi9e1Vh7nYiAq7amUx1oZo=" {
+	got := expectedProof("token-1", "journal.local:8097", testNonce, "0123456789abcdef0123456789abcdef")
+	if got != "VrwGcUGTOU7cB/Yq4VumtPP0KiHc1SWa2uxODRWqCQA=" {
 		t.Fatalf("vector %q", got)
+	}
+}
+
+// TestProofBindsTheHost: the proof names the host the server was reached at, so a proof made under another name
+// (a redirect, or a relay through the away address) never verifies for the home address.
+func TestProofBindsTheHost(t *testing.T) {
+	h, st := newAPI(t)
+	id, token := pairDevice(t, st)
+	cases := []struct{ host, signed string }{
+		{"Journal.LOCAL:8097", "journal.local:8097"},
+		{"journal.local:80", "journal.local"},
+		{"journal.local", "journal.local"},
+		{"zima.example.com:8096", "zima.example.com:8096"},
+		{"[FD00::1]:8097", "[fd00::1]:8097"},
+	}
+	for _, c := range cases {
+		rec := postProofTo(h, c.host, proofJSON(id, testNonce), "")
+		var out struct {
+			Proof string `json:"proof"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || rec.Code != 200 {
+			t.Fatalf("%s: %d %s", c.host, rec.Code, rec.Body)
+		}
+		if out.Proof != expectedProof(token, c.signed, testNonce, id) {
+			t.Fatalf("%s: proof not for %s", c.host, c.signed)
+		}
+		if c.signed != testHost && out.Proof == expectedProof(token, testHost, testNonce, id) {
+			t.Fatalf("%s: proof also valid for the home host", c.host)
+		}
 	}
 }
 

@@ -9,7 +9,7 @@ public enum HealthProbe {
     /// A probe that has no answer by then counts as "not reachable".
     public static let timeout: Duration = .milliseconds(1500)
 
-    /// A session for probes: no cache, no cookies, no waiting for a network, and short timeouts.
+    /// A session for probes: no cache, no cookies, no waiting for a network, short timeouts, and no redirects.
     public static func makeSession() -> URLSession {
         let seconds = Double(timeout.components.seconds) + Double(timeout.components.attoseconds) / 1e18
         let configuration = URLSessionConfiguration.ephemeral
@@ -17,7 +17,7 @@ public enum HealthProbe {
         configuration.timeoutIntervalForResource = seconds
         configuration.waitsForConnectivity = false
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
-        return URLSession(configuration: configuration)
+        return URLSession(configuration: configuration, delegate: RedirectGuard.noRedirects, delegateQueue: nil)
     }
 
     /// The OpenJournal server answers `GET /v1/health` with `"ok": true`.

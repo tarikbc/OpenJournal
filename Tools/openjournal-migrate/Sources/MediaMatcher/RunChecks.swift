@@ -77,7 +77,7 @@ public enum Preflight {
             let assets = try await source.assets(day: day)
             guard let id = assets.first?.id else { return nil }
             let (data, response) = try await session.data(
-                for: client.thumbnailRequest(id: id, size: .thumbnail))
+                for: client.thumbnailRequest(id: id, size: .thumbnail), delegate: RedirectGuard.sameOrigin)
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
             switch status {
             case 200..<300:

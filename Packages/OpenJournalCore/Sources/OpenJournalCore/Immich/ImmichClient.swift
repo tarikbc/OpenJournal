@@ -124,12 +124,15 @@ public actor ImmichClient {
         }
     }
 
+    /// Carries the API key: load it with `RedirectGuard.sameOrigin` as the task delegate.
     public nonisolated func thumbnailRequest(id: String, size: ImmichMediaSize) -> URLRequest {
         var r = URLRequest(url: url("assets/\(id)/thumbnail", query: [URLQueryItem(name: "size", value: size.rawValue)]))
         r.setValue(apiKey, forHTTPHeaderField: "x-api-key")
         return r
     }
 
+    /// Carries the API key: load it only through a loader that refuses redirects to another origin
+    /// (`RedirectGuard.sameOrigin`).
     public nonisolated func playbackRequest(id: String) -> URLRequest {
         var r = URLRequest(url: url("assets/\(id)/video/playback"))
         r.setValue(apiKey, forHTTPHeaderField: "x-api-key")
@@ -149,7 +152,7 @@ public actor ImmichClient {
         struct Pong: Decodable { let res: String }
         var r = URLRequest(url: url("server/ping"))
         r.setValue("application/json", forHTTPHeaderField: "Accept")
-        guard let data = try? await send(r) else { return false }
+        guard let data = try? await send(r, redirects: .noRedirects) else { return false }
         return (try? JSONDecoder().decode(Pong.self, from: data))?.res == "pong"
     }
 
@@ -173,8 +176,9 @@ public actor ImmichClient {
         return r
     }
 
-    private func send(_ request: URLRequest) async throws -> Data {
-        let (data, response) = try await session.data(for: request)
+    /// Every request goes through `RedirectGuard`: a redirect never takes the API key to another origin.
+    private func send(_ request: URLRequest, redirects: RedirectGuard = .sameOrigin) async throws -> Data {
+        let (data, response) = try await session.data(for: request, delegate: redirects)
         guard let http = response as? HTTPURLResponse else { throw ImmichError.invalidResponse }
         switch http.statusCode {
         case 200..<300: return data

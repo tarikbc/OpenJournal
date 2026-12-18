@@ -175,9 +175,16 @@ home address can be plain HTTP on the local network, where a `.local` name can b
 Request: `{"deviceId":"<32 lowercase hex>","nonce":"<32 lowercase hex>"}`. The device makes the nonce from 16 random
 bytes for each check.
 Success: `200 {"proof":"<base64>"}`, where proof is
-`HMAC-SHA256(key = SHA-256(UTF-8 token), message = "openjournal-proof-v1|" + nonce + "|" + deviceId)`.
+`HMAC-SHA256(key = SHA-256(UTF-8 token), message = "openjournal-proof-v1|" + host + "|" + nonce + "|" + deviceId)`.
 The key is the token hash the server stored at pairing; the device computes it from the token it holds, and compares
-the proof in constant time. Only a valid proof makes a host usable; any other answer, or none, means "not my server".
+the proof in constant time. `host` binds the proof to the address the device asked: the server uses its `Host`
+header, lowercased, without the scheme's default port (`:80`, or `:443` over TLS); the device uses its home address
+the same way (lowercase host, IPv6 in brackets, port unless it is the default), for example `homeserver.local:8097`.
+A proof made under another name (after a redirect, or through the away address) never verifies.
+The device follows no redirect for this request and accepts an answer only from the exact URL it asked.
+Only a valid proof makes a host usable; any other answer, or none, means "not my server".
+Every request that carries the token (or the Immich API key) refuses redirects to another scheme, host or port, so
+the credential never follows a redirect off the address it was meant for.
 An unknown or revoked device, and any malformed request (not JSON, a missing field, a wrong length or case, a body
 over 1024 bytes), gives the same `404 not_found`, with no detail.
 Only failed proof requests (the `404` cases) count toward a limit: each client (an IPv4 address, or an IPv6 `/64`)

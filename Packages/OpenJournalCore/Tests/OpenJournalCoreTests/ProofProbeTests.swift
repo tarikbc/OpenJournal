@@ -10,12 +10,22 @@ private let away = URL(string: "https://journal.example.com")!
 private let home = URL(string: "http://journal.local:8097")!
 private let feed = "0123456789abcdef0123456789abcdef"
 
-/// The server side of the proof, as `server/internal/api/proof.go` computes it.
-private func serverProof(token: String, nonce: String, deviceId: String) -> String {
+/// The server side of the proof, as `server/internal/api/proof.go` computes it. `host` is the Host the server was
+/// reached at.
+private func serverProof(token: String, host: String = "journal.local:8097", nonce: String, deviceId: String) -> String {
     let key = SymmetricKey(data: SHA256.hash(data: Data(token.utf8)))
     let mac = HMAC<SHA256>.authenticationCode(
-        for: Data("openjournal-proof-v1|\(nonce)|\(deviceId)".utf8), using: key)
+        for: Data("openjournal-proof-v1|\(host)|\(nonce)|\(deviceId)".utf8), using: key)
     return Data(mac).base64EncodedString()
+}
+
+/// The proof the server at `request.url` would give.
+private func honestProof(_ request: RecordedRequest) -> StubResponse {
+    guard let body = proofBody(request), let host = ProofProbe.origin(of: request.url) else {
+        return StubResponse(status: 404, json: #"{"error":"not_found"}"#)
+    }
+    let proof = serverProof(token: token, host: host, nonce: body.nonce, deviceId: body.deviceId)
+    return StubResponse(status: 200, json: #"{"proof":"\#(proof)"}"#)
 }
 
 private struct ProofBody: Decodable { let deviceId: String; let nonce: String }
@@ -28,8 +38,25 @@ struct ProofVectorTests {
     /// The same vector as the server's Go test: both sides compute the same proof.
     @Test func matchesTheServer() {
         #expect(
-            ProofProbe.proof(token: token, nonce: "00112233445566778899aabbccddeeff", deviceId: deviceId)
-                == Data(base64Encoded: "fsUE4s31y/buYUm0B0VipLi9e1Vh7nYiAq7amUx1oZo="))
+            ProofProbe.proof(
+                token: token, host: "journal.local:8097", nonce: "00112233445566778899aabbccddeeff", deviceId: deviceId)
+                == Data(base64Encoded: "VrwGcUGTOU7cB/Yq4VumtPP0KiHc1SWa2uxODRWqCQA="))
+    }
+
+    /// The host as the server sees it in the Host header: lowercase, with the port unless it is the default.
+    @Test func originOfAnAddress() {
+        let cases = [
+            ("http://Journal.LOCAL:8097/openjournal/", "journal.local:8097"),
+            ("http://journal.local", "journal.local"),
+            ("http://journal.local:80", "journal.local"),
+            ("https://journal.local:443/x", "journal.local"),
+            ("https://journal.local:8096", "journal.local:8096"),
+            ("http://192.168.1.20:8097", "192.168.1.20:8097"),
+            ("http://[fd00::1]:8097", "[fd00::1]:8097"),
+        ]
+        for (text, origin) in cases {
+            #expect(ProofProbe.origin(of: URL(string: text)!) == origin, "\(text)")
+        }
     }
 
     @Test func noncesAreRandomHex() {
@@ -46,11 +73,7 @@ struct ProofVectorTests {
 extension StubbedNetworkTests {
     @Suite struct ProofProbeTests {
         @Test func validProofMarksHomeUsable() async throws {
-            let session = StubURLProtocol.install { request in
-                guard let body = proofBody(request) else { return StubResponse(status: 400) }
-                let proof = serverProof(token: token, nonce: body.nonce, deviceId: body.deviceId)
-                return StubResponse(status: 200, json: #"{"proof":"\#(proof)"}"#)
-            }
+            let session = StubURLProtocol.install { honestProof($0) }
             let probe = ProofProbe.openJournal(deviceId: deviceId, token: token, session: session)
             #expect(await probe(home))
             #expect(await probe(home))
@@ -95,6 +118,38 @@ extension StubbedNetworkTests {
             }
         }
 
+        /// A fake home host redirects the proof request to the real server's away address. The real server would
+        /// answer with a valid proof, but the probe never follows a redirect, so the request never gets there.
+        @Test func redirectedProofIsRejected() async throws {
+            let real = URL(string: "https://journal.example.com/v1/proof")!
+            for status in [301, 302, 307, 308] {
+                let session = StubURLProtocol.install { request in
+                    if request.url.host() == "journal.local" { return .redirect(to: real, status: status) }
+                    // The real server: proves for the host it was reached at, and even for the home name.
+                    guard let body = proofBody(request) else { return StubResponse(status: 404) }
+                    let proof = serverProof(token: token, host: "journal.local:8097", nonce: body.nonce, deviceId: deviceId)
+                    return StubResponse(status: 200, json: #"{"proof":"\#(proof)"}"#)
+                }
+                #expect(!(await ProofProbe.openJournal(deviceId: deviceId, token: token, session: session)(home)))
+                #expect(StubURLProtocol.requests.map { $0.url.host() } == ["journal.local"], "status \(status)")
+            }
+        }
+
+        /// A fake home host passes on a proof the real server made under its own name (for example through its away
+        /// address). The proof names another host, so it never verifies for the home address.
+        @Test func proofForAnotherHostIsRejected() async throws {
+            for otherHost in ["journal.example.com:8096", "journal.example.com", "journal.local:8098", "journal.local"] {
+                let session = StubURLProtocol.install { request in
+                    guard let body = proofBody(request) else { return StubResponse(status: 404) }
+                    let proof = serverProof(token: token, host: otherHost, nonce: body.nonce, deviceId: deviceId)
+                    return StubResponse(status: 200, json: #"{"proof":"\#(proof)"}"#)
+                }
+                #expect(
+                    !(await ProofProbe.openJournal(deviceId: deviceId, token: token, session: session)(home)),
+                    "\(otherHost)")
+            }
+        }
+
         /// A host on the home network that answers health but cannot prove: home is never used, and the token never
         /// reaches it.
         @Test func impostorNeverGetsTheToken() async throws {
@@ -123,10 +178,7 @@ extension StubbedNetworkTests {
 
         @Test func provenHomeGetsTheCalls() async throws {
             let session = StubURLProtocol.install { request in
-                if request.url.path() == "/v1/proof", let body = proofBody(request) {
-                    let proof = serverProof(token: token, nonce: body.nonce, deviceId: body.deviceId)
-                    return StubResponse(status: 200, json: #"{"proof":"\#(proof)"}"#)
-                }
+                if request.url.path() == "/v1/proof" { return honestProof(request) }
                 return StubResponse(status: 200, json: #"{"changes":[],"cursor":0,"feedId":"\#(feed)","more":false}"#)
             }
             let selector = EndpointSelector(
