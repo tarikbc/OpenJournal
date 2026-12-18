@@ -9,6 +9,9 @@ public enum HealthProbe {
     /// A probe that has no answer by then counts as "not reachable".
     public static let timeout: Duration = .milliseconds(1500)
 
+    /// The one session all probes share by default.
+    public static let session = makeSession()
+
     /// A session for probes: no cache, no cookies, no waiting for a network, short timeouts, and no redirects.
     public static func makeSession() -> URLSession {
         let seconds = Double(timeout.components.seconds) + Double(timeout.components.attoseconds) / 1e18
@@ -22,7 +25,7 @@ public enum HealthProbe {
 
     /// The OpenJournal server answers `GET /v1/health` with `"ok": true`.
     public static func openJournal(
-        session: URLSession = makeSession(), timeout: Duration = timeout
+        session: URLSession = session, timeout: Duration = timeout
     ) -> @Sendable (URL) async -> Bool {
         { url in
             await withTimeout(timeout) { await OpenJournalClient(baseURL: url, token: nil, session: session).isHealthy() }
@@ -31,7 +34,7 @@ public enum HealthProbe {
 
     /// Immich answers `GET /api/server/ping` with `{"res":"pong"}`.
     public static func immich(
-        session: URLSession = makeSession(), timeout: Duration = timeout
+        session: URLSession = session, timeout: Duration = timeout
     ) -> @Sendable (URL) async -> Bool {
         { url in
             await withTimeout(timeout) { await ImmichClient(baseURL: url, apiKey: "", session: session).ping() }

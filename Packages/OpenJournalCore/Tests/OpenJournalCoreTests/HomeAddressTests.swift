@@ -56,9 +56,22 @@ struct HomeAddressTests {
         "server.local:8097",
         "http://",
     ])
-    func refused(_ text: String) {
-        guard let url = URL(string: text) else { return }
+    func refused(_ text: String) throws {
+        let url = try #require(URL(string: text))
         #expect(!HomeAddress.isAllowed(url), "\(text)")
+    }
+
+    /// Home addresses are stored lowercase and without a trailing dot, as the network reports them back.
+    @Test func normalized() throws {
+        let cases = [
+            ("HTTP://HomeServer.LOCAL.:8097/Journal/", "http://homeserver.local:8097/Journal/"),
+            ("http://homeserver.local:8097", "http://homeserver.local:8097"),
+            ("http://[FD00::1]:8097", "http://[fd00::1]:8097"),
+            ("https://Journal.Example.COM", "https://journal.example.com"),
+        ]
+        for (text, expected) in cases {
+            #expect(HomeAddress.normalized(try #require(URL(string: text))).absoluteString == expected, "\(text)")
+        }
     }
 
     @Test func refusalMessage() {

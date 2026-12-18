@@ -195,3 +195,89 @@ struct EndpointSelectorTests {
         #expect(await probe.calls.count == 1)
     }
 }
+
+struct EndpointSelectorNetworkTests {
+    private let away = URL(string: "https://journal.example.com")!
+    private let home = URL(string: "http://journal.local:8097")!
+
+    /// Every network change makes the next pick probe again, even within five minutes.
+    @Test func networkChangeDropsTheChoice() async {
+        let probe = FakeProbe(answer: true)
+        let network = NetworkGeneration()
+        let selector = EndpointSelector(away: away, home: home, probe: { await probe.probe($0) }, network: network)
+        #expect(await selector.current() == home)
+        #expect(await selector.current() == home)
+        #expect(await probe.calls.count == 1)
+        await probe.setAnswer(false)
+        network.advance()
+        #expect(await selector.lastChoice == nil)
+        #expect(await selector.current() == away)
+        #expect(await probe.calls.count == 2)
+    }
+
+    /// A probe answer from the network before a change is not used.
+    @Test func answerFromTheOldNetworkIsDropped() async throws {
+        let probe = FakeProbe(answer: true)
+        let network = NetworkGeneration()
+        let selector = EndpointSelector(away: away, home: home, probe: { await probe.probe($0) }, network: network)
+        await probe.script([true, false])
+        await probe.hold()
+        async let pick = selector.current()
+        try await probe.waitForCalls(1)
+        network.advance()
+        await probe.release()
+        #expect(await pick == away)
+        #expect(await probe.calls.count == 2)
+    }
+}
+
+/// Immich's home choice never outlives the server proof it relied on.
+struct ImmichChoiceLifetimeTests {
+    private let away = URL(string: "https://journal.example.com")!
+    private let home = URL(string: "http://journal.local:8097")!
+    private let immichAway = URL(string: "https://photos.example.com")!
+    private let immichHome = URL(string: "http://journal.local:2283")!
+
+    private func rig() -> (server: EndpointSelector, immich: EndpointSelector, proof: FakeProbe, clock: TestClock,
+        network: NetworkGeneration)
+    {
+        let proof = FakeProbe(answer: true)
+        let clock = TestClock()
+        let network = NetworkGeneration()
+        let server = EndpointSelector(
+            away: away, home: home, probe: { await proof.probe($0) }, network: network, now: { clock.now })
+        let immich = EndpointSelector.immich(
+            away: immichAway, home: immichHome, server: server, ping: { _ in true }, now: { clock.now })
+        return (server, immich, proof, clock, network)
+    }
+
+    @Test func expiresWithTheServerProof() async {
+        let (server, immich, proof, clock, _) = rig()
+        #expect(await server.current() == home)
+        clock.advance(.seconds(240))
+        // Immich picks home four minutes into the server's proof.
+        #expect(await immich.current() == immichHome)
+        #expect(await proof.calls.count == 1)
+        await proof.setAnswer(false)
+        clock.advance(.seconds(60))
+        // The server's proof expired: Immich does not keep home for its own five minutes.
+        #expect(await immich.current() == immichAway)
+        #expect(await proof.calls.count == 2)
+    }
+
+    @Test func endsWithANetworkChange() async {
+        let (_, immich, proof, _, network) = rig()
+        #expect(await immich.current() == immichHome)
+        await proof.setAnswer(false)
+        network.advance()
+        #expect(await immich.current() == immichAway)
+    }
+
+    @Test func endsWhenTheServerHomeFails() async {
+        let (server, immich, proof, _, _) = rig()
+        #expect(await immich.current() == immichHome)
+        await server.reportFailure(home)
+        #expect(await immich.current() == immichAway)
+        #expect(await proof.calls.count == 1)
+    }
+}

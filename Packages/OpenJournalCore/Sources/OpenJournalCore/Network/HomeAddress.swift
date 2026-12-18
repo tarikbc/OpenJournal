@@ -24,6 +24,18 @@ public enum HomeAddress {
         }
     }
 
+    /// The address as the network reports it back: lowercase scheme and host, no trailing dot on the host. The path
+    /// is kept. Store home addresses this way, so the proof check compares like with like.
+    public static func normalized(_ url: URL) -> URL {
+        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }
+        components.scheme = components.scheme?.lowercased()
+        if var host = components.percentEncodedHost?.lowercased() {
+            if host.hasSuffix(".") { host.removeLast() }
+            components.percentEncodedHost = host
+        }
+        return components.url ?? url
+    }
+
     /// The two addresses name the same host (case and a trailing dot ignored; scheme and port may differ).
     public static func sameHost(_ a: URL, _ b: URL) -> Bool {
         guard let first = normalizedHost(a), let second = normalizedHost(b) else { return false }

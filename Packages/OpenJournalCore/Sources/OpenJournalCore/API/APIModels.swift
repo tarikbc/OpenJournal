@@ -79,4 +79,6 @@ public enum OpenJournalAPIError: Error, Equatable, Sendable {
     case invalidResponse
     /// The feed id changed between pages: the server was restored or reset during the pull. Restart the pull.
     case feedChanged
+    /// The address in use (home or away) changed between pages of a pull: the network changed. Sync again.
+    case addressChanged
 }

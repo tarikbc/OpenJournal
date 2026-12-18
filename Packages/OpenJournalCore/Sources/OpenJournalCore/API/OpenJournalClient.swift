@@ -78,10 +78,19 @@ public actor OpenJournalClient {
     /// Follows `more` until the feed ends. Every version the server returns is kept, in `seq` order.
     /// Throws `feedChanged` if the feed id changes between pages (a restore during the sync).
     public func allChanges(since: Int64) async throws -> (changes: [Change], cursor: Int64, feedId: String) {
+        try await allChanges(since: since, beforeNextPage: {})
+    }
+
+    /// `allChanges(since:)` that calls `beforeNextPage` before each page after the first; an error it throws stops
+    /// the pull.
+    public func allChanges(since: Int64, beforeNextPage: @Sendable () async throws -> Void) async throws
+        -> (changes: [Change], cursor: Int64, feedId: String)
+    {
         var all: [Change] = []
         var cursor = since
         var feedId: String?
         while true {
+            if feedId != nil { try await beforeNextPage() }
             let page = try await changes(since: cursor)
             guard feedId == nil || feedId == page.feedId else { throw OpenJournalAPIError.feedChanged }
             feedId = page.feedId
@@ -119,7 +128,7 @@ public actor OpenJournalClient {
     private static func wireID(_ id: UUID) -> String { id.uuidString.lowercased() }
 
     /// Every request goes through `RedirectGuard`: a redirect never takes the token to another origin. `exactURL`
-    /// also refuses an answer from any URL but the one asked.
+    /// also refuses an answer from any origin or path but the one asked.
     private func send(
         _ method: String, _ path: String, query: String? = nil, body: Data? = nil,
         contentType: String = "application/json", auth: Bool = true, redirects: RedirectGuard = .sameOrigin,
@@ -141,9 +150,16 @@ public actor OpenJournalClient {
         }
         let (data, response) = try await session.data(for: request, delegate: redirects)
         guard let http = response as? HTTPURLResponse else { throw OpenJournalAPIError.invalidResponse }
-        if exactURL, http.url != url { throw OpenJournalAPIError.invalidResponse }
+        if exactURL, !Self.isSameEndpoint(http.url, url) { throw OpenJournalAPIError.invalidResponse }
         guard (200..<300).contains(http.statusCode) else { throw Self.error(status: http.statusCode, body: data) }
         return (data, http)
+    }
+
+    /// The answer came from the URL that was asked: same origin and path. The network may report the host in
+    /// lowercase, so the URLs are not compared as text.
+    private static func isSameEndpoint(_ answered: URL?, _ asked: URL) -> Bool {
+        guard let answered, RedirectGuard.isSameOrigin(answered, asked) else { return false }
+        return answered.path(percentEncoded: true) == asked.path(percentEncoded: true)
     }
 
     private static func error(status: Int, body: Data) -> OpenJournalAPIError {

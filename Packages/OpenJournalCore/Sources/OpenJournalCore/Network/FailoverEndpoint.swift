@@ -24,12 +24,17 @@ public struct FailoverEndpoint<Client: Sendable>: Sendable {
     /// Runs `operation` on the address in use now. A transport failure on the home address marks it down and runs
     /// `operation` once more on the away address.
     public func perform<T: Sendable>(_ operation: @Sendable (Client) async throws -> T) async throws -> T {
+        try await perform { client, _ in try await operation(client) }
+    }
+
+    /// `perform(_:)` that also gives the operation the address its client uses.
+    public func perform<T: Sendable>(_ operation: @Sendable (Client, URL) async throws -> T) async throws -> T {
         let url = await selector.current()
         do {
-            return try await operation(makeClient(url))
+            return try await operation(makeClient(url), url)
         } catch where url != selector.away && Self.isTransportFailure(error) {
             await selector.reportFailure(url)
-            return try await operation(makeClient(selector.away))
+            return try await operation(makeClient(selector.away), selector.away)
         }
     }
 
@@ -53,8 +58,15 @@ public struct FailoverJournalAPI: JournalAPI {
         self.init(selector: selector) { OpenJournalClient(baseURL: $0, token: token, session: session) }
     }
 
+    /// Between pages the pull checks that the selector still picks the address it started on. When the network
+    /// changed, it stops with `OpenJournalAPIError.addressChanged` instead of mixing pages from two addresses.
     public func allChanges(since: Int64) async throws -> (changes: [Change], cursor: Int64, feedId: String) {
-        try await endpoint.perform { try await $0.allChanges(since: since) }
+        let selector = endpoint.selector
+        return try await endpoint.perform { client, url in
+            try await client.allChanges(since: since) {
+                guard await selector.current() == url else { throw OpenJournalAPIError.addressChanged }
+            }
+        }
     }
 
     public func putEntry(id: UUID, revision: UInt64, blob: Data) async throws -> PutResult {

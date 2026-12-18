@@ -224,3 +224,44 @@ struct HealthProbeTimeoutTests {
         #expect(HealthProbe.timeout == .milliseconds(1500))
     }
 }
+
+extension StubbedNetworkTests {
+    /// A pull of many pages stops when the address in use changes between pages (the network changed).
+    @Suite struct FailoverPagingTests {
+        @Test func pullStopsWhenTheAddressChanges() async throws {
+            let home = URL(string: "http://journal.local:8097")!
+            let away = URL(string: "https://journal.example.com")!
+            let network = NetworkGeneration()
+            let answers = FakeProbe(answer: true)
+            let page1 = #"{"changes":[],"cursor":5,"feedId":"\#(feed)","more":true}"#
+            let session = StubURLProtocol.install { request in
+                // The iPhone leaves home while the first page is on its way.
+                network.advance()
+                return StubResponse(status: 200, json: page1)
+            }
+            let selector = EndpointSelector(away: away, home: home, probe: { await answers.probe($0) }, network: network)
+            let api = FailoverJournalAPI(selector: selector, token: "t", session: session)
+            #expect(await selector.current() == home)
+            await answers.setAnswer(false)
+            await #expect(throws: OpenJournalAPIError.addressChanged) { _ = try await api.allChanges(since: 0) }
+            // One page from home, then no second page from anywhere.
+            #expect(StubURLProtocol.requests.map(\.url) == [URL(string: "http://journal.local:8097/v1/changes?since=0&limit=200")!])
+            #expect(await selector.current() == away)
+        }
+
+        @Test func pullGoesOnWhileTheAddressStays() async throws {
+            let away = URL(string: "https://journal.example.com")!
+            let pages = [
+                #"{"changes":[],"cursor":5,"feedId":"\#(feed)","more":true}"#,
+                #"{"changes":[],"cursor":9,"feedId":"\#(feed)","more":false}"#,
+            ]
+            let session = StubURLProtocol.install { request in
+                StubResponse(status: 200, json: request.url.query()?.contains("since=0") == true ? pages[0] : pages[1])
+            }
+            let selector = EndpointSelector(away: away, home: nil, probe: { _ in true })
+            let api = FailoverJournalAPI(selector: selector, token: "t", session: session)
+            #expect(try await api.allChanges(since: 0).cursor == 9)
+            #expect(StubURLProtocol.requests.count == 2)
+        }
+    }
+}

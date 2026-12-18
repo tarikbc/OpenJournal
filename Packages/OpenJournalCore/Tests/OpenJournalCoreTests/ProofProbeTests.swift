@@ -92,6 +92,27 @@ extension StubbedNetworkTests {
             #expect(proofBody(requests[0])?.nonce != proofBody(requests[1])?.nonce)
         }
 
+        /// The network reports the URL back with a lowercase host. A home address typed in mixed case must still
+        /// prove itself.
+        @Test func mixedCaseHomeAddressProves() async throws {
+            let session = StubURLProtocol.install { request in
+                var response = honestProof(request)
+                var components = URLComponents(url: request.url, resolvingAgainstBaseURL: false)!
+                components.percentEncodedHost = components.percentEncodedHost?.lowercased()
+                response.responseURL = components.url
+                return response
+            }
+            let mixed = URL(string: "http://Journal.LOCAL:8097")!
+            #expect(await ProofProbe.openJournal(deviceId: deviceId, token: token, session: session)(mixed))
+            // An answer from another path is still refused.
+            let elsewhere = StubURLProtocol.install { request in
+                var response = honestProof(request)
+                response.responseURL = URL(string: "http://journal.local:8097/v1/other")
+                return response
+            }
+            #expect(!(await ProofProbe.openJournal(deviceId: deviceId, token: token, session: elsewhere)(home)))
+        }
+
         @Test func anythingButAValidProofIsRefused() async throws {
             let replayed = serverProof(token: token, nonce: "00112233445566778899aabbccddeeff", deviceId: deviceId)
             let answers: [@Sendable (RecordedRequest) -> StubResponse] = [

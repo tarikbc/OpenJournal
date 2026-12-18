@@ -42,7 +42,7 @@ public enum ProofProbe {
     /// A probe for `EndpointSelector`: true only when the server at the address answers this device's proof within
     /// `timeout`. The token is not kept: only the key derived from it.
     public static func openJournal(
-        deviceId: String, token: String, session: URLSession = HealthProbe.makeSession(),
+        deviceId: String, token: String, session: URLSession = HealthProbe.session,
         timeout: Duration = HealthProbe.timeout
     ) -> @Sendable (URL) async -> Bool {
         let key = key(token: token)

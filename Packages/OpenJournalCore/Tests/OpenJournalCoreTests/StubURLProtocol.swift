@@ -19,6 +19,8 @@ struct StubResponse: Sendable {
     var body: Data = Data()
     var error: URLError?
     var redirect: URL?
+    /// The URL the response reports, when it differs from the request URL (CFNetwork lowercases the host).
+    var responseURL: URL?
 
     /// A redirect (307 by default) to `url`, with the same method, headers and body.
     static func redirect(to url: URL, status: Int = 307) -> StubResponse {
@@ -87,7 +89,8 @@ final class StubURLProtocol: URLProtocol, @unchecked Sendable {
             return
         }
         let http = HTTPURLResponse(
-            url: record.url, statusCode: response.status, httpVersion: "HTTP/1.1", headerFields: response.headers)!
+            url: response.responseURL ?? record.url, statusCode: response.status, httpVersion: "HTTP/1.1",
+            headerFields: response.headers)!
         if let target = response.redirect {
             var next = request
             next.url = target
