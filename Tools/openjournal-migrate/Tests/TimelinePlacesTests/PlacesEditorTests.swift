@@ -50,6 +50,7 @@ private func counts(
     let outcome = try await PlacesEditor.apply([edit], repository: repository)
     #expect(outcome.counts == EditCounts(changed: 1, changedDuringRun: 0, conflict: 0, refused: 0, notSent: 0))
     #expect(outcome.pushError == nil)
+    #expect(!outcome.restored)
     let stored = try #require(try await rig.serverEntry(b.id))
     #expect(stored.revision == 2)
     guard case .entry(var after)? = stored.payload else { Issue.record("B does not open"); return }
@@ -379,6 +380,29 @@ private func counts(
     #expect(repository.unsyncedIDs.isEmpty)
     #expect(repository.entries.map(\.places) == [[]])
     #expect(try await rig.serverEntry(b.id)?.revision == 1)
+}
+
+@MainActor @Test func restoreDuringPushIsReported() async throws {
+    let rig = try JournalRig(); defer { rig.remove() }
+    let b = entry(day: "2026-03-02")
+    try await rig.seed([b])
+    let repository = try rig.repository()
+    #expect(await repository.sync() == nil)
+    let edits = try await plannedEdits(repository, visits: [noonVisit("2026-03-02")])
+    #expect(edits.count == 1)
+
+    // Pulls: 1 above, 2 the pull of `apply`, 3 the pull of its push. The restore lands before 3.
+    let server = rig.server
+    await server.setPageHook { pull, page in
+        guard pull == 3, page == 1 else { return }
+        await server.restore(toSeq: await server.lastSeq)
+    }
+    let outcome = try await PlacesEditor.apply(edits, repository: repository)
+
+    #expect(outcome.restored)
+    #expect(outcome.counts == counts(changed: 1))
+    #expect(outcome.pushError == nil)
+    #expect(try await rig.serverEntry(b.id)?.revision == 2)
 }
 
 @Test func lineIsExact() {

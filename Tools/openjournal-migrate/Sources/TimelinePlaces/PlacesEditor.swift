@@ -80,10 +80,15 @@ public struct EditOutcome: Sendable {
     public var counts: EditCounts
     /// The error of the push (nil when it ended). The entries it did not send are `notSent`.
     public var pushError: (any Error)?
+    /// The pull of the push found a server restored from a backup (or reset): the push sync's
+    /// report says `restored`. The edits were still sent; the app may hold changes the restored
+    /// server lost.
+    public var restored: Bool
 
-    public init(counts: EditCounts, pushError: (any Error)?) {
+    public init(counts: EditCounts, pushError: (any Error)?, restored: Bool = false) {
         self.counts = counts
         self.pushError = pushError
+        self.restored = restored
     }
 }
 
@@ -98,6 +103,10 @@ public enum PlacesEditor {
     /// 2. Edits each entry that still has no places and the planned day and time zone
     ///    (`JournalRepository.replace`); the others are `changedDuringRun`.
     /// 3. Pushes, when an entry was edited, and counts what became of each edited entry.
+    ///
+    /// `repository` must be the one the edits were planned from (the same store, engine and key):
+    /// its first sync is then a pull of only what changed since the plan, and an entry's revision
+    /// checks build on the version the plan saw.
     public static func apply(_ edits: [EntryEdit], repository: JournalRepository) async throws -> EditOutcome {
         if let error = await repository.sync() { throw error }
         if repository.lastSync?.restored == true { throw PlacesWriteError.serverRestored }
@@ -138,6 +147,8 @@ public enum PlacesEditor {
                 counts.conflict += 1
             }
         }
-        return EditOutcome(counts: counts, pushError: pushError)
+        // The push sync's report, only when it ended (after an error `lastSync` is the pull's).
+        let restored = pushError == nil && repository.lastSync?.restored == true
+        return EditOutcome(counts: counts, pushError: pushError, restored: restored)
     }
 }

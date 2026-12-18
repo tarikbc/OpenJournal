@@ -33,10 +33,13 @@ Maps, workout routes, contacts and other non-photo items are listed but not matc
 
 When the matches and the day fixes are decided, the `import` command stores the journal on your
 OpenJournal server (see "Import").
+The `places` command adds places from your Google location history to the entries that have
+none (see "Places from Google location history").
 
 ## Safety
 
-These rules are for `match` and `review`; `import` has its own (see "Import").
+These rules are for `match` and `review`; `import` and `places` have their own (see "Import" and
+"Places from Google location history").
 
 - **Immich is only read.** The tool runs day searches (`POST /api/search/metadata`) and
   downloads thumbnails and, in `review`, previews (`GET /api/assets/<id>/thumbnail`). It never
@@ -418,6 +421,153 @@ with `--accept-restored-server`.
 
 0: done. 2: a usage problem (an option, or no terminal for the hidden prompt). 1: anything
 else, with a fixed message; a rerun is safe.
+
+## Places from Google location history
+
+`places` adds places to the journal entries that have none, from the visits of your Google Maps
+Timeline (your location history). It runs in two steps, as `import` does: a **dry run** (the
+default), which changes nothing and only counts, and a **commit run** (`--commit`), which adds the
+places. Both steps read the journal, so both pair this Mac with the server and ask for the
+recovery key.
+
+### Export the Timeline from Google Maps
+
+Google Maps keeps the Timeline on the phone, so Google Takeout does not have it. Export it from the
+Google Maps app on the phone that records it (Google Maps Help, "Export your Timeline data"):
+
+- **iPhone:** in Google Maps, tap your profile picture, then **Settings** → **Location &
+  Privacy** → **Export Timeline data**. In the share sheet, tap **Save to Files**, choose a
+  folder, and tap **Save**. (Some versions of the app have it under **Settings** →
+  **Personal content**.)
+- **Android:** open the **Settings** app (not Google Maps), then **Location** → **Location
+  services** → **Timeline** → **Export Timeline data**. Tap **Continue**, choose a folder, and
+  tap **Save**.
+
+The file is `location-history.json`. Move it to this Mac (for example with AirDrop) into a local
+folder, not a synced one: **the file can hold years of your locations**. Both formats (iPhone
+and Android) are read. Give `--timeline` once per file, for example one export from each phone;
+a visit that is in two files counts once. Delete the files when you are done: the tool never
+does.
+
+### The procedure
+
+1. **Build:** `swift build -c release --package-path Tools/openjournal-migrate`.
+2. **Make an invite** right before the first run: `openjournal invite` (in the server
+   container). An invite works once and for 24 hours.
+3. **Dry run.** Run it in Terminal:
+
+   ```sh
+   Tools/openjournal-migrate/.build/release/openjournal-migrate places \
+     --timeline ~/Timeline/location-history.json \
+     --server https://journal.example.org --invite <code>
+   ```
+
+   It pairs this Mac with the server as the device **"Mac places"** (first run only) and keeps
+   the device token in the login Keychain (service `OpenJournal places device`), so the commit
+   run needs no invite. Then it asks for the **recovery key at a hidden prompt** (what you type
+   does not show; at most 3 tries).
+4. **Read the counts.** The Timeline line counts the visits it keeps and the ones it drops. The
+   journal lines count the entries that have places (they stay as they are), the entries to
+   change and the places to add, the entries with no visit on their day, and the names: how many
+   come from your journal and how many need Apple (and how many requests that makes).
+5. **Commit.** The same command, plus `--commit` (the `--invite` is not needed again):
+
+   ```sh
+   Tools/openjournal-migrate/.build/release/openjournal-migrate places \
+     --timeline ~/Timeline/location-history.json \
+     --server https://journal.example.org --commit
+   ```
+
+   It asks Apple for the names, at most 1 request a second, so a long history can take some
+   minutes; it prints a count every 50 places (`Named 150 of 420 places`). Then it adds the
+   places and prints what happened to each entry.
+6. **Check the places in the app.**
+7. **Clean up** when the last line says so: revoke the device "Mac places" on the server
+   (`openjournal devices`, then `openjournal revoke <id>`; the first run prints the id) and
+   delete the device token:
+   `security delete-generic-password -s "OpenJournal places device"`.
+   When the last line says instead that some entries did not get their places, keep the device
+   and the token, and see "Reruns and conflict copies".
+
+The command refuses any other option: no key is ever an option, and nothing secret goes in the
+command line or the environment. It also refuses an `--invite` that is not an invite code (8
+letters and digits; it never shows the value).
+
+### What it changes
+
+- **The visits.** A visit counts when it is at least 20 minutes long and has a probability of
+  0.5 or more (the visit's own probability; without one, its top candidate's; without both, it
+  does not count). Other Timeline items (routes, activities) are not used.
+- **The day.** An entry's journal day runs from 05:00 to 05:00 the next day, in the entry's time
+  zone. A visit belongs to the day when it overlaps that window; the
+  overlap can be shorter than 20 minutes. A visit across 05:00 belongs to both days.
+- **Only entries without places change, and only their places.** An entry that has at least one
+  place stays as it is. The text, the title, the photos and videos,
+  the day, the time zone, `createdAt` and `source` stay the same; `updatedAt` becomes the time of
+  the change, as for any edit. A day with no visit gets no place.
+- **The places.** Visits within 150 m of each other become one place. An entry gets at most 5
+  places: the 5 where you spent the most time that day, in time order. Each place has the
+  visit's coordinates and the source `migration`.
+- **The names**, first match wins: (1) the name and address of a named place of your journal
+  within 150 m (your own names; "Place" and "Visited place" do not count); (2) Apple reverse
+  geocoding on this Mac, at most 1 request a second (a point within 150 m of a point already
+  looked up in the run takes that answer); (3) "Home" or "Work" when Google labels the place so;
+  (4) "Visited place".
+- **Apple not answering.** A failed request is tried again after 10 s, 60 s and 5 minutes. When
+  it still fails, the run stops before any change and sends nothing: no place ever gets a
+  fallback name because of the network.
+- **Edits in the app during the run.** Right before the changes, the command reads the journal
+  again. An entry that got places in the app meanwhile, moved to another day or time zone, or
+  was deleted, is left alone. An entry this journal key cannot open (or whose newer version it
+  cannot open) is left alone too.
+
+### Safety
+
+- The Timeline files are only read: never written, copied or sent anywhere. Their content stays
+  in memory. The tool never changes, moves or deletes the Timeline files.
+- The coordinates of a place go only to Apple's reverse geocoder (as for the map tiles of the
+  app), only with `--commit`, and only for places without a name from your journal. A dry run
+  sends nothing to Apple. The OpenJournal server gets only the encrypted entries.
+- The recovery key, the journal key and the device token are never in the command line, the
+  environment, a file or the console. The recovery key is typed at a hidden prompt (the terminal
+  only, never from a pipe).
+- The device token is kept only in the login Keychain, as for `import` (see "Import", Safety):
+  not synced to iCloud, readable while the login keychain is unlocked, and it moves with the
+  keychain file. Delete it when you are done (step 7).
+- The server address must use `https://` (plain `http://` only for `localhost`, `127.0.0.1` or
+  `::1`).
+- The only files the command writes are in the folder `openjournal-places` in the temporary
+  folder of this Mac (folder 700): the lock `places.lock` (one run at a time; a second run
+  refuses) and Core's sealed store, which holds only encrypted entries, as on the phone. The
+  store is deleted at the end of every run, and at the start of the next run after a run that
+  was killed.
+- A dry run's pull goes through a read-only connection: it cannot write to the server.
+- The console shows counts and fixed messages only: never titles, text, days, coordinates, place
+  names or addresses, place ids, file paths, tokens or keys. Only the device id that the server
+  gives at pairing is shown.
+
+### Reruns and conflict copies
+
+- **A rerun is safe.** It skips every entry that has places, so it adds places only to the
+  entries that still have none. Give the same `--server` address on every run: the device token
+  belongs to that address.
+- **Conflict copies.** When the app saves an entry while the command sends its new places, the
+  server keeps the app's version, and the places go to a conflict copy: a second entry with the
+  entry's earlier text and the new places. Delete that extra copy (the one with the new places) in the app,
+  then run the same command again: the entry gets its places.
+- **The last line** says what to do. "Check the places in the app. Then revoke…" means the run
+  is done: clean up (step 7). "N entries did not get their places" means some entries were left
+  alone (see the counts above it): keep the device and the token, and run again.
+- A run that stops with an error after pairing also ends with the cleanup line. Follow it only
+  when you will not run the command again: a run after the cleanup needs a new invite.
+- When the server was restored from a backup during a run, the run says so before its last
+  line. Check the places in the app, then run the same command again.
+
+### Exit codes
+
+0: the run ended (also when some entries were left alone: the last line says so). 2: a usage
+problem (an option, or no terminal for the hidden prompt). 1: anything else, with a fixed
+message; a rerun is safe.
 
 ## Output
 
