@@ -112,10 +112,24 @@ private func request(_ text: String) -> HTTPRequest {
         let data = HTTPResponse(status: 200, contentType: "text/html; charset=utf-8", body: Data("<p>".utf8)).data
         let text = String(decoding: data, as: UTF8.self)
         #expect(text.hasPrefix("HTTP/1.1 200 OK\r\n"))
-        #expect(text.contains("Content-Security-Policy: default-src 'none'; img-src 'self' blob:; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\r\n"))
+        // Videos play from this server only (media-src 'self'); nothing else is allowed in.
+        #expect(text.contains("Content-Security-Policy: default-src 'none'; img-src 'self' blob:; media-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\r\n"))
         #expect(text.contains("Content-Length: 3\r\n") && text.contains("Cache-Control: no-store\r\n"))
         #expect(text.contains("X-Content-Type-Options: nosniff\r\n") && text.contains("Referrer-Policy: no-referrer\r\n"))
         #expect(text.contains("Connection: close\r\n") && text.hasSuffix("\r\n\r\n<p>"))
         #expect(!text.lowercased().contains("access-control"))
+    }
+
+    @Test func extraHeadersAndAStreamedHead() {
+        var r = HTTPResponse(status: 206, contentType: "video/mp4", headers: [("Content-Range", "bytes 0-1/9"), ("X-Bad", "a\r\nSet-Cookie: x")])
+        let head = String(decoding: r.head(length: 2), as: UTF8.self)
+        #expect(head.hasPrefix("HTTP/1.1 206 Partial Content\r\n") && head.contains("Content-Length: 2\r\n"))
+        #expect(head.contains("Content-Range: bytes 0-1/9\r\n") && head.hasSuffix("Connection: close\r\n\r\n"))
+        // A value with a line break is never written.
+        #expect(!head.contains("X-Bad") && !head.contains("Set-Cookie"))
+        // Without a length the body ends when the connection closes.
+        r.headers = []
+        #expect(!String(decoding: r.head(length: nil), as: UTF8.self).contains("Content-Length"))
+        #expect(String(decoding: HTTPResponse.text(416).data, as: UTF8.self).hasPrefix("HTTP/1.1 416 Range Not Satisfiable\r\n"))
     }
 }

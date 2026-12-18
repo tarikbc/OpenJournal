@@ -129,9 +129,14 @@ internet. It shows only:
    import uploads it) or "Leave out" (the import neither links nor uploads it).
 
 Keys: `1`–`5` pick a candidate, `Enter` picks the suggested one (or moves the day), `N` not in
-Immich, `L` leave out, `K` keep the day, `S` or `→` skip, `←` back (to change a choice). Hold a
-photo to see it large next to the journal photo. The bar at the top shows how many are done
-and how many day fixes and photos are left.
+Immich, `L` leave out, `M` show more, `K` keep the day, `S` or `→` skip, `←` back (to change a
+choice). Hold a photo to see it large next to the journal photo. The bar at the top shows how
+many are done and how many day fixes and photos are left.
+
+**Videos play**: press ▶ on the journal video, or on a candidate video to play it large next to
+the journal video. **Show more from Immich** loads more Immich photos (or videos, for a video) taken
+near the journal photo, 20 at a time: first within 3 hours, then the whole day ±1 day. Click one
+to pick it. Immich videos and "Show more" need `IMMICH_API_KEY`; the journal video does not.
 
 **Every click is saved at once** to `decisions.json` in the out folder: nothing to download or
 move. Press **Done** (or Ctrl-C in Terminal) to stop. Run the same command again to continue
@@ -246,6 +251,9 @@ Press **Save decisions** when you are done: the browser downloads `decisions.jso
 
 `kind` is `review` for a review item, `override` for a corrected match (from the report) and
 `omit` for an item left out. `immichAssetId` is `null` for "Not in Immich" (and for `omit`).
+A pick from "Show more from Immich" also has `"picked": "search"` (other choices leave it out):
+its `immichAssetId` is not among the result's `candidates`, and the import (plan 3b) must link it
+all the same. After a new `match` run it is kept while the item is still in review.
 A day with `to` equal to `from` is "Keep". Schema 1 (from the report) has `decisions` instead of
 `media`, and no days. `matches` ties the file to the `matches.json` the choices were made for.
 

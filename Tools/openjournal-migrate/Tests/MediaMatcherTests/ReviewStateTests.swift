@@ -48,6 +48,14 @@ private struct Book {
     }
 }
 
+/// The files a fake probe was asked about.
+private final class Probed: @unchecked Sendable {
+    private let lock = NSLock()
+    private var list: [String] = []
+    func add(_ name: String) { lock.withLock { list.append(name) } }
+    var names: [String] { lock.withLock { list } }
+}
+
 @Suite struct ReviewStateTests {
     @Test func itemsAreDatesFirstThenUncertainPhotosByDay() throws {
         let s = Book().state()
@@ -96,6 +104,100 @@ private struct Book {
         #expect(s.decisions == before)
     }
 
+    @Test func aPickFromShowMoreIsChoiceX() throws {
+        var s = Book().state()
+        let walk = "Entries/2026-03-04_Walk.html"
+        try s.decide(item: 1, choice: "x", immichAssetId: "Q9")
+        #expect(s.decisions.media == [
+            MediaDecision(kind: .review, entryFile: walk, assetId: "W1", immichAssetId: "Q9", picked: "search"),
+        ])
+        #expect(s.choice(for: 1) == "x" && s.searchPick(for: 1) == "Q9")
+        #expect(s.counts.photosLeft == 1)
+        // A candidate sent as an extra is an ordinary pick.
+        try s.decide(item: 1, choice: "x", immichAssetId: "S3")
+        #expect(s.decisions.media == [MediaDecision(kind: .review, entryFile: walk, assetId: "W1", immichAssetId: "S3")])
+        #expect(s.choice(for: 1) == "c2" && s.searchPick(for: 1) == nil)
+        // x needs an id; a date item takes none.
+        let before = s.decisions
+        for (item, id) in [(1, nil), (1, ""), (0, "Q9")] as [(Int, String?)] {
+            #expect(throws: ReviewError.self) { try s.decide(item: item, choice: "x", immichAssetId: id) }
+        }
+        #expect(s.decisions == before)
+        // An id outside the candidates without the search mark is not an answer.
+        let unmarked = Book().state(DecisionsFile(matches: "sha", media: [
+            MediaDecision(kind: .review, entryFile: walk, assetId: "W1", immichAssetId: "Q9"),
+        ]))
+        #expect(unmarked.choice(for: 1) == nil)
+    }
+
+    @Test func aSearchPickIsSavedLoadedAndOldFilesStillLoad() throws {
+        let out = tempFolder("oj-review")
+        var s = Book().state(DecisionsFile(matches: "abc"))
+        try s.decide(item: 1, choice: "x", immichAssetId: "Q9")
+        try s.decide(item: 2, choice: "c0")
+        try DecisionStore.save(s.decisions, out: out)
+        let json = try #require(
+            try JSONSerialization.jsonObject(with: Data(contentsOf: DecisionStore.file(out: out))) as? [String: Any])
+        #expect(json["schema"] as? Int == 2)
+        let media = try #require(json["media"] as? [[String: Any]])
+        #expect(media[0]["picked"] as? String == "search" && media[0]["immichAssetId"] as? String == "Q9")
+        // `picked` is left out of every other choice.
+        #expect(!media[1].keys.contains("picked"))
+        let loaded = try DecisionStore.load(out: out, matches: "abc")
+        #expect(loaded.decisions == s.decisions)
+        #expect(Book().state(loaded.decisions).choice(for: 1) == "x")
+        // A file written before `picked` existed loads as before.
+        let old = #"{"schema": 2, "matches": "abc", "days": [], "media": [{"kind": "review", "assetId": "W1", "entryFile": "Entries/2026-03-04_Walk.html", "immichAssetId": "S2"}]}"#
+        try Data(old.utf8).write(to: DecisionStore.file(out: out))
+        let again = try DecisionStore.load(out: out, matches: "abc").decisions
+        #expect(again.media.first?.picked == nil && Book().state(again).choice(for: 1) == "c1")
+    }
+
+    @Test func aVideoIsWhatTheMatcherSearchesVideosFor() async throws {
+        // A Live Photo with a .mov file is a photo; a video is a video; third-party media is a
+        // video only when the probe reads its file as one (as in the matcher).
+        let file = "Entries/2026-03-04_Walk.html"
+        func asset(_ id: String, _ kind: AssetKind, _ ext: String) -> ExportAsset {
+            ExportAsset(id: id, kind: kind, file: "Resources/\(id).\(ext)", sidecar: nil)
+        }
+        let assets = [
+            asset("LV", .livePhoto, "mov"), asset("VV", .video, "mov"), asset("TV", .thirdPartyMedia, "jpg"),
+            asset("TI", .thirdPartyMedia, "mov"), asset("TX", .thirdPartyMedia, "mp4"), asset("PH", .photo, "MOV"),
+        ]
+        let entries = [ExportEntry(sourceFile: file, day: "2026-03-04", title: "Walk", assets: assets)]
+        let results = assets.map {
+            MatchResult(entryFile: file, assetId: $0.id, status: .review, candidates: ["C-\($0.id)"])
+        }
+        func videos(_ s: ReviewState) -> [String: Bool] {
+            var out: [String: Bool] = [:]
+            for item in s.items { if case .photo(let p) = item.kind { out[p.assetId] = p.isVideo } }
+            return out
+        }
+        let plain = ReviewState(entries: entries, results: results, decisions: DecisionsFile(matches: "sha"))
+        #expect(videos(plain) == ["LV": false, "VV": true, "TV": false, "TI": false, "TX": false, "PH": false])
+        // The probe reads only third-party media: TV is a video whatever its name, TI is a picture,
+        // TX cannot be read (not a video).
+        let probed = Probed()
+        let keys = await ReviewState.probeVideos(entries: entries, results: results, root: URL(fileURLWithPath: "/x")) { url in
+            probed.add(url.lastPathComponent)
+            switch url.lastPathComponent {
+            case "TV.jpg": return MediaInfo(isVideo: true, width: 4, height: 3, duration: 2)
+            case "TI.mov": return MediaInfo(isVideo: false, width: 4, height: 3, duration: nil)
+            default: throw MediaProbeError.unreadable(url.lastPathComponent)
+            }
+        }
+        #expect(probed.names.sorted() == ["TI.mov", "TV.jpg", "TX.mp4"])
+        #expect(keys == [Matcher.key(entryFile: file, assetId: "TV")])
+        let state = ReviewState(entries: entries, results: results, decisions: DecisionsFile(matches: "sha"), probedVideos: keys)
+        #expect(videos(state) == ["LV": false, "VV": true, "TV": true, "TI": false, "TX": false, "PH": false])
+        // The page plays only the video's file and shows the Live Photo's candidate as a photo.
+        let catalog = ReviewCatalog(state: state)
+        #expect(catalog.journalVideos.map { catalog.journalFiles[$0] } == ["Resources/VV.mov"])
+        let types = catalog.pages.compactMap { p in p.candidateTypes.map { (p.candidates ?? [], $0) } }
+        #expect(types.first { $0.0 == [catalog.immichIds.firstIndex(of: "C-LV")!] }?.1 == ["IMAGE"])
+        #expect(types.first { $0.0 == [catalog.immichIds.firstIndex(of: "C-TV")!] }?.1 == ["VIDEO"])
+    }
+
     @Test func whichOneQuestion() throws {
         // 03-03 has two entries without photos; 03-02 is empty.
         let a = ExportEntry(sourceFile: "Entries/2026-03-03_A.html", day: "2026-03-03", title: "A", assets: [])
@@ -117,6 +219,37 @@ private struct Book {
         #expect(Set(s.decisions.days.map(\.to)) == ["2026-03-03"] && s.decisions.days.count == 2)
         #expect(s.choice(for: 0) == "keep")
         #expect(throws: ReviewError.self) { try s.decide(item: 0, choice: "e2") }
+    }
+
+    @Test func dayAnswersFromElsewhereCountAsAnswered() throws {
+        // The move item: an answer to a third day reads as "other" and is not left open.
+        var move = Book().state(DecisionsFile(matches: "sha", days: [
+            DayDecision(entryFile: "Entries/2026-03-03_Late.html", from: "2026-03-03", to: "2026-03-01"),
+        ]))
+        #expect(move.choice(for: 0) == "other")
+        #expect(move.counts.datesLeft == 0)
+        // An answer made for another day of the entry (a different `from`) still leaves it open.
+        let stale = Book().state(DecisionsFile(matches: "sha", days: [
+            DayDecision(entryFile: "Entries/2026-03-03_Late.html", from: "2026-03-04", to: "2026-03-01"),
+        ]))
+        #expect(stale.choice(for: 0) == nil)
+        // A click replaces it.
+        try move.decide(item: 0, choice: "keep")
+        #expect(move.choice(for: 0) == "keep")
+        // The which item: every entry answered, none to the empty day, one moved elsewhere → "other";
+        // only some entries answered → still open.
+        let a = ExportEntry(sourceFile: "Entries/2026-03-03_A.html", day: "2026-03-03", title: "A", assets: [])
+        let b = ExportEntry(sourceFile: "Entries/2026-03-03_B.html", day: "2026-03-03", title: nil, assets: [])
+        let x = ExportEntry(sourceFile: "Entries/2026-03-01.html", day: "2026-03-01", title: nil, assets: [])
+        let both = ReviewState(entries: [x, a, b], results: [], decisions: DecisionsFile(matches: "sha", days: [
+            DayDecision(entryFile: a.sourceFile, from: "2026-03-03", to: "2026-03-04"),
+            DayDecision(entryFile: b.sourceFile, from: "2026-03-03", to: "2026-03-03"),
+        ]))
+        #expect(both.choice(for: 0) == "other")
+        let one = ReviewState(entries: [x, a, b], results: [], decisions: DecisionsFile(matches: "sha", days: [
+            DayDecision(entryFile: a.sourceFile, from: "2026-03-03", to: "2026-03-04"),
+        ]))
+        #expect(one.choice(for: 0) == nil)
     }
 
     @Test func decisionsFileIsSchema2AndAtomic() throws {
@@ -219,6 +352,25 @@ private struct Book {
         #expect(kept.days.isEmpty)
         // Without the earlier matches.json nothing can be compared: nothing is kept.
         #expect(DecisionStore.fitting(old, previous: nil, results: current) == DecisionsFile(matches: "new"))
+    }
+
+    @Test func carryOverKeepsASearchPickWhileTheItemIsInReview() throws {
+        let file = "Entries/2026-03-04_Walk.html"
+        func review(_ id: String, _ candidates: [String]) -> MatchResult {
+            MatchResult(entryFile: file, assetId: id, status: .review, candidates: candidates)
+        }
+        func pick(_ id: String, _ asset: String) -> MediaDecision {
+            MediaDecision(kind: .review, entryFile: file, assetId: id, immichAssetId: asset, picked: "search")
+        }
+        let previous = [review("K1", ["A"]), review("K2", ["A"]), review("K3", ["A"])]
+        let current = [
+            review("K1", ["A"]),  // the same question
+            review("K2", ["B", "C"]),  // other candidates: the pick still names the asset
+            MatchResult(entryFile: file, assetId: "K3", status: .matched, immichAssetId: "A", method: .time),
+        ]
+        let old = DecisionsFile(matches: "new", media: [pick("K1", "X1"), pick("K2", "X2"), pick("K3", "X3"), pick("K4", "X4")])
+        let kept = DecisionStore.fitting(old, previous: previous, results: current)
+        #expect(kept.media == [pick("K1", "X1"), pick("K2", "X2")])
     }
 
     @Test func decisionsForAnotherMatchesFileAreKeptAside() throws {

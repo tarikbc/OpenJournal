@@ -6,6 +6,8 @@ public struct PhotoQuestion: Equatable, Sendable {
     public let entryFile: String
     public let assetId: String
     public let day: String
+    /// The capture time from the export sidecar, when there is one.
+    public let date: Date?
     public let title: String?
     /// The export file, relative to the export root.
     public let file: String?
@@ -60,8 +62,12 @@ public enum ReviewError: Error, Equatable, Sendable {
     case badChoice
 }
 
+/// The review items and the choices made so far. A date item whose entries already have day answers
+/// that are none of its options (written into `decisions.json` by another tool, for example a check of
+/// whole runs of days) reads as `other`: it counts as answered, and a click on the page replaces it.
 /// The review items and the choices made so far. Choices are strings, as the page sends them:
-/// a photo takes `c0`…`c4` (a candidate), `none` (not in Immich) or `omit` (leave out); a
+/// a photo takes `c0`…`c4` (a candidate), `x` with an Immich id (an asset from "Show more from
+/// Immich", saved with `picked: "search"`), `none` (not in Immich) or `omit` (leave out); a
 /// move takes `move` or `keep`; a which-one question takes `e0`… (the entry for the empty
 /// day) or `keep` (keep all).
 public struct ReviewState: Sendable {
@@ -74,7 +80,12 @@ public struct ReviewState: Sendable {
     let dayCounts: [String: Int]
 
     /// Date items first (by day), then the `review` results (by entry day, entry, asset order).
-    public init(entries: [ExportEntry], results: [MatchResult], decisions: DecisionsFile) {
+    /// A journal item is a video by the matcher's rule (`Matcher.score`): its kind is `video`, or it
+    /// is third-party media whose file the probe reads as a video (`probedVideos`, keys from
+    /// `probeVideos`). A Live Photo is a photo, whatever its file.
+    public init(
+        entries: [ExportEntry], results: [MatchResult], decisions: DecisionsFile, probedVideos: Set<String> = []
+    ) {
         self.decisions = decisions
         self.entries = Dictionary(entries.map { ($0.sourceFile, $0) }, uniquingKeysWith: { a, _ in a })
         var kinds: [ReviewItem.Kind] = DateProposals.make(entries: entries, results: results).map {
@@ -102,19 +113,39 @@ public struct ReviewState: Sendable {
                 guard seen.insert(key).inserted, let r = index[key], r.status == .review,
                     !r.candidates.isEmpty
                 else { continue }
-                let ext = ((asset.file ?? "") as NSString).pathExtension.lowercased()
                 kinds.append(
                     .photo(
                         PhotoQuestion(
                             entryFile: entry.sourceFile, assetId: asset.id, day: entry.day,
-                            title: entry.title, file: asset.file,
-                            isVideo: asset.kind == .video || Matcher.videoExtensions.contains(ext),
+                            date: asset.sidecar?.date, title: entry.title, file: asset.file,
+                            isVideo: asset.kind == .video
+                                || (asset.kind == .thirdPartyMedia && probedVideos.contains(key)),
                             candidates: Array(r.candidates.prefix(Matcher.maxReviewCandidates)),
                             suggested: r.suggested.flatMap { r.candidates.contains($0) ? $0 : nil },
                             context: Self.context(r), hint: Self.hint(r.note))))
             }
         }
         items = kinds.enumerated().map { ReviewItem(id: $0.offset, kind: $0.element) }
+    }
+
+    /// The keys of the review items' third-party media that `probe` reads as videos: the probe
+    /// the matcher uses to choose the Immich type for third-party media. Other kinds are not read.
+    public static func probeVideos(
+        entries: [ExportEntry], results: [MatchResult], root: URL,
+        probe: (URL) async throws -> MediaInfo = { try await MediaProbe.probe($0) }
+    ) async -> Set<String> {
+        let index = MatchStore.index(results)
+        var videos = Set<String>()
+        for entry in entries {
+            for asset in entry.assets where asset.kind == .thirdPartyMedia {
+                let key = Matcher.key(entryFile: entry.sourceFile, assetId: asset.id)
+                guard let file = asset.file, let r = index[key], r.status == .review, !r.candidates.isEmpty,
+                    !videos.contains(key)
+                else { continue }
+                if (try? await probe(root.appendingPathComponent(file)))?.isVideo == true { videos.insert(key) }
+            }
+        }
+        return videos
     }
 
     static func context(_ r: MatchResult) -> String? {
@@ -144,26 +175,37 @@ public struct ReviewState: Sendable {
             guard let d = decisions.media.last(where: { $0.key == p.key }) else { return nil }
             if d.kind == .omit { return "omit" }
             guard let id = d.immichAssetId else { return "none" }
-            return p.candidates.firstIndex(of: id).map { "c\($0)" }
+            if let n = p.candidates.firstIndex(of: id) { return "c\(n)" }
+            return d.kind == .review && d.picked == MediaDecision.searchPick ? "x" : nil
         case .move(let m):
             guard let d = decisions.days.last(where: { $0.entryFile == m.entryFile && $0.from == m.from })
             else { return nil }
-            return d.to == m.to ? "move" : d.to == m.from ? "keep" : nil
+            return d.to == m.to ? "move" : d.to == m.from ? "keep" : "other"
         case .which(let w):
             var kept = 0
+            var decided = 0
             for (i, e) in w.entries.enumerated() {
                 guard let d = decisions.days.last(where: { $0.entryFile == e.entryFile && $0.from == e.from })
                 else { continue }
                 if d.to == w.emptyDay { return "e\(i)" }
+                decided += 1
                 if d.to == e.from { kept += 1 }
             }
-            return kept == w.entries.count ? "keep" : nil
+            guard decided == w.entries.count else { return nil }
+            return kept == w.entries.count ? "keep" : "other"
         }
     }
 
+    /// The Immich id of the "Show more" pick `decisions.json` holds for photo item `item`.
+    public func searchPick(for item: Int) -> String? {
+        guard choice(for: item) == "x", case .photo(let p) = items[item].kind else { return nil }
+        return decisions.media.last { $0.key == p.key }?.immichAssetId
+    }
+
     /// Records `choice` for `item`, replacing an earlier choice. Throws for an unknown item or
-    /// a choice the item does not offer; nothing changes then.
-    public mutating func decide(item: Int, choice: String) throws {
+    /// a choice the item does not offer; nothing changes then. `immichAssetId` goes with `x`
+    /// only: the caller checks that the page was offered it.
+    public mutating func decide(item: Int, choice: String, immichAssetId: String? = nil) throws {
         guard items.indices.contains(item) else { throw ReviewError.unknownItem }
         func number(_ prefix: String, below count: Int) -> Int? {
             guard choice.hasPrefix(prefix), let n = Int(choice.dropFirst(prefix.count)),
@@ -176,6 +218,12 @@ public struct ReviewState: Sendable {
             let decision: MediaDecision
             if let n = number("c", below: p.candidates.count) {
                 decision = MediaDecision(kind: .review, entryFile: p.entryFile, assetId: p.assetId, immichAssetId: p.candidates[n])
+            } else if choice == "x" {
+                guard let id = immichAssetId, !id.isEmpty else { throw ReviewError.badChoice }
+                // One of the candidates is an ordinary pick.
+                decision = MediaDecision(
+                    kind: .review, entryFile: p.entryFile, assetId: p.assetId, immichAssetId: id,
+                    picked: p.candidates.contains(id) ? nil : MediaDecision.searchPick)
             } else if choice == "none" {
                 decision = MediaDecision(kind: .review, entryFile: p.entryFile, assetId: p.assetId, immichAssetId: nil)
             } else if choice == "omit" {

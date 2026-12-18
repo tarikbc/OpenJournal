@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tarikbc/openjournal/server/internal/api"
 	"github.com/tarikbc/openjournal/server/internal/codes"
 	"github.com/tarikbc/openjournal/server/internal/store"
 )
@@ -20,6 +21,13 @@ const testNonce = "00112233445566778899aabbccddeeff"
 
 // testHost is the Host the tests reach the server at.
 const testHost = "journal.local:8097"
+
+// newHomeAPI returns the home listener's handler, the only one that gives proofs.
+func newHomeAPI(t *testing.T) (http.Handler, *store.Store) {
+	t.Helper()
+	h, st := newAPI(t)
+	return api.Home(h), st
+}
 
 func postProof(h http.Handler, body, remote string) *httptest.ResponseRecorder {
 	return postProofTo(h, testHost, body, remote)
@@ -62,7 +70,7 @@ func pairDevice(t *testing.T, st *store.Store) (id, token string) {
 }
 
 func TestProofForPairedDevice(t *testing.T) {
-	h, st := newAPI(t)
+	h, st := newHomeAPI(t)
 	id, token := pairDevice(t, st)
 	// No Authorization header: the device proves the server without sending its token.
 	rec := postProof(h, proofJSON(id, testNonce), "")
@@ -97,9 +105,10 @@ func TestProofVector(t *testing.T) {
 }
 
 // TestProofBindsTheHost: the proof names the host the server was reached at, so a proof made under another name
-// (a redirect, or a relay through the away address) never verifies for the home address.
+// (for example after a redirect) never verifies for the home address. A relay through the away address gets no proof
+// at all (TestProofOnlyOnHomeListener).
 func TestProofBindsTheHost(t *testing.T) {
-	h, st := newAPI(t)
+	h, st := newHomeAPI(t)
 	id, token := pairDevice(t, st)
 	cases := []struct{ host, signed string }{
 		{"Journal.LOCAL:8097", "journal.local:8097"},
@@ -126,7 +135,7 @@ func TestProofBindsTheHost(t *testing.T) {
 }
 
 func TestProofRefusesUnknownRevokedAndMalformed(t *testing.T) {
-	h, st := newAPI(t)
+	h, st := newHomeAPI(t)
 	id, _ := pairDevice(t, st)
 	bodies := []string{
 		proofJSON("0123456789abcdef0123456789abcdef", testNonce), // unknown device
@@ -156,7 +165,7 @@ func TestProofRefusesUnknownRevokedAndMalformed(t *testing.T) {
 }
 
 func TestProofRateLimitCountsFailures(t *testing.T) {
-	h, st := newAPI(t)
+	h, st := newHomeAPI(t)
 	id, _ := pairDevice(t, st)
 	// Good proofs never use the budget: many devices behind one proxy address share it.
 	for i := 0; i < 100; i++ {

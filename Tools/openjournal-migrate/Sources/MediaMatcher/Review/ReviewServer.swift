@@ -15,9 +15,9 @@ actor ReviewBook {
 
     /// Records a choice and writes `decisions.json` atomically. When the write fails, the
     /// choice is not kept and the error is thrown.
-    func decide(item: Int, choice: String) throws -> ReviewState {
+    func decide(item: Int, choice: String, immichAssetId: String? = nil) throws -> ReviewState {
         var next = state
-        try next.decide(item: item, choice: choice)
+        try next.decide(item: item, choice: choice, immichAssetId: immichAssetId)
         try DecisionStore.save(next.decisions, out: out)
         state = next
         return next
@@ -26,11 +26,16 @@ actor ReviewBook {
 
 /// A small HTTP server for the review page, on 127.0.0.1 only, at a random port. Every
 /// request passes `RequestGuard` (host, token, method, JSON and origin for POSTs). It serves
-/// the page, the items, the pictures, and takes the choices; "Done" ends it.
+/// the page, the items, the pictures and videos, finds more Immich candidates, and takes the
+/// choices; "Done" ends it.
 public final class ReviewServer: Sendable {
     let book: ReviewBook
     let catalog: ReviewCatalog
     let pictures: ReviewPictures
+    let offers: ReviewOffers
+    /// Loads Immich videos for the page, apart from the pictures, so a long video never holds
+    /// back a picture.
+    let videoSession: URLSession
     public let token: String
     let queue = DispatchQueue(label: "openjournal-migrate.review")
     let listener: NWListener
@@ -47,14 +52,20 @@ public final class ReviewServer: Sendable {
         let done = Mutex(false)
     }
 
+    /// `search` finds more candidates ("Show more from Immich"); nil uses the pictures' Immich
+    /// client, when there is one. `videoSession` loads Immich videos; nil uses the pictures'.
     public init(
-        state: ReviewState, out: URL, pictures: ReviewPictures, token: String = RequestGuard.newToken(),
-        readTimeout: TimeInterval = 30
+        state: ReviewState, out: URL, pictures: ReviewPictures, search: CandidateSource? = nil,
+        videoSession: URLSession? = nil, token: String = RequestGuard.newToken(), readTimeout: TimeInterval = 30
     ) throws {
         self.readTimeout = readTimeout
         book = ReviewBook(state: state, out: out)
         catalog = ReviewCatalog(state: state)
         self.pictures = pictures
+        offers = ReviewOffers(
+            catalog: catalog, state: state,
+            source: search ?? pictures.client.map { ImmichCandidateSource(client: $0) })
+        self.videoSession = videoSession ?? pictures.session
         self.token = token
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: .any)
@@ -139,8 +150,13 @@ public final class ReviewServer: Sendable {
                 case .reject(let status):
                     await send(connection, .text(status))
                 case .allow(let method, let path):
-                    let (response, finish) = await route(method: method, path: path, body: request.body)
-                    await send(connection, response)
+                    let (reply, finish) = await route(method: method, path: path, request: request)
+                    switch reply {
+                    case .whole(let response):
+                        await send(connection, response)
+                    case .stream(let head, let length, let body):
+                        await stream(connection, head: head, length: length, body: body)
+                    }
                     if finish { doneContinuation.yield() }
                 }
                 return
@@ -165,11 +181,74 @@ public final class ReviewServer: Sendable {
         connection.cancel()
     }
 
+    /// Sends the head, then the body as it comes. Each piece waits until the connection took the
+    /// one before, so a page that reads slowly (a paused video) slows the reading too. When the
+    /// page goes away the body is closed (a file, or the Immich request) at once.
+    private func stream(_ connection: NWConnection, head: HTTPResponse, length: Int64?, body: any BodySource) async {
+        defer {
+            body.close()
+            connection.cancel()
+        }
+        guard await write(connection, head.head(length: length)) else { return }
+        while let piece = try? await body.next() {
+            guard await write(connection, piece) else { return }
+        }
+        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+            connection.send(
+                content: nil, contentContext: .finalMessage, isComplete: true,
+                completion: .contentProcessed { _ in c.resume() })
+        }
+    }
+
+    /// False when the connection failed (the page went away).
+    private func write(_ connection: NWConnection, _ data: Data) async -> Bool {
+        await withCheckedContinuation { (c: CheckedContinuation<Bool, Never>) in
+            connection.send(
+                content: data, contentContext: .defaultStream, isComplete: false,
+                completion: .contentProcessed { error in c.resume(returning: error == nil) })
+        }
+    }
+
     // MARK: Routes
 
     struct Choice: Decodable {
         let item: Int
         let choice: String
+        /// With `x` only: an asset a "more" answer offered for the item.
+        let immichAssetId: String?
+    }
+
+    struct More: Decodable {
+        let item: Int
+        /// How many extra candidates the page has already.
+        let offset: Int?
+    }
+
+    /// The reply, and true when the review is finished. Videos (`vid/…`) are sent in pieces.
+    func route(method: String, path: String, request: HTTPRequest) async -> (Reply, Bool) {
+        if path.hasPrefix("/vid/") {
+            return (await video(method: method, path: path, ranges: request.headers("range")), false)
+        }
+        let (response, finish) = await route(method: method, path: path, body: request.body)
+        return (.whole(response), finish)
+    }
+
+    /// `vid/j/<n>`: the journal video of a photo item, from the export folder. `vid/i/<n>`: an
+    /// Immich candidate the page was given that is a video, from Immich. Nothing else.
+    func video(method: String, path: String, ranges: [String]) async -> Reply {
+        let parts = path.split(separator: "/", omittingEmptySubsequences: false)
+        guard parts.count == 4, parts[0].isEmpty, parts[1] == "vid", let n = Int(parts[3]), String(n) == parts[3]
+        else { return .whole(.text(404)) }
+        guard method == "GET" else { return .whole(.text(405)) }
+        switch parts[2] {
+        case "j" where catalog.journalVideos.contains(n) && catalog.journalFiles.indices.contains(n):
+            return ReviewVideos.journal(root: pictures.exportRoot, file: catalog.journalFiles[n], ranges: ranges)
+        case "i":
+            guard let (id, isVideo) = await offers.asset(n), isVideo else { return .whole(.text(404)) }
+            return await ReviewVideos.immich(id: id, client: pictures.client, session: videoSession, ranges: ranges)
+        default:
+            return .whole(.text(404))
+        }
     }
 
     /// The response, and true when the review is finished.
@@ -188,14 +267,40 @@ public final class ReviewServer: Sendable {
             return await only("GET") { HTTPResponse(status: 200, contentType: "text/javascript; charset=utf-8", body: Data(ReviewPage.script.utf8)) }
         case "/api/state":
             return await only("GET") {
-                guard let data = try? catalog.stateJSON(await book.state) else { return .text(500) }
+                guard let data = try? catalog.stateJSON(await book.state, search: offers.canSearch) else {
+                    return .text(500)
+                }
                 return .json(data)
+            }
+        case "/api/more":
+            return await only("POST") {
+                guard let m = try? JSONDecoder().decode(More.self, from: body) else { return .text(400) }
+                let pick = await book.state.searchPick(for: m.item)
+                do throws(ReviewOffers.Failure) {
+                    let page = try await offers.more(item: m.item, offset: m.offset ?? 0, pick: pick)
+                    guard let data = try? JSONEncoder().encode(page) else { return .text(500) }
+                    return .json(data)
+                } catch {
+                    switch error {
+                    case .unknownItem, .badOffset: return .text(400)
+                    case .unavailable: return .text(503, "Show more needs IMMICH_API_KEY.")
+                    case .refused: return .text(502, "Immich refused the key.")
+                    case .immich: return .text(502, "Immich did not answer.")
+                    }
+                }
             }
         case "/api/decide":
             return await only("POST") {
                 guard let c = try? JSONDecoder().decode(Choice.self, from: body) else { return .text(400) }
+                // An extra pick only for an asset this server offered for this item.
+                if c.choice == "x" {
+                    guard let id = c.immichAssetId, await offers.isOffered(item: c.item, id: id) else {
+                        return .text(400)
+                    }
+                }
                 do {
-                    let state = try await book.decide(item: c.item, choice: c.choice)
+                    let state = try await book.decide(
+                        item: c.item, choice: c.choice, immichAssetId: c.choice == "x" ? c.immichAssetId : nil)
                     return .json(Self.encode(["choice": state.choice(for: c.item) as Any, "counts": state.counts]))
                 } catch is ReviewError {
                     return .text(400)
@@ -217,8 +322,9 @@ public final class ReviewServer: Sendable {
         switch parts[2] {
         case "j" where catalog.journalFiles.indices.contains(n):
             picture = await pictures.journal(file: catalog.journalFiles[n])
-        case "i" where catalog.immichIds.indices.contains(n):
-            picture = await pictures.immich(id: catalog.immichIds[n])
+        case "i":
+            guard let (id, _) = await offers.asset(n) else { return (.text(404), false) }
+            picture = await pictures.immich(id: id)
         default:
             return (.text(404), false)
         }

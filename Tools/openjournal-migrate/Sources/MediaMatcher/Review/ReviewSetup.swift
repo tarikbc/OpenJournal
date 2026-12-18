@@ -95,6 +95,8 @@ public struct ReviewSetup: Sendable {
     public let matches: String
     /// Lines to print (no titles, names or ids).
     public let notes: [String]
+    /// The results of `matches.json`.
+    let results: [MatchResult]
 
     public static func prepare(_ options: ReviewOptions) throws -> ReviewSetup {
         let out = options.out
@@ -172,7 +174,18 @@ public struct ReviewSetup: Sendable {
         let state = ReviewState(entries: export.entries, results: file.results, decisions: decisions)
         return ReviewSetup(
             state: state, export: export, immich: immich, immichProblem: problem, matches: sha,
-            notes: notes)
+            notes: notes, results: file.results)
+    }
+
+    /// `state` with third-party media read by the probe, as the matcher reads it, so such an item
+    /// is a video only when its file is one (`prepare` reads no file and takes them as photos).
+    public func probingVideos(
+        probe: (URL) async throws -> MediaInfo = { try await MediaProbe.probe($0) }
+    ) async -> ReviewState {
+        let videos = await ReviewState.probeVideos(
+            entries: export.entries, results: results, root: export.root, probe: probe)
+        guard !videos.isEmpty else { return state }
+        return ReviewState(entries: export.entries, results: results, decisions: state.decisions, probedVideos: videos)
     }
 
     /// The client for the previews: nil without a key or without an address the key may go to.
