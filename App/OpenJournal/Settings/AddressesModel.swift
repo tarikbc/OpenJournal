@@ -66,14 +66,20 @@ final class AddressesModel: Identifiable {
     @ObservationIgnored private let server: EndpointSelector
     @ObservationIgnored private let immich: EndpointSelector?
     @ObservationIgnored private let tests: Checks
+    @ObservationIgnored private let onSaved: @MainActor () -> Void
     /// The latest test run of each field. A run that is not the latest drops its result.
     @ObservationIgnored private var testRuns: [Field: Int] = [:]
 
-    init(config: AppConfig, server: EndpointSelector, immich: EndpointSelector?, checks: Checks) {
+    /// `onSaved` runs after every save that stored the addresses.
+    init(
+        config: AppConfig, server: EndpointSelector, immich: EndpointSelector?, checks: Checks,
+        onSaved: @escaping @MainActor () -> Void = {}
+    ) {
         self.config = config
         self.server = server
         self.immich = immich
         self.tests = checks
+        self.onSaved = onSaved
         serverAway = server.away
         immichAway = immich?.away
         serverHome = config.serverHomeURL?.absoluteString ?? ""
@@ -138,6 +144,7 @@ final class AddressesModel: Identifiable {
             : "Saved. Not reachable now: \(silent.joined(separator: " and ")). "
                 + "The app uses the away addresses until they answer."
         await refreshUsing()
+        onSaved()
         return note == nil ? .saved : .savedWithNote
     }
 

@@ -65,7 +65,8 @@ public actor EndpointSelector {
                 guard choice.url == home, let homeIsValid else { return choice.url }
                 let asked = generation
                 let valid = await homeIsValid()
-                guard asked == generation else { continue }
+                // While the check ran, an invalidate, a failure or a network change may have made the choice stale.
+                guard asked == generation, let still = self.choice, still.url == home, isFresh(still) else { continue }
                 if valid { return home }
                 self.choice = nil
                 continue

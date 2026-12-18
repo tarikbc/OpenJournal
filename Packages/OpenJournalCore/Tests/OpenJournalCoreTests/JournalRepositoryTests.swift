@@ -320,8 +320,10 @@ struct JournalRepositoryTests {
 /// Pulls work; every push fails like a dropped connection.
 private struct FailingPutAPI: JournalAPI {
     let inner: FakeJournalServer
-    func allChanges(since: Int64) async throws -> (changes: [Change], cursor: Int64, feedId: String) {
-        try await inner.allChanges(since: since)
+    func allChanges(since: Int64, beforeNextPage: @Sendable () async throws -> Void) async throws
+        -> (changes: [Change], cursor: Int64, feedId: String)
+    {
+        try await inner.allChanges(since: since, beforeNextPage: beforeNextPage)
     }
     func putEntry(id: UUID, revision: UInt64, blob: Data) async throws -> PutResult {
         throw URLError(.notConnectedToInternet)

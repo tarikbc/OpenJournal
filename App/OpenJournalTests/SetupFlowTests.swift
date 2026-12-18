@@ -142,6 +142,17 @@ struct SetupFlowTests {
         func append(_ deviceId: String, _ token: String) { lock.withLock { _pairs.append("\(deviceId)/\(token)") } }
     }
 
+    /// Whether the home addresses answer; a test may change it.
+    private final class Flag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _value: Bool
+        init(_ value: Bool) { _value = value }
+        var value: Bool {
+            get { lock.withLock { _value } }
+            set { lock.withLock { _value = newValue } }
+        }
+    }
+
     private struct Harness {
         let flow: SetupFlow
         let server: FakeServer
@@ -154,6 +165,8 @@ struct SetupFlowTests {
         let probes: URLLog
         /// The device id and token each server proof was made for.
         let proofs: ProofLog
+        let homeAnswers: Flag
+        let network: NetworkGeneration
         func cleanUp() { UserDefaults().removePersistentDomain(forName: suite) }
     }
 
@@ -167,22 +180,25 @@ struct SetupFlowTests {
         let immichURLs = URLLog()
         let probes = URLLog()
         let proofs = ProofLog()
+        let answers = Flag(homeAnswers)
+        let network = NetworkGeneration()
         preload?(server, vault, &config)
         let endpoints = EndpointFactory(
             makeServerProof: { deviceId, token in
                 proofs.append(deviceId, token)
-                return { probes.append($0); return homeAnswers }
+                return { probes.append($0); return answers.value }
             },
-            immichPing: { probes.append($0); return homeAnswers })
+            immichPing: { probes.append($0); return answers.value })
         let flow = SetupFlow(
             start: start, allowsNewJournal: allowsNewJournal, vault: vault, config: config,
             makeServer: { url, token in server.record(token: token); return server.at(url) },
             makeImmich: { url, _ in immichURLs.append(url); return immich },
             endpoints: endpoints,
+            network: network,
             canKeepBiometricKey: { canKeep })
         return Harness(
             flow: flow, server: server, vault: vault, config: config, suite: suite, immichURLs: immichURLs, probes: probes,
-            proofs: proofs)
+            proofs: proofs, homeAnswers: answers, network: network)
     }
 
     private let serverURL = URL(string: "https://journal.example.com")!
@@ -732,6 +748,24 @@ struct SetupFlowTests {
         #expect(h.immichURLs.urls.isEmpty)
         #expect(try h.vault.secret(.immichAPIKey) == nil)
         #expect(h.config.immichHomeURL == nil)
+    }
+
+    /// The iPhone moves to another network within five minutes of the proof: setup proves home again before it sends
+    /// the Immich key or the token there.
+    @Test func networkChangeAfterTheProofProvesAgain() async throws {
+        let h = make()
+        defer { h.cleanUp() }
+        await h.flow.connectServer(url: serverURL, homeURL: serverHome, inviteCode: "ABCD-1234", deviceName: "d")
+        #expect(h.server.urls == [serverURL, serverHome])
+        h.network.advance()
+        h.homeAnswers.value = false
+        await h.flow.connectImmich(url: immichURL, homeURL: immichHome, apiKey: "immich-key")
+        #expect(h.flow.step == .choose(hasKeyring: false))
+        #expect(!h.immichURLs.urls.isEmpty)
+        #expect(h.immichURLs.urls.allSatisfy { $0 == immichURL })
+        #expect(h.probes.urls == [serverHome, serverHome])
+        #expect(await h.flow.createNewJournal() != nil)
+        #expect(h.server.urls.last == serverURL)
     }
 
     @Test func homeAddressIsStoredLowercase() async throws {

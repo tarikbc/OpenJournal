@@ -14,7 +14,9 @@ private actor RecordingAPI: JournalAPI {
 
     func fail(with error: Error?) { self.error = error }
 
-    func allChanges(since: Int64) async throws -> (changes: [Change], cursor: Int64, feedId: String) {
+    func allChanges(since: Int64, beforeNextPage: @Sendable () async throws -> Void) async throws
+        -> (changes: [Change], cursor: Int64, feedId: String)
+    {
         calls.append("changes")
         if let error { throw error }
         return ([], since + 1, feed)

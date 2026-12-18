@@ -86,6 +86,8 @@ final class SetupFlow {
     private let makeServer: @Sendable (URL, String?) -> SetupServer
     private let makeImmich: @Sendable (URL, String) -> ImmichProbe
     private let endpoints: EndpointFactory
+    /// The app's network changes: a home proof from one network is never used on the next.
+    let network: NetworkGeneration?
     private let canKeepBiometricKey: @Sendable () -> Bool
     /// False for a flow opened from the lock screen, or when this iPhone holds entries: a new journal would replace
     /// the key that opens them.
@@ -105,6 +107,7 @@ final class SetupFlow {
         makeServer: @escaping @Sendable (URL, String?) -> SetupServer = { OpenJournalClient(baseURL: $0, token: $1) },
         makeImmich: @escaping @Sendable (URL, String) -> ImmichProbe = { ImmichClient(baseURL: $0, apiKey: $1) },
         endpoints: EndpointFactory = EndpointFactory(),
+        network: NetworkGeneration? = nil,
         canKeepBiometricKey: @escaping @Sendable () -> Bool = {
             var error: NSError?
             return LAContext().canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &error)
@@ -117,6 +120,7 @@ final class SetupFlow {
         self.makeServer = makeServer
         self.makeImmich = makeImmich
         self.endpoints = endpoints
+        self.network = network
         self.canKeepBiometricKey = canKeepBiometricKey
         // A used invite must never be sent again after a relaunch.
         if let token = (try? vault.secret(.deviceToken)) ?? nil, !token.isEmpty {
@@ -396,7 +400,8 @@ final class SetupFlow {
         {
             return cached.selector
         }
-        let selector = endpoints.serverSelector(away: away, home: home, deviceId: deviceId, token: token)
+        let selector = endpoints.serverSelector(
+            away: away, home: home, deviceId: deviceId, token: token, network: network)
         serverSelector = (selector, away, home, deviceId, token)
         return selector
     }

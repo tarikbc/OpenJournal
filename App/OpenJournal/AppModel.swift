@@ -109,7 +109,8 @@ final class AppModel {
         }
         if let start {
             setupFlow = SetupFlow(
-                start: start, allowsNewJournal: !LocalStore.holdsData(in: storeDirectory), vault: vault, config: config)
+                start: start, allowsNewJournal: !LocalStore.holdsData(in: storeDirectory), vault: vault, config: config,
+                endpoints: endpoints, network: network)
             screen = .setup
         } else {
             setupFlow = nil
@@ -125,7 +126,8 @@ final class AppModel {
     }
 
     func beginRecovery() {
-        recoveryFlow = SetupFlow(start: .restore, allowsNewJournal: false, vault: vault, config: config)
+        recoveryFlow = SetupFlow(
+            start: .restore, allowsNewJournal: false, vault: vault, config: config, endpoints: endpoints, network: network)
     }
 
     func cancelRecovery() { recoveryFlow = nil }
@@ -288,7 +290,10 @@ final class AppModel {
         let proof = endpoints.makeServerProof(config.deviceId ?? "", token)
         let checks = AddressesModel.Checks(
             serverAway: HealthProbe.openJournal(), serverHome: proof, immich: endpoints.immichPing)
-        return AddressesModel(config: config, server: server, immich: immichSelector, checks: checks)
+        // A sync after a save: the next pick proves the new address, and no stopped pull leaves "Offline" standing.
+        return AddressesModel(
+            config: config, server: server, immich: immichSelector, checks: checks,
+            onSaved: { [weak self] in self?.networkSettled() })
     }
 
     // MARK: Helpers

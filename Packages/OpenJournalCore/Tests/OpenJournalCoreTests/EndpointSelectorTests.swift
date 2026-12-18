@@ -215,6 +215,22 @@ struct EndpointSelectorNetworkTests {
         #expect(await probe.calls.count == 2)
     }
 
+    /// The network changes while a cached home choice is being checked: the choice belongs to the old network.
+    @Test func networkChangeDuringTheHomeCheckIsNotMissed() async {
+        let probe = FakeProbe(answer: true)
+        let network = NetworkGeneration()
+        let selector = EndpointSelector(
+            away: away, home: home, probe: { await probe.probe($0) }, network: network,
+            homeIsValid: {
+                network.advance()
+                return true
+            })
+        #expect(await selector.current() == home)
+        await probe.setAnswer(false)
+        #expect(await selector.current() == away)
+        #expect(await probe.calls.count == 2)
+    }
+
     /// A probe answer from the network before a change is not used.
     @Test func answerFromTheOldNetworkIsDropped() async throws {
         let probe = FakeProbe(answer: true)

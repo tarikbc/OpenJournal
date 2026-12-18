@@ -36,8 +36,11 @@ struct AddressesModelTests {
     private let serverAway = URL(string: "https://journal.example.com")!
     private let immichAway = URL(string: "https://photos.example.com")!
 
+    @MainActor private final class Counter { var value = 0 }
+
     private func make(
-        serverHome: URL? = nil, immichHome: URL? = nil, serverAwayCheck: (@Sendable (URL) async -> Bool)? = nil
+        serverHome: URL? = nil, immichHome: URL? = nil, serverAwayCheck: (@Sendable (URL) async -> Bool)? = nil,
+        onSaved: @escaping @MainActor () -> Void = {}
     ) -> Rig {
         let suite = "AddressesModelTests-\(UUID().uuidString)"
         var config = AppConfig(defaults: UserDefaults(suiteName: suite)!)
@@ -56,7 +59,7 @@ struct AddressesModelTests {
             serverAway: serverAwayCheck ?? { answers.ask($0); return true },
             serverHome: { answers.ask($0); return answers.proven },
             immich: { answers.ask($0); return answers.immichAnswers })
-        let model = AddressesModel(config: config, server: server, immich: immich, checks: checks)
+        let model = AddressesModel(config: config, server: server, immich: immich, checks: checks, onSaved: onSaved)
         return Rig(model: model, config: config, server: server, immich: immich, answers: answers, suite: suite)
     }
 
@@ -157,6 +160,21 @@ struct AddressesModelTests {
         rig.model.serverHome = "http://JOURNAL.local:8097"
         rig.model.immichHome = "http://journal.local:2283"
         #expect(rig.model.immichHostNote == nil)
+    }
+
+    @Test func everySaveAsksForASync() async {
+        let saves = Counter()
+        let rig = make(onSaved: { saves.value += 1 })
+        defer { rig.cleanUp() }
+        rig.model.serverHome = "http://journal.example.com"
+        #expect(await rig.model.save() == .invalid)
+        #expect(saves.value == 0)
+        rig.model.serverHome = "http://journal.local:8097"
+        #expect(await rig.model.save() == .saved)
+        #expect(saves.value == 1)
+        rig.answers.proven = false
+        #expect(await rig.model.save() == .savedWithNote)
+        #expect(saves.value == 2)
     }
 
     @Test func homeAddressInput() {

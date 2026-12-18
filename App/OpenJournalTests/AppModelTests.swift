@@ -480,6 +480,33 @@ struct AppModelTests {
         #expect(log.urls.count == count)
     }
 
+    @Test func setupAndRecoveryFollowTheNetwork() throws {
+        let model = try Rig(setUp: false).model()
+        #expect(model.setupFlow?.network === model.network)
+        let ready = try Rig().model()
+        ready.beginRecovery()
+        #expect(ready.recoveryFlow?.network === ready.network)
+    }
+
+    @Test func savingAddressesSyncsAnOpenJournal() async throws {
+        var rig = try Rig()
+        rig.config.deviceId = "0123456789abcdef0123456789abcdef"
+        let log = AddressLog()
+        let model = homeModel(rig, log: log)
+        await model.unlock()
+        await model.syncTask?.value
+        #expect(log.urls.last == away)
+        let before = model.syncTask
+        let addresses = try #require(model.makeAddressesModel())
+        addresses.serverHome = "http://journal.local:8097"
+        #expect(await addresses.save() == .saved)
+        let sync = try #require(model.syncTask)
+        #expect(sync != before)
+        await sync.value
+        #expect(log.urls.last == home)
+        #expect(model.syncNote == nil)
+    }
+
     @Test func becomingActiveProvesAgain() async throws {
         var rig = try Rig()
         rig.config.serverHomeURL = home
@@ -524,7 +551,9 @@ struct AppModelTests {
 }
 
 private struct UnauthorizedAPI: JournalAPI {
-    func allChanges(since: Int64) async throws -> (changes: [Change], cursor: Int64, feedId: String) {
+    func allChanges(since: Int64, beforeNextPage: @Sendable () async throws -> Void) async throws
+        -> (changes: [Change], cursor: Int64, feedId: String)
+    {
         throw OpenJournalAPIError.unauthorized
     }
     func putEntry(id: UUID, revision: UInt64, blob: Data) async throws -> PutResult {
@@ -533,7 +562,9 @@ private struct UnauthorizedAPI: JournalAPI {
 }
 
 private struct OfflineAPI: JournalAPI {
-    func allChanges(since: Int64) async throws -> (changes: [Change], cursor: Int64, feedId: String) {
+    func allChanges(since: Int64, beforeNextPage: @Sendable () async throws -> Void) async throws
+        -> (changes: [Change], cursor: Int64, feedId: String)
+    {
         throw URLError(.notConnectedToInternet)
     }
     func putEntry(id: UUID, revision: UInt64, blob: Data) async throws -> PutResult {
@@ -546,7 +577,9 @@ private actor GateAPI: JournalAPI {
     private var isOpen = false
     private(set) var calls = 0
 
-    func allChanges(since: Int64) async throws -> (changes: [Change], cursor: Int64, feedId: String) {
+    func allChanges(since: Int64, beforeNextPage: @Sendable () async throws -> Void) async throws
+        -> (changes: [Change], cursor: Int64, feedId: String)
+    {
         calls += 1
         if !isOpen { await withCheckedContinuation { waiters.append($0) } }
         return ([], since, "00112233445566778899aabbccddeeff")

@@ -58,12 +58,16 @@ public struct FailoverJournalAPI: JournalAPI {
         self.init(selector: selector) { OpenJournalClient(baseURL: $0, token: token, session: session) }
     }
 
-    /// Between pages the pull checks that the selector still picks the address it started on. When the network
-    /// changed, it stops with `OpenJournalAPIError.addressChanged` instead of mixing pages from two addresses.
-    public func allChanges(since: Int64) async throws -> (changes: [Change], cursor: Int64, feedId: String) {
+    /// Between pages the pull runs `beforeNextPage`, then checks that the selector still picks the address it
+    /// started on. When the network changed, it stops with `OpenJournalAPIError.addressChanged` instead of mixing
+    /// pages from two addresses.
+    public func allChanges(since: Int64, beforeNextPage: @Sendable () async throws -> Void) async throws
+        -> (changes: [Change], cursor: Int64, feedId: String)
+    {
         let selector = endpoint.selector
         return try await endpoint.perform { client, url in
             try await client.allChanges(since: since) {
+                try await beforeNextPage()
                 guard await selector.current() == url else { throw OpenJournalAPIError.addressChanged }
             }
         }
