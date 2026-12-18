@@ -42,6 +42,8 @@ final class AppModel {
     @ObservationIgnored let library: LibraryPhotos
     /// Place names for photo points (Today's photos), one lookup at a time. Its memory cache is emptied on every lock.
     @ObservationIgnored let placeNames: PlaceNames
+    /// The map pictures of the timeline and the reading view, in memory only; emptied on every lock.
+    @ObservationIgnored let mapSnapshots = MapSnapshots()
     /// The running pending-link run (`resolvePending()`), if any. `lockNow()` cancels it.
     @ObservationIgnored private(set) var resolveTask: Task<Void, Never>?
     /// Place search for the editor's Place sheet (Apple Maps).
@@ -136,6 +138,7 @@ final class AppModel {
             center: notificationCenter, name: UIApplication.didReceiveMemoryWarningNotification
         ) { [weak self] in
             self?.thumbnails.clearMemory()
+            self?.mapSnapshots.clear()
         }
     }
 
@@ -281,8 +284,9 @@ final class AppModel {
         // Decoded pictures go too. The files in Caches/thumbnails stay (protected while the iPhone is locked).
         thumbnails.clearMemory()
         videoPlayback.stopAll()
-        // Photo points looked up for place names go too.
+        // Photo points looked up for place names go too, and the map pictures of the entries' places.
         placeNames.clear()
+        mapSnapshots.clear()
         if screen == .journal { screen = .locked }
         // The N1 wait is over: give the background time back.
         lockHold?.end()

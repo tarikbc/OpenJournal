@@ -11,6 +11,14 @@ actor InMemoryJournalAPI: JournalAPI {
     private var rows: [UUID: Change] = [:]
     private var seq: Int64 = 0
 
+    /// `seed`: sealed entries the server holds from the start (revision 1).
+    init(seed: [(id: UUID, blob: Data)] = []) {
+        for (index, item) in seed.enumerated() {
+            rows[item.id] = Change(id: item.id, revision: 1, seq: Int64(index + 1), blob: item.blob)
+        }
+        seq = Int64(seed.count)
+    }
+
     func allChanges(since: Int64, beforeNextPage: @Sendable () async throws -> Void) async throws
         -> (changes: [Change], cursor: Int64, feedId: String)
     {
@@ -45,7 +53,8 @@ extension AppModel {
     /// names, place search and location are the demo ones (`DemoPhotos`): no Photos or location prompt and no network.
     static func uitestMemory() -> AppModel {
         let vault = MemoryVault()
-        try? vault.storeJournalKey(.generate())
+        let key = JournalKey.generate()
+        try? vault.storeJournalKey(key)
         try? vault.store("uitest-device-token", for: .deviceToken)
         try? vault.store("uitest-immich-key", for: .immichAPIKey)
         let defaults = UserDefaults(suiteName: "oj.uitest.\(UUID().uuidString)") ?? .standard
@@ -61,7 +70,9 @@ extension AppModel {
         }
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("oj-uitest-\(UUID().uuidString)", isDirectory: true)
-        let api = InMemoryJournalAPI()
+        // "-uitest-demo-journal": the server holds a few demo entries (fake data, for screenshots).
+        let seed = arguments.contains("-uitest-demo-journal") ? DemoJournal.sealed(key: key) : []
+        let api = InMemoryJournalAPI(seed: seed)
         let thumbnails = ThumbnailStore(
             directory: FileManager.default.temporaryDirectory
                 .appendingPathComponent("oj-uitest-thumbnails-\(UUID().uuidString)", isDirectory: true))

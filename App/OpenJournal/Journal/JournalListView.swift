@@ -1,53 +1,55 @@
 import OpenJournalCore
 import SwiftUI
 
-/// A simple list of entries. A later plan replaces it with the designed collage cards.
+/// The journal (screen 1): a timeline of entry cards with collages, newest journal day first, grouped by month.
+/// "+" opens Today's photos, then the editor; a card opens the reading view (screen 4). Calendar and search come with
+/// plan 2b-2: the Calendar button is off until then, and no search field shows.
+///
+/// The timeline is lazy: only the cards on screen are drawn, with thumbnails. Entries come decrypted from the
+/// repository; nothing here decrypts or logs them.
 struct JournalListView: View {
     let model: AppModel
 
-    private struct EditorTarget: Identifiable {
-        let id = UUID()
+    private struct EditorTarget {
         /// Made and registered by the app (`AppModel.openEditor`).
         let draft: EditorDraft
         let isNew: Bool
     }
 
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var path: [UUID] = []
+    /// Today's journal day: the header and the cards' "Today", "Yesterday".
+    @State private var today = EntryDay.journalDay(for: Date())
+    /// The editor sheet's draft. It stays set after the sheet closes, so the sheet's `onDismiss` captures the draft it
+    /// dismissed; only the next `openEditor` replaces it.
     @State private var editor: EditorTarget?
-    /// The draft of the editor sheet that is up. It is unregistered when that sheet is dismissed, and only then: a
-    /// viewer or a sheet over the editor does not close it.
-    @State private var shownDraft: EditorDraft?
+    @State private var showsEditor = false
     @State private var addresses: AddressesModel?
     /// Today's photos, opened by "+" before the editor.
     @State private var todayPhotos: TodayPhotosModel?
     /// The picks of Today's photos (Add or Skip) for the new entry that opens once the sheet has closed.
     @State private var startAfterPhotos: TodaySelection?
+    /// The entry as its card showed it when Delete was chosen (the shown-entry rule).
+    @State private var deleteTarget: Entry?
+    @State private var deleteProblem: EntryDeletion.Outcome?
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             Group {
                 if let repository = model.repository {
-                    list(repository)
+                    timeline(repository)
                 } else {
                     Color.clear
                 }
             }
+            .background(Color(.systemGroupedBackground))
             .navigationTitle("Journal")
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button { addresses = model.makeAddressesModel() } label: {
-                        Image(systemName: "network")
-                    }
-                    .buttonStyle(.glass)
-                    .accessibilityLabel("Addresses")
-                    .accessibilityIdentifier("addressesButton")
-                }
-                ToolbarItem(placement: .bottomBar) {
-                    Button { newEntry() } label: {
-                        Image(systemName: "plus")
-                    }
-                    .buttonStyle(.glassProminent)
-                    .accessibilityLabel("New entry")
-                    .accessibilityIdentifier("newEntryButton")
+            .toolbar { toolbar }
+            .navigationDestination(for: UUID.self) { id in
+                if let repository = model.repository {
+                    EntryView(
+                        entryID: id, repository: repository, edit: { openEditor($0) },
+                        deleted: { model.startSync() })
                 }
             }
             .sheet(item: $addresses) { addresses in
@@ -58,15 +60,142 @@ struct JournalListView: View {
                     startAfterPhotos = selection
                 }
             }
-            .sheet(item: $editor, onDismiss: editorDismissed) { target in
-                EditorView(draft: target.draft, isNew: target.isNew, services: model.editorServices()) {
-                    model.startSync()
+            .sheet(isPresented: $showsEditor, onDismiss: { [draft = editor?.draft] in editorDismissed(draft) }) {
+                if let editor {
+                    EditorView(draft: editor.draft, isNew: editor.isNew, services: model.editorServices()) {
+                        model.startSync()
+                    }
                 }
+            }
+            .confirmationDialog(
+                "Delete this entry?", isPresented: deleteDialogBinding, titleVisibility: .visible,
+                presenting: deleteTarget
+            ) { entry in
+                Button("Delete Entry", role: .destructive) { delete(entry) }
+                Button("Cancel", role: .cancel) {}
+            } message: { _ in
+                Text(EntryDeletion.confirmMessage)
+            }
+            .alert("Could not delete", isPresented: deleteProblemBinding, presenting: deleteProblem) { _ in
+                Button("OK", role: .cancel) {}
+            } message: { outcome in
+                Text(EntryDeletion.message(outcome))
             }
         }
         // The iPhone locked while the editor was open: its draft was saved (N1); open it again after the unlock.
         .task { resumeEditor() }
+        // The journal day changes at 05:00, not at midnight: check it now and then while the timeline is open.
+        .task {
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(30))
+                refreshToday()
+            }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { refreshToday() }
+        }
     }
+
+    // MARK: Toolbar
+
+    @ToolbarContentBuilder private var toolbar: some ToolbarContent {
+        ToolbarItem(placement: .largeTitle) {
+            VStack(alignment: .leading, spacing: 0) {
+                Text(EntryDay.headerTitle(today).uppercased())
+                    .font(.footnote.weight(.semibold))
+                    .kerning(0.5)
+                    .foregroundStyle(.secondary)
+                Text("Journal")
+                    .font(.largeTitle.bold())
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isHeader)
+            .accessibilityIdentifier("journalHeader")
+        }
+        ToolbarItem(placement: .topBarTrailing) {
+            // The calendar comes with plan 2b-2.
+            Button {} label: { Image(systemName: "calendar") }
+                .disabled(true)
+                .accessibilityLabel("Calendar")
+                .accessibilityHint("Not available yet")
+                .accessibilityIdentifier("calendarButton")
+        }
+        ToolbarItem(placement: .topBarTrailing) {
+            Menu {
+                Button { addresses = model.makeAddressesModel() } label: {
+                    Label("Addresses", systemImage: "network")
+                }
+                .accessibilityIdentifier("addressesButton")
+            } label: {
+                Image(systemName: "ellipsis")
+            }
+            .accessibilityLabel("More")
+            .accessibilityIdentifier("moreButton")
+        }
+        ToolbarSpacer(.flexible, placement: .bottomBar)
+        ToolbarItem(placement: .bottomBar) {
+            Button { newEntry() } label: {
+                Image(systemName: "plus")
+                    .font(.title3.weight(.semibold))
+            }
+            .buttonStyle(.glassProminent)
+            .accessibilityLabel("New entry")
+            .accessibilityIdentifier("newEntryButton")
+        }
+    }
+
+    // MARK: Timeline
+
+    private func timeline(_ repository: JournalRepository) -> some View {
+        let sections = Timeline.sections(repository.entries, today: today)
+        return ScrollView {
+            LazyVStack(alignment: .leading, spacing: 12) {
+                if let note = model.syncNote {
+                    Label(note.text, systemImage: note.systemImage)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 8)
+                        .accessibilityIdentifier("syncNote")
+                }
+                ForEach(sections) { section in
+                    Section {
+                        ForEach(section.entries, id: \.id) { entry in
+                            EntryCard(
+                                entry: entry, content: EntryCardContent(entry: entry, today: today),
+                                isUnsynced: repository.unsyncedIDs.contains(entry.id),
+                                edit: { openEditor(entry) }, delete: { deleteTarget = entry })
+                        }
+                    } header: {
+                        if let title = section.title {
+                            Text(title)
+                                .font(.title3.weight(.bold))
+                                .padding(.horizontal, 8)
+                                .padding(.top, 12)
+                                .accessibilityAddTraits(.isHeader)
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, 4)
+            .padding(.bottom, 24)
+        }
+        .overlay {
+            if repository.entries.isEmpty {
+                ContentUnavailableView("No entries yet", systemImage: "book", description: Text("Tap + to write."))
+            }
+        }
+        .refreshable { await model.refresh() }
+        .accessibilityIdentifier("timeline")
+    }
+
+    private func refreshToday() {
+        let day = EntryDay.journalDay(for: Date())
+        if day != today { today = day }
+    }
+
+    // MARK: Editor
 
     private func resumeEditor() {
         guard let id = model.takeResumeEntryID(),
@@ -75,16 +204,17 @@ struct JournalListView: View {
         openEditor(entry)
     }
 
-    /// Opens the editor sheet on a draft the app registers as the open editor.
+    /// Opens the editor sheet on a draft the app registers as the open editor. One editor at a time.
     private func openEditor(_ entry: Entry?, start: TodaySelection? = nil) {
-        guard let draft = model.openEditor(entry: entry, start: start) else { return }
-        shownDraft = draft
+        guard !showsEditor, let draft = model.openEditor(entry: entry, start: start) else { return }
         editor = EditorTarget(draft: draft, isNew: entry == nil)
+        showsEditor = true
     }
 
-    private func editorDismissed() {
-        if let shownDraft { model.editorClosed(shownDraft) }
-        shownDraft = nil
+    /// The editor sheet was dismissed: its draft (captured by the sheet's `onDismiss`) is no longer the open editor.
+    /// A viewer or a sheet over the editor never gets here.
+    private func editorDismissed(_ draft: EditorDraft?) {
+        if let draft { model.editorClosed(draft) }
     }
 
     /// "+" opens Today's photos on the journal day first; Add or Skip opens the editor after it.
@@ -99,102 +229,114 @@ struct JournalListView: View {
         openEditor(nil, start: start)
     }
 
-    private func list(_ repository: JournalRepository) -> some View {
-        List {
-            if let note = model.syncNote {
-                Label(note.text, systemImage: note.systemImage)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-            }
-            ForEach(repository.entries, id: \.id) { entry in
-                Button { openEditor(entry) } label: {
-                    row(entry, unsynced: repository.unsyncedIDs.contains(entry.id))
-                }
-                .buttonStyle(.plain)
+    // MARK: Delete
+
+    private func delete(_ shown: Entry) {
+        guard let repository = model.repository else { return }
+        Task {
+            let outcome = await EntryDeletion.delete(shown, in: repository)
+            if outcome == .deleted {
+                path.removeAll { $0 == shown.id }
+                model.startSync()
+            } else {
+                deleteProblem = outcome
             }
         }
-        .overlay {
-            if repository.entries.isEmpty {
-                ContentUnavailableView("No entries yet", systemImage: "book", description: Text("Tap + to write."))
-            }
-        }
-        .refreshable { await model.refresh() }
     }
 
-    private func row(_ entry: Entry, unsynced: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(Self.headline(entry))
-                .font(.headline)
-                .lineLimit(2)
-            HStack {
-                Text(Self.dayText(entry.day))
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                if unsynced {
-                    Text("Not synced")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 2)
-                        .background(.quaternary, in: .capsule)
-                }
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .contentShape(.rect)
+    private var deleteDialogBinding: Binding<Bool> {
+        Binding(get: { deleteTarget != nil }, set: { if !$0 { deleteTarget = nil } })
     }
 
-    /// The title, or the first line of the text.
-    static func headline(_ entry: Entry) -> String {
-        if let title = entry.title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty { return title }
-        let first = entry.body.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
-        return first.isEmpty ? "Untitled" : first
-    }
-
-    static func dayText(_ day: String) -> String {
-        guard let date = EntryDay.date(from: day) else { return day }
-        return date.formatted(.dateTime.weekday(.wide).day().month(.wide).year())
+    private var deleteProblemBinding: Binding<Bool> {
+        Binding(get: { deleteProblem != nil }, set: { if !$0 { deleteProblem = nil } })
     }
 }
 
-/// Converts between `Entry.day` ("yyyy-MM-dd") and a `Date` at local noon. Noon keeps the day right in zones
-/// where DST skips midnight.
-enum EntryDay {
-    private static func calendar() -> Calendar {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = .current
-        return calendar
+/// The timeline's months. A month holds its entries in the repository's order: journal day, newest first.
+struct TimelineSection: Identifiable, Equatable {
+    /// "2026-12".
+    let id: String
+    /// "November 2026"; nil for the month of today's journal day (the header already shows it).
+    let title: String?
+    let entries: [Entry]
+}
+
+enum Timeline {
+    /// The entries by month of their journal day (`Entry.day`), newest day first; entries of one day keep their order.
+    /// Never by `createdAt`: an entry written after midnight about the day before is on the day before.
+    static func sections(_ entries: [Entry], today: String) -> [TimelineSection] {
+        let ordered = isNewestDayFirst(entries) ? entries : sortedByDay(entries)
+        var sections: [TimelineSection] = []
+        var month: Substring?
+        var group: [Entry] = []
+        func close() {
+            guard let month, !group.isEmpty else { return }
+            let id = String(month)
+            sections.append(
+                TimelineSection(id: id, title: id == String(today.prefix(7)) ? nil : monthTitle(id), entries: group))
+        }
+        for entry in ordered {
+            let key = entry.day.prefix(7)
+            if key != month {
+                close()
+                month = key
+                group = []
+            }
+            group.append(entry)
+        }
+        close()
+        return sections
     }
 
-    static func date(from day: String) -> Date? {
-        let parts = day.split(separator: "-", omittingEmptySubsequences: false)
-        guard parts.count == 3, parts[0].count == 4, parts[1].count == 2, parts[2].count == 2,
-            let year = Int(parts[0]), let month = Int(parts[1]), let dayOfMonth = Int(parts[2])
-        else { return nil }
-        let calendar = calendar()
-        let components = DateComponents(year: year, month: month, day: dayOfMonth, hour: 12)
-        guard let date = calendar.date(from: components) else { return nil }
-        // Reject 2026-02-31 and the like: the date must read back as the same day.
-        let back = calendar.dateComponents([.year, .month, .day], from: date)
-        guard back.year == year, back.month == month, back.day == dayOfMonth else { return nil }
-        return date
+    /// "December 2026" for "2026-12".
+    static func monthTitle(_ id: String) -> String {
+        guard let date = EntryDay.date(from: id + "-01") else { return id }
+        return date.formatted(.dateTime.month(.wide).year())
     }
 
-    static func string(from date: Date) -> String {
-        let c = calendar().dateComponents([.year, .month, .day], from: date)
-        return String(format: "%04d-%02d-%02d", c.year ?? 1970, c.month ?? 1, c.day ?? 1)
+    private static func isNewestDayFirst(_ entries: [Entry]) -> Bool {
+        zip(entries, entries.dropFirst()).allSatisfy { $0.day >= $1.day }
     }
 
-    /// The hour a journal day ends. An entry is about a day, not about the moment it is written: an entry started
-    /// before this hour belongs to the day before, because it is the evening entry written after midnight.
-    static let dayEndsAtHour = 5
+    /// Newest day first; a stable sort, so entries of one day keep their order.
+    private static func sortedByDay(_ entries: [Entry]) -> [Entry] {
+        entries.enumerated()
+            .sorted { $0.element.day != $1.element.day ? $0.element.day > $1.element.day : $0.offset < $1.offset }
+            .map(\.element)
+    }
+}
 
-    /// The day a new entry started at `now` is about (see `dayEndsAtHour`).
-    static func journalDay(for now: Date) -> String {
-        let calendar = calendar()
-        guard calendar.component(.hour, from: now) < dayEndsAtHour,
-            let dayBefore = calendar.date(byAdding: .day, value: -1, to: now)
-        else { return string(from: now) }
-        return string(from: dayBefore)
+/// Deleting the entry the user looked at. The repository refuses when the stored entry is no longer the one shown
+/// (another device changed it, or the server holds a version this app cannot read): nothing changes then.
+enum EntryDeletion {
+    enum Outcome: Equatable, Sendable {
+        case deleted
+        /// The entry changed since it was shown; it shows its newest version now.
+        case changed
+        case failed
+    }
+
+    static let confirmMessage =
+        "It is deleted from this iPhone now and from your other devices when they sync. Its photos stay in Immich."
+
+    @MainActor
+    static func delete(_ shown: Entry, in repository: JournalRepository) async -> Outcome {
+        do {
+            try await repository.delete(shown)
+            return .deleted
+        } catch JournalRepositoryError.changedSinceShown {
+            return .changed
+        } catch {
+            return .failed
+        }
+    }
+
+    static func message(_ outcome: Outcome) -> String {
+        switch outcome {
+        case .deleted: ""
+        case .changed: "This entry changed on another device. Read it again, then delete it if you still want to."
+        case .failed: "Try again."
+        }
     }
 }

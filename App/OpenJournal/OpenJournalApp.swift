@@ -77,6 +77,7 @@ struct RootView: View {
                 .environment(\.mediaLoader, model.media)
                 .environment(\.pendingPhotoLoader, model.library)
                 .environment(\.videoPlayback, model.videoPlayback)
+                .environment(\.mapSnapshots, model.mapSnapshots)
         }
     }
 

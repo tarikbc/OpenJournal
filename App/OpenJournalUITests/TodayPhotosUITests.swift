@@ -45,9 +45,13 @@ final class TodayPhotosUITests: XCTestCase {
         titleField.typeText("Market day")
         app.buttons["doneButton"].tap()
 
+        // The card opens the reading view; Edit opens the editor with them.
         let row = app.staticTexts["Market day"]
         XCTAssertTrue(row.waitForExistence(timeout: 10))
         row.tap()
+        let edit = app.buttons["editEntryButton"]
+        XCTAssertTrue(edit.waitForExistence(timeout: 10))
+        edit.tap()
         XCTAssertTrue(tiles.element(boundBy: 0).waitForExistence(timeout: 10))
         XCTAssertEqual(tiles.count, 2)
         XCTAssertTrue(app.buttons["Remove place Pinheiros market"].exists)

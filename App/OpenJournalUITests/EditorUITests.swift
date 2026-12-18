@@ -40,11 +40,15 @@ final class EditorUITests: XCTestCase {
         result.tap()
         XCTAssertTrue(app.buttons["Remove place Pinheiros market"].waitForExistence(timeout: 5))
 
-        // Saved: the entry opens with both.
+        // Saved: the card shows the text styled; the entry opens in the reading view, then in the editor with both.
         app.buttons["doneButton"].tap()
-        let row = app.staticTexts["Cold and **bright**"]
+        let row = app.staticTexts["Cold and bright"]
         XCTAssertTrue(row.waitForExistence(timeout: 10))
         row.tap()
+        let edit = app.buttons["editEntryButton"]
+        XCTAssertTrue(edit.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.descendants(matching: .any)["entryPlaceCard"].exists)
+        edit.tap()
         XCTAssertTrue(app.buttons["Remove place Pinheiros market"].waitForExistence(timeout: 10))
         XCTAssertEqual(app.textViews["entryBodyEditor"].value as? String, "Cold and **bright**")
     }
