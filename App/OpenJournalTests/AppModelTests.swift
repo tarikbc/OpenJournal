@@ -396,6 +396,35 @@ struct AppModelTests {
         #expect(calendar.component(.hour, from: EntryDay.date(from: "2026-03-29")!) == 12)
     }
 
+    @Test func entryWrittenAfterMidnightBelongsToTheDayBefore() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .current
+        func at(_ day: Int, _ hour: Int, _ minute: Int = 0) throws -> Date {
+            try #require(calendar.date(from: DateComponents(year: 2026, month: 3, day: day, hour: hour, minute: minute)))
+        }
+        #expect(EntryDay.journalDay(for: try at(18, 1, 30)) == "2026-03-17")
+        #expect(EntryDay.journalDay(for: try at(18, 0, 0)) == "2026-03-17")
+        #expect(EntryDay.journalDay(for: try at(18, 4, 59)) == "2026-03-17")
+        #expect(EntryDay.journalDay(for: try at(18, 5, 0)) == "2026-03-18")
+        #expect(EntryDay.journalDay(for: try at(18, 23, 59)) == "2026-03-18")
+        #expect(EntryDay.journalDay(for: try at(1, 2)) == "2026-02-28")
+    }
+
+    @Test func newEntryAfterMidnightStartsOnTheDayBefore() async throws {
+        let rig = try Rig()
+        let model = rig.model()
+        await model.unlock()
+        let repository = try #require(model.repository)
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .current
+        let night = try #require(calendar.date(from: DateComponents(year: 2026, month: 12, day: 18, hour: 1, minute: 30)))
+        let editor = EditorDraft(repository: repository, entry: nil, now: night)
+        #expect(EntryDay.string(from: editor.day) == "2026-12-17")
+        editor.text = "late"
+        await editor.appPhaseChanged(.inactive)
+        #expect(repository.entries.map(\.day) == ["2026-12-17"])
+    }
+
     // MARK: Home address
 
     /// Records the address of each API the model makes, and answers like one shared server.

@@ -26,7 +26,7 @@ final class EditorDraft {
         self.repository = repository
         original = entry
         template = entry ?? Entry(
-            id: UUID(), day: EntryDay.string(from: now), timeZone: TimeZone.current.identifier,
+            id: UUID(), day: EntryDay.journalDay(for: now), timeZone: TimeZone.current.identifier,
             createdAt: now, updatedAt: now, body: "")
         day = EntryDay.date(from: template.day) ?? now
         title = entry?.title ?? ""
