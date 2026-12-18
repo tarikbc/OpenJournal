@@ -35,6 +35,9 @@ struct LibraryAddResult: Equatable, Sendable {
 /// first (`hasUnsavedChanges`, `cancel()`). Discard (`discard()`) also undoes what those saves stored while the
 /// editor was open. Nothing here logs entry text, identifiers or coordinates.
 ///
+/// A new entry starts with its day as its title (`EntryDay.defaultTitle`): it follows the day picker until the user
+/// types another title, and alone it is nothing to keep (Done is off, Cancel closes, nothing saves it).
+///
 /// The day is a journal day (`EntryDay`), from any past day up to `latestDay`: never a day in the future. Media are
 /// kept in order, and the editor removes and moves them by position: an entry can hold the same link twice (from an
 /// older version or another device), and each stays its own item. A photo-only or place-only entry is valid.
@@ -59,6 +62,8 @@ final class EditorDraft: OpenEditorDraft {
     let latestDay: String
 
     @ObservationIgnored private let repository: JournalRepository
+    /// The language of the default title (`EntryDay.defaultTitle`): the iPhone's, or a test's.
+    @ObservationIgnored private let locale: Locale
     /// What the repository holds for this entry (the next `original`); nil until a new entry is first saved.
     /// Observed, so `hasUnsavedChanges` updates the view after a save.
     private var original: Entry?
@@ -72,13 +77,15 @@ final class EditorDraft: OpenEditorDraft {
     /// The start of this editor's drag payloads for the media row: random, so a payload means nothing elsewhere.
     @ObservationIgnored private let dragPrefix = "openjournal-media-\(UUID().uuidString)-"
 
-    /// `entry` nil starts a new entry on `day` (the journal day of `now` when nil or not a day), with `media` and
-    /// `places` (for example the picks of Today's photos). An open entry keeps its own day, media and places.
+    /// `entry` nil starts a new entry on `day` (the journal day of `now` when nil or not a day), titled with that day
+    /// (`EntryDay.defaultTitle`), with `media` and `places` (for example the picks of Today's photos). An open entry
+    /// keeps its own day, title, media and places.
     init(
         repository: JournalRepository, entry: Entry?, now: Date = Date(), day: String? = nil,
-        media: [MediaRef] = [], places: [Place] = []
+        media: [MediaRef] = [], places: [Place] = [], locale: Locale = .current
     ) {
         self.repository = repository
+        self.locale = locale
         original = entry
         opened = entry
         let newDay = day.flatMap { EntryDay.date(from: $0) == nil ? nil : $0 } ?? EntryDay.journalDay(for: now)
@@ -87,7 +94,7 @@ final class EditorDraft: OpenEditorDraft {
             createdAt: now, updatedAt: now, body: "")
         self.day = EntryDay.date(from: template.day) ?? now
         latestDay = max(EntryDay.journalDay(for: now), template.day)
-        title = entry?.title ?? ""
+        title = entry.map { $0.title ?? "" } ?? EntryDay.defaultTitle(for: template.day, locale: locale) ?? ""
         text = entry?.body ?? ""
         self.media = entry?.media ?? []
         self.places = entry?.places ?? []
@@ -117,11 +124,15 @@ final class EditorDraft: OpenEditorDraft {
     /// `latestDay` as a date (noon), for the day picker's range.
     var latestDate: Date { EntryDay.date(from: latestDay) ?? day }
 
-    /// Sets the entry's day from the day picker. A day after `latestDay` becomes `latestDay`.
+    /// Sets the entry's day from the day picker. A day after `latestDay` becomes `latestDay`. A title that is still
+    /// the old day's default becomes the new day's (`EntryDay.movedTitle`); a new entry's empty title too.
     func pickDay(_ date: Date) {
         let picked = min(EntryDay.string(from: date), latestDay)
         guard let noon = EntryDay.date(from: picked) else { return }
+        let before = EntryDay.string(from: day)
         day = noon
+        let moved = EntryDay.movedTitle(title, from: before, to: picked, fillsEmpty: opened == nil, locale: locale)
+        if moved != title { title = moved }
     }
 
     // MARK: Media
@@ -252,12 +263,14 @@ final class EditorDraft: OpenEditorDraft {
         return trimmed.isEmpty ? nil : trimmed
     }
 
+    /// Nothing the user wrote or added: a title that is still the day's default does not count.
     private var isBlank: Bool {
-        normalizedTitle == nil && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && media.isEmpty
-            && places.isEmpty
+        text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && media.isEmpty && places.isEmpty
+            && EntryDay.isDefaultTitle(title, of: EntryDay.string(from: day), locale: locale)
     }
 
-    /// Done is allowed: there is text, a photo or a place (or photos are being added), and no save is finishing.
+    /// Done is allowed: there is text, a typed title, a photo or a place (or photos are being added), and no save is
+    /// finishing.
     var canFinish: Bool { !isFinishing && (!isBlank || addingFromLibrary > 0) }
 
     /// Done was tapped and waits for photos that are still being added.

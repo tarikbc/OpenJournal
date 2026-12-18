@@ -83,6 +83,44 @@ enum EntryDay {
         return date.formatted(.dateTime.weekday(.wide).day().month(.wide).year().locale(locale))
     }
 
+    /// A new entry's title: "Friday, 18 Dec 2026". Always the weekday, a comma, the day of the month, the short month
+    /// and the year, in this order: the language (`locale`, the iPhone's unless given) gives only the names, because
+    /// its own date format would reorder them or drop the comma. Gregorian calendar; the calendar day itself is
+    /// formatted (at noon GMT), so no time zone moves it. Nil for a string that is not a day.
+    static func defaultTitle(for day: String, locale: Locale = .current) -> String? {
+        guard let parsed = CalendarDay(day) else { return nil }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .gmt
+        guard let noon = calendar.date(
+            from: DateComponents(year: parsed.year, month: parsed.month, day: parsed.day, hour: 12))
+        else { return nil }
+        let style = Date.VerbatimFormatStyle(
+            format: "\(weekday: .wide), \(day: .defaultDigits) \(month: .abbreviated) \(year: .defaultDigits)",
+            locale: locale, timeZone: .gmt, calendar: calendar)
+        return noon.formatted(style)
+    }
+
+    /// The title still is `day`'s default title: empty, or `defaultTitle(for: day)` (spaces around it do not count).
+    /// Such a title is not something the user wrote: it alone does not make an entry worth keeping, and it follows the
+    /// entry to another day.
+    static func isDefaultTitle(_ title: String?, of day: String, locale: Locale = .current) -> Bool {
+        let trimmed = (title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty || trimmed == defaultTitle(for: day, locale: locale)
+    }
+
+    /// The title of an entry whose day changes from `oldDay` to `newDay`: `newDay`'s default title when `title` is
+    /// still `oldDay`'s default. A title the user typed never changes. An empty title stays empty unless `fillsEmpty`
+    /// (a new entry, which starts with its day's title). The same day changes nothing.
+    static func movedTitle(
+        _ title: String, from oldDay: String, to newDay: String, fillsEmpty: Bool, locale: Locale = .current
+    ) -> String {
+        let isEmpty = title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        guard newDay != oldDay, isDefaultTitle(title, of: oldDay, locale: locale), !isEmpty || fillsEmpty,
+            let moved = defaultTitle(for: newDay, locale: locale)
+        else { return title }
+        return moved
+    }
+
     /// "Tuesday".
     static func weekdayTitle(_ day: String, locale: Locale = .current) -> String {
         guard let date = date(from: day) else { return day }

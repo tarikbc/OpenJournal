@@ -77,8 +77,7 @@ final class CalendarUITests: XCTestCase {
         XCTAssertTrue(dayButton.waitForExistence(timeout: 10))
         XCTAssertEqual(dayButton.label, "Entry day, \(Self.longTitle(target))")
         let title = app.textFields["entryTitleField"]
-        title.tap()
-        title.typeText("Filled in later")
+        title.replaceText(with: "Filled in later")
         app.buttons["doneButton"].tap()
 
         // Back on the calendar: the day has its entry, and today is still open.
@@ -115,8 +114,7 @@ final class CalendarUITests: XCTestCase {
         XCTAssertTrue(dayButton.waitForExistence(timeout: 10))
         XCTAssertEqual(dayButton.label, "Entry day, \(Self.longTitle(today))")
         let title = app.textFields["entryTitleField"]
-        title.tap()
-        title.typeText("After midnight")
+        title.replaceText(with: "After midnight")
         app.buttons["doneButton"].tap()
         XCTAssertTrue(app.staticTexts["After midnight"].waitForExistence(timeout: 10))
 

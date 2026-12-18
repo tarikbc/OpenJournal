@@ -23,17 +23,20 @@ final class CalendarModel {
     @ObservationIgnored private let repository: JournalRepository
     @ObservationIgnored private var config: AppConfig
     @ObservationIgnored private let now: () -> Date
+    /// The language of the default title (`EntryDay.defaultTitle`): the iPhone's, or a test's.
+    @ObservationIgnored private let locale: Locale
     /// The chosen start, as `habitStart` shows it.
     private var chosenStart: String?
 
     init(
         repository: JournalRepository, config: AppConfig, now: @escaping () -> Date = Date.init,
-        firstWeekday: Int = Calendar.current.firstWeekday
+        firstWeekday: Int = Calendar.current.firstWeekday, locale: Locale = .current
     ) {
         self.repository = repository
         self.config = config
         self.now = now
         self.firstWeekday = firstWeekday
+        self.locale = locale
         today = EntryDay.journalCalendarDay(for: now())
         chosenStart = config.habitStart
     }
@@ -90,13 +93,17 @@ final class CalendarModel {
     }
 
     /// Moves `entry` (as shown) to `day`: the same entry with another journal day, stored as a normal local edit that
-    /// syncs. It never makes a conflict copy: when the stored entry changed since it was shown, it throws
-    /// `JournalRepositoryError.changedSinceShown` and changes nothing.
+    /// syncs. A title that is still the old day's default title becomes the new day's; a typed title and no title stay
+    /// (`EntryDay.movedTitle`). It never makes a conflict copy: when the stored entry changed since it was shown, it
+    /// throws `JournalRepositoryError.changedSinceShown` and changes nothing.
     @discardableResult
     func move(_ entry: Entry, to day: CalendarDay) async throws -> Entry {
         guard day <= today else { throw MoveError.futureDay }
         var moved = entry
         moved.day = day.text
+        moved.title = entry.title.map {
+            EntryDay.movedTitle($0, from: entry.day, to: day.text, fillsEmpty: false, locale: locale)
+        }
         return try await repository.replace(entry, with: moved)
     }
 
