@@ -12,7 +12,10 @@ setup() {
   TMP="$1"
   export OPENJOURNAL_DATA="$TMP/data"
   export OPENJOURNAL_LISTEN="127.0.0.1:$(cat "$TMP/port")"
+  # The home listener, the only one that gives proofs (POST /v1/proof).
+  export OPENJOURNAL_HOME_LISTEN="127.0.0.1:$(cat "$TMP/home_port")"
   URL="http://$OPENJOURNAL_LISTEN"
+  HOME_URL="http://$OPENJOURNAL_HOME_LISTEN"
   DB="$OPENJOURNAL_DATA/openjournal.sqlite"
   SNAPSHOT="$TMP/snapshot.sqlite"
 }
@@ -22,7 +25,9 @@ setup() {
 start_server() {
   ("$TMP/openjournal" serve </dev/null >>"$TMP/server.log" 2>&1 & echo $! >"$TMP/server.pid")
   for _ in $(seq 1 100); do
-    if curl -fsS "$URL/v1/health" >/dev/null 2>&1; then return 0; fi
+    if curl -fsS "$URL/v1/health" >/dev/null 2>&1 && curl -fsS "$HOME_URL/v1/health" >/dev/null 2>&1; then
+      return 0
+    fi
     sleep 0.1
   done
   echo "server did not become ready" >&2
@@ -84,7 +89,14 @@ trap cleanup EXIT
 
 (cd "$ROOT/server" && go build -o "$TMP/openjournal" ./cmd/openjournal)
 
-python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()' >"$TMP/port"
+# Two free ports, held together so they differ: the main listener's and the home listener's.
+python3 -c '
+import socket, sys
+a, b = socket.socket(), socket.socket()
+a.bind(("127.0.0.1", 0)); b.bind(("127.0.0.1", 0))
+open(sys.argv[1] + "/port", "w").write("%d\n" % a.getsockname()[1])
+open(sys.argv[1] + "/home_port", "w").write("%d\n" % b.getsockname()[1])
+' "$TMP"
 setup "$TMP"
 mkdir -p "$OPENJOURNAL_DATA"
 start_server
@@ -95,7 +107,8 @@ INVITE2="$("$TMP/openjournal" invite)"
 INVITE3="$("$TMP/openjournal" invite)"
 SELF="$ROOT/scripts/e2e.sh"
 
-OJ_E2E_URL="$URL" OJ_E2E_INVITE="$INVITE" OJ_E2E_INVITE2="$INVITE2" OJ_E2E_INVITE3="$INVITE3" \
+OJ_E2E_URL="$URL" OJ_E2E_HOME_URL="$HOME_URL" \
+  OJ_E2E_INVITE="$INVITE" OJ_E2E_INVITE2="$INVITE2" OJ_E2E_INVITE3="$INVITE3" \
   OJ_E2E_SNAPSHOT_CMD="$(printf '%q snapshot %q' "$SELF" "$TMP")" \
   OJ_E2E_RESTORE_CMD="$(printf '%q restore %q' "$SELF" "$TMP")" \
   swift test --package-path "$ROOT/Packages/OpenJournalCore" --filter E2ETests

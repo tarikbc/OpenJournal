@@ -5,14 +5,13 @@ import (
 	"context"
 	"fmt"
 	"log"
-	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sync"
 	"syscall"
 	"time"
 
-	"github.com/tarikbc/openjournal/server/internal/api"
 	"github.com/tarikbc/openjournal/server/internal/store"
 )
 
@@ -42,9 +41,13 @@ func main() {
 	}
 
 	hour := 0
+	addr, homeAddr := "", ""
 	if cmd == "serve" {
 		var err error
 		if hour, err = snapshotHour(); err != nil {
+			log.Fatal(err)
+		}
+		if addr, homeAddr, err = listenAddrs(); err != nil {
 			log.Fatal(err)
 		}
 	}
@@ -58,11 +61,7 @@ func main() {
 
 	switch cmd {
 	case "serve":
-		addr := os.Getenv("OPENJOURNAL_LISTEN")
-		if addr == "" {
-			addr = ":8096"
-		}
-		serve(st, addr, dataDir, hour)
+		serve(st, addr, homeAddr, dataDir, hour)
 	case "invite":
 		code, err := st.CreateInvite(time.Now())
 		if err != nil {
@@ -106,22 +105,28 @@ func openStore(dir string) (*store.Store, error) {
 	return store.Open(filepath.Join(dir, "openjournal.sqlite"))
 }
 
-// serve runs the HTTP server and the snapshot loop until SIGINT or SIGTERM,
-// then shuts down gracefully. The caller closes the store afterwards.
-func serve(st *store.Store, addr, dataDir string, hour int) {
+// serve runs the HTTP servers (the main listener on addr, and the home listener on homeAddr when it is set) and the
+// snapshot loop until SIGINT or SIGTERM or until either server fails, then shuts both down gracefully.
+func serve(st *store.Store, addr, homeAddr, dataDir string, hour int) {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	// No Read/WriteTimeout: 50 MiB uploads over a slow link must not be cut.
-	srv := &http.Server{
-		Addr:              addr,
-		Handler:           requestLog(os.Stdout, api.New(st, version)),
-		ReadHeaderTimeout: 10 * time.Second,
-		IdleTimeout:       120 * time.Second,
+	ls := newListeners(st, addr, homeAddr, os.Stdout)
+	nls, err := bind(ls)
+	if err != nil {
+		st.Close()
+		log.Fatal(err)
 	}
-	errc := make(chan error, 1)
-	go func() { errc <- srv.ListenAndServe() }()
+	errc := make(chan error, len(ls))
+	for i, l := range ls {
+		go func() { errc <- fmt.Errorf("%s: %w", l.env, l.srv.Serve(nls[i])) }()
+	}
 	log.Printf("openjournal %s listening on %s", version, addr)
+	if homeAddr != "" {
+		log.Printf("home listener (gives proofs) on %s", homeAddr)
+	} else {
+		log.Print("OPENJOURNAL_HOME_LISTEN is not set: no listener gives proofs")
+	}
 
 	snapDone := make(chan struct{})
 	go func() {
@@ -140,9 +145,15 @@ func serve(st *store.Store, addr, dataDir string, hour int) {
 	}
 	shutCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	if err := srv.Shutdown(shutCtx); err != nil {
-		log.Printf("shutdown: %v", err)
+	var wg sync.WaitGroup
+	for _, l := range ls {
+		wg.Go(func() {
+			if err := l.srv.Shutdown(shutCtx); err != nil {
+				log.Printf("shutdown %s: %v", l.env, err)
+			}
+		})
 	}
+	wg.Wait()
 	<-snapDone
 	if err := st.Close(); err != nil {
 		log.Printf("close: %v", err)
