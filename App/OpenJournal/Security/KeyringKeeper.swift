@@ -125,6 +125,9 @@ final class KeyringKeeper {
             guard let cached else { return .offline }
             return opens(cached) ? .opens : .wrongKey
         }
+        // The journal locked during the read (`AppModel.lockNow()` cancels the check): no compare, no copy kept, no
+        // upload.
+        guard !Task.isCancelled else { return .offline }
         if let onServer { return compare(onServer, cached: cached, opens: opens) }
         if let cached {
             // Only the copy goes back, and only when the key opens it to this journal's key.
@@ -152,7 +155,11 @@ final class KeyringKeeper {
             status = .onServer
             return .opens
         }
-        if let cached, cached != onServer, opens(cached) { return .opens }
+        if let cached, cached != onServer, opens(cached) {
+            // The key opens this iPhone's copy, and the server holds another journal's keyring.
+            status = .otherJournal
+            return .opens
+        }
         return .wrongKey
     }
 

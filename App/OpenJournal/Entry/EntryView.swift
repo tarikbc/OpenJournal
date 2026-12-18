@@ -31,6 +31,8 @@ struct EntryView: View {
     @State private var deleteProblem: EntryDeletion.Outcome?
     /// Why "Remove the mark" failed.
     @State private var markProblem: String?
+    /// True while "Remove the mark" runs: a second tap would find the copy changed since it was shown.
+    @State private var removingMark = false
     @State private var didDelete = false
     /// The height of the status bar and the glass buttons over the collage.
     @State private var topInset: CGFloat = 0
@@ -138,7 +140,7 @@ struct EntryView: View {
             if entry.conflictOf != nil {
                 ConflictBanner(
                     otherVersionID: ConflictBanner.otherVersion(of: entry, in: repository.entries)?.id,
-                    removeMark: { removeMark(entry) })
+                    isRemoving: removingMark, removeMark: { removeMark(entry) })
             }
             if badges.contains(.notSent) {
                 Label(Self.notSentNote, systemImage: EntryBadge.notSent.systemImage)
@@ -222,9 +224,13 @@ struct EntryView: View {
 
     // MARK: Conflict copy
 
-    /// "Remove the mark" on the copy as shown. A copy that changed since (another device's edit) keeps its mark.
+    /// "Remove the mark" on the copy as shown. A copy that changed since (another device's edit) keeps its mark. One
+    /// call at a time.
     private func removeMark(_ shown: Entry) {
+        guard !removingMark else { return }
+        removingMark = true
         Task {
+            defer { removingMark = false }
             do {
                 try await repository.removeConflictMark(shown)
                 changed()

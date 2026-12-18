@@ -7,6 +7,8 @@ import SwiftUI
 struct ConflictBanner: View {
     /// The entry this copy conflicted with, when the journal still holds it.
     let otherVersionID: UUID?
+    /// True while "Remove the mark" runs: a second tap does nothing.
+    let isRemoving: Bool
     let removeMark: () -> Void
 
     var body: some View {
@@ -41,6 +43,7 @@ struct ConflictBanner: View {
         }
         Button("Remove the mark", action: removeMark)
             .buttonStyle(.bordered)
+            .disabled(isRemoving)
             .accessibilityIdentifier("removeConflictMarkButton")
     }
 

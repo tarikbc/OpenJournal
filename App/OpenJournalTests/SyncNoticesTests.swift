@@ -21,6 +21,9 @@ struct SyncNoticesTests {
     private static let unreadableHelp = """
         They were saved by a newer OpenJournal or with another journal key. Update the app, or check your recovery key.
         """
+    private static let unreadableHelpOne = """
+        It was saved by a newer OpenJournal or with another journal key. Update the app, or check your recovery key.
+        """
 
     /// The badges of `entry` as the timeline shows them now.
     private func badges(_ entry: Entry, in repository: JournalRepository, notSent: Set<UUID>) -> [EntryBadge] {
@@ -147,7 +150,7 @@ struct SyncNoticesTests {
         let notices = SyncNotices(repository: phone.repository)
         #expect(phone.repository.entries.isEmpty && notices.unreadable == 1)
         #expect(notices.timelineLines == [Self.unreadableOne])
-        #expect(notices.settingsLines == [Self.unreadableOne, Self.unreadableHelp])
+        #expect(notices.settingsLines == [Self.unreadableOne, Self.unreadableHelpOne])
         // The line stays while the entry does not open, after later syncs too.
         _ = await phone.repository.sync()
         #expect(SyncNotices(repository: phone.repository).timelineLines == [Self.unreadableOne])
@@ -159,6 +162,16 @@ struct SyncNoticesTests {
         let unreadableTwo = "2 entries cannot be opened on this iPhone. They stay saved."
         #expect(two.timelineLines == [unreadableTwo])
         #expect(two.settingsLines == [unreadableTwo, Self.unreadableHelp])
+    }
+
+    @Test func unreadableHelpCountsEntries() {
+        // One entry: "It was saved"; two or more: "They were saved".
+        #expect(
+            SyncNotices(conflictCopies: 0, unreadable: 1, notSent: []).settingsLines
+                == [Self.unreadableOne, Self.unreadableHelpOne])
+        #expect(
+            SyncNotices(conflictCopies: 0, unreadable: 2, notSent: []).settingsLines
+                == ["2 entries cannot be opened on this iPhone. They stay saved.", Self.unreadableHelp])
     }
 
     @Test func notSentSettingsLine() async throws {
@@ -183,7 +196,7 @@ struct SyncNoticesTests {
         // Every line, in order; a count of 0 shows no line.
         #expect(
             SyncNotices(conflictCopies: 1, unreadable: 1, notSent: [first.id]).settingsLines == [
-                Self.conflictOne, Self.unreadableOne, Self.unreadableHelp,
+                Self.conflictOne, Self.unreadableOne, Self.unreadableHelpOne,
                 "1 entry was not sent. OpenJournal tries again at each sync.",
             ])
         #expect(SyncNotices(conflictCopies: 0, unreadable: 0, notSent: []).settingsLines.isEmpty)

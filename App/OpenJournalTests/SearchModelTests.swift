@@ -185,7 +185,9 @@ struct SearchModelTests {
         try vault.storeJournalKey(.generate())
         try vault.store("token", for: .deviceToken)
         try vault.store("immich", for: .immichAPIKey)
-        guard let defaults = UserDefaults(suiteName: "SearchModelTests-\(UUID().uuidString)") else { return }
+        let suite = "SearchModelTests-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
         var config = AppConfig(defaults: defaults)
         config.serverURL = URL(string: "https://journal.example.test")
         config.immichURL = URL(string: "https://immich.example.test")

@@ -3,7 +3,8 @@ import Testing
 import OpenJournalCore
 @testable import OpenJournal
 
-/// Settings › Pair again (`RepairModel`, `AppModel.replacePairing`) and the keyring checks after a sync.
+/// Settings › Pair again (`RepairModel`, `AppModel.replacePairing`), the keyring checks after a sync, and a lock during
+/// Settings › Check recovery key.
 @MainActor
 struct RepairTests {
     /// The tokens the app made its sync clients with, in order.
@@ -46,7 +47,8 @@ struct RepairTests {
             try vault.store("immich", for: .immichAPIKey)
         }
 
-        @MainActor func model() -> AppModel {
+        /// `openPause`: the unlock's step after the load, before the journal shows.
+        @MainActor func model(openPause: (@Sendable () async -> Void)? = nil) -> AppModel {
             let (journal, accepted, refused, tokens, server) = (journal, accepted, refused, tokens, server)
             return AppModel(
                 vault: vault, config: config, storeDirectory: directory,
@@ -59,7 +61,7 @@ struct RepairTests {
                 // The home address never proves itself: every call goes to the away address.
                 endpoints: EndpointFactory(makeServerProof: { _, _ in { _ in false } }, immichPing: { _ in false }),
                 biometryLockedOut: { false }, notificationCenter: NotificationCenter(),
-                notifications: FakeNotifications(), marker: .temporary())
+                notifications: FakeNotifications(), marker: .temporary(), openPause: openPause)
         }
 
         /// The entries the journal server holds.
@@ -168,6 +170,35 @@ struct RepairTests {
         #expect(rig.tokens.list.last == "new-token")
     }
 
+    @Test func repairWaitsForAnOpenInProgress() async throws {
+        let gate = TestGate()
+        let reached = Flag(false)
+        let rig = try Rig()
+        defer { rig.cleanUp() }
+        let model = rig.model(openPause: {
+            reached.value = true
+            await gate.wait()
+        })
+        // An unlock has loaded the journal on the old pairing's engine and has not shown it yet.
+        let opening = Task { await model.unlock() }
+        while !reached.value { await Task.yield() }
+        let repairing = Task { await model.replacePairing(FakeKeyringServer.pairResult) }
+        for _ in 0..<20 { await Task.yield() }
+        // The lock screen's unlock waits for the new pairing: no Face ID yet.
+        await model.unlock()
+        #expect(rig.vault.readsStarted == 1)
+        gate.open()
+        await opening.value
+        await repairing.value
+        #expect(try rig.vault.secret(.deviceToken) == "new-token")
+        // The journal the old engine opened is locked: no repository with the old token stays.
+        #expect(model.screen == .locked && model.repository == nil)
+        await model.unlock()
+        await model.syncTask?.value
+        #expect(model.syncNote == nil)
+        #expect(rig.tokens.list.last == "new-token")
+    }
+
     @Test func repairWithOtherJournalDoesNotSync() async throws {
         var rig = try Rig()
         defer { rig.cleanUp() }
@@ -222,6 +253,38 @@ struct RepairTests {
         #expect(repair.errorMessage == "Could not reach the server.")
         #expect(try rig.vault.secret(.deviceToken) == "old-token")
         #expect(rig.config.deviceId == "device-1")
+    }
+
+    @Test func lockStopsRecoveryKeyCheck() async throws {
+        let journalKey = JournalKey.generate()
+        let recovery = RecoveryKey.generate()
+        let own = try Keyring.wrap(journalKey, with: recovery)
+        let typed = recovery.displayText
+        // No keyring anywhere, the key typed twice: the check would upload a new keyring. The server's keyring and no
+        // copy: the check would keep it as the copy.
+        for onServer in [nil, own] {
+            let rig = try Rig()
+            defer { rig.cleanUp() }
+            try rig.vault.storeJournalKey(journalKey)
+            rig.server.keyringOnServer = onServer
+            let model = rig.model()
+            await model.unlock()
+            await model.syncTask?.value
+            // The check waits on the server's answer; the journal locks; then the answer comes.
+            let gate = TestGate()
+            rig.server.readGate = gate
+            let checking = Task { await model.checkRecoveryKey(typed, again: typed) }
+            while rig.server.heldReads == 0 { await Task.yield() }
+            model.lockNow()
+            gate.open()
+            #expect(await checking.value == nil)
+            // Nothing went up, no copy was kept, and the keeper holds no key.
+            #expect(rig.server.creates.isEmpty)
+            #expect(rig.server.keyringOnServer == onServer)
+            #expect(rig.config.cachedKeyring == nil)
+            let secrets = [recovery.rawRepresentation, journalKey.rawRepresentation]
+            #expect(!KeyringKeeperTests.holdsSecret(model.keyrings, texts: [typed], bytes: secrets))
+        }
     }
 
     @Test func keyringCheckedAfterRestoredSync() async throws {

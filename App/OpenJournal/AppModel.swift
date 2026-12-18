@@ -135,6 +135,12 @@ final class AppModel {
     @ObservationIgnored private var keyringChecked = false
     /// Set while `replacePairing` runs: no unlock until the old syncs ended and the new pairing is stored.
     @ObservationIgnored private var isReplacingPairing = false
+    /// `replacePairing` waits here while an unlock opens the journal on the old engine (`unlocked()` resumes them).
+    @ObservationIgnored private var openWaiters: [CheckedContinuation<Void, Never>] = []
+    /// The unlock's step after the load, before the journal shows (tests hold it there). Nil in the app.
+    @ObservationIgnored private let openPause: (@Sendable () async -> Void)?
+    /// The running Settings › Check recovery key, which holds the journal key and the typed key: the lock stops it.
+    @ObservationIgnored private var recoveryCheck: Task<KeyringKeeper.CheckResult, Never>?
     /// Where Settings' Markdown export writes (`ExportModel`). The lock and the launch delete every export in it.
     @ObservationIgnored let exportDirectory: URL
     /// The export's step before its zip (tests and the demo journal hold or fail it there).
@@ -170,11 +176,13 @@ final class AppModel {
         notifications: any NotificationScheduling = SystemNotifications(),
         marker: HabitMarker = HabitMarker(),
         exportDirectory: URL = FileManager.default.temporaryDirectory,
-        exportPause: @escaping @Sendable () async throws -> Void = {}
+        exportPause: @escaping @Sendable () async throws -> Void = {},
+        openPause: (@Sendable () async -> Void)? = nil
     ) {
         self.vault = vault
         self.exportDirectory = exportDirectory
         self.exportPause = exportPause
+        self.openPause = openPause
         // A plain export from before (the app ended while it was open) never outlives the launch.
         ExportModel.sweep(in: exportDirectory)
         self.currentDate = currentDate
@@ -317,7 +325,13 @@ final class AppModel {
     func unlocked() async {
         guard let key = lock.key, lock.state == .unlocked, repository == nil, !isOpening else { return }
         isOpening = true
-        defer { isOpening = false }
+        defer {
+            isOpening = false
+            // A Pair again that waited for this open goes on now.
+            let waiters = openWaiters
+            openWaiters = []
+            waiters.forEach { $0.resume() }
+        }
         lastSyncError = nil
         keyringChecked = false
         do {
@@ -326,6 +340,7 @@ final class AppModel {
             guard let store else { return }
             let repository = JournalRepository(store: store, engine: engine, key: key)
             try await repository.load()
+            if let openPause { await openPause() }
             // A lock during the load wins.
             guard lock.state == .unlocked, self.repository == nil else {
                 repository.close()
@@ -392,6 +407,9 @@ final class AppModel {
         syncTasks.values.forEach { $0.cancel() }
         syncTasks = [:]
         syncTask = nil
+        // A running recovery-key check stops: it uploads nothing and keeps no keyring after the lock.
+        recoveryCheck?.cancel()
+        recoveryCheck = nil
         resolveTask?.cancel()
         resolveTask = nil
         resolveTaskID = nil
@@ -771,10 +789,21 @@ final class AppModel {
             onSaved: { [weak self] in self?.networkSettled() })
     }
 
-    /// Settings › Check recovery key, with the open journal's key (`KeyringKeeper.check`). Nil while it is locked.
+    /// Settings › Check recovery key, with the open journal's key (`KeyringKeeper.check`). Nil while it is locked,
+    /// and when the journal locked during the check (`lockNow()` stops it).
     func checkRecoveryKey(_ text: String, again: String?) async -> KeyringKeeper.CheckResult? {
         guard let key = lock.key, lock.state == .unlocked else { return nil }
-        return await keyrings.check(recoveryText: text, again: again, journalKey: key)
+        let keyrings = self.keyrings
+        let task = Task { await keyrings.check(recoveryText: text, again: again, journalKey: key) }
+        recoveryCheck = task
+        let result = await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
+        if recoveryCheck == task { recoveryCheck = nil }
+        guard !task.isCancelled, lock.state == .unlocked else { return nil }
+        return result
     }
 
     /// Settings' Markdown export, on `exportDirectory` and the app's clock. While Settings holds one, the same one.
@@ -795,13 +824,17 @@ final class AppModel {
             makeServer: makeSetupServer, onPaired: { [weak self] in await self?.replacePairing($0) })
     }
 
-    /// A new pairing replaces the old one (Pair again). The journal locks first; every sync and the pending-link run
-    /// are stopped and waited for; then the new token and device id are stored, and the selectors, the sync engine and
-    /// the media layer are dropped. The store stays: the next unlock makes the engine, the repository and its models
-    /// again on it, and its first sync sends the entries that were not synced. No unlock runs before that (the lock
-    /// screen's own unlock waits); then Face ID asks at once.
+    /// A new pairing replaces the old one (Pair again). An unlock that is opening the journal ends first; then the
+    /// journal locks, and every sync and the pending-link run are stopped and waited for; then the new token and
+    /// device id are stored, and the selectors, the sync engine and the media layer are dropped. The store stays: the
+    /// next unlock makes the engine, the repository and its models again on it, and its first sync sends the entries
+    /// that were not synced. No unlock runs before that (the lock screen's own unlock waits); then Face ID asks at
+    /// once.
     func replacePairing(_ result: PairResult) async {
         isReplacingPairing = true
+        // An unlock that is opening the journal on the old engine ends first, so its repository never shows after
+        // the new pairing: it shows now, and the lock below closes it with the rest.
+        while isOpening { await withCheckedContinuation { openWaiters.append($0) } }
         let running = Array(syncTasks.values) + [resolveTask].compactMap { $0 }
         lockNow()
         for task in running { await task.value }

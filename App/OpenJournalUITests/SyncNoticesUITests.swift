@@ -57,7 +57,7 @@ final class SyncNoticesUITests: XCTestCase {
         XCTAssertTrue(lines.waitForExistence(timeout: 5))
         for text in [
             Self.conflictLine, Self.unreadableLine,
-            "They were saved by a newer OpenJournal or with another journal key.",
+            "It was saved by a newer OpenJournal or with another journal key.",
             "1 entry was not sent. OpenJournal tries again at each sync.",
         ] {
             XCTAssertTrue(lines.label.contains(text), lines.label)

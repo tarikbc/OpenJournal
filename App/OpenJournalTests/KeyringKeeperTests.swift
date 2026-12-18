@@ -26,6 +26,8 @@ final class FakeKeyringServer: @unchecked Sendable {
     private var _pairings: [Pairing] = []
     private var _offline = false
     private var _pairError: Error?
+    private var _readGate: TestGate?
+    private var _heldReads = 0
 
     /// The keyring the server holds.
     var keyringOnServer: Keyring? {
@@ -47,6 +49,14 @@ final class FakeKeyringServer: @unchecked Sendable {
         get { lock.withLock { _pairError } }
         set { lock.withLock { _pairError = newValue } }
     }
+    /// Each keyring read waits for this gate before it answers. A cancel does not stop the wait: the answer may
+    /// already be on its way.
+    var readGate: TestGate? {
+        get { lock.withLock { _readGate } }
+        set { lock.withLock { _readGate = newValue } }
+    }
+    /// The keyring reads that reached `readGate`.
+    var heldReads: Int { lock.withLock { _heldReads } }
     /// The keyring reads, in order.
     var reads: [Call] { lock.withLock { _reads } }
     /// The keyrings the server took.
@@ -67,6 +77,14 @@ final class FakeKeyringServer: @unchecked Sendable {
             _pairings.append(Pairing(call: call, code: code, deviceName: deviceName))
             return Self.pairResult
         }
+    }
+
+    private func waitAtReadGate() async {
+        let gate: TestGate? = lock.withLock {
+            if _readGate != nil { _heldReads += 1 }
+            return _readGate
+        }
+        await gate?.wait()
     }
 
     private func keyring(_ call: Call) throws -> Keyring? {
@@ -96,7 +114,10 @@ final class FakeKeyringServer: @unchecked Sendable {
         func pair(code: String, deviceName: String) async throws -> PairResult {
             try server.pair(call, code: code, deviceName: deviceName)
         }
-        func keyring() async throws -> Keyring? { try server.keyring(call) }
+        func keyring() async throws -> Keyring? {
+            await server.waitAtReadGate()
+            return try server.keyring(call)
+        }
         func createKeyring(_ keyring: Keyring) async throws { try server.createKeyring(keyring) }
     }
 }
@@ -272,12 +293,30 @@ struct KeyringKeeperTests {
 
     @Test func checkPutsCopyBack() async {
         // The server lost its keyring and this iPhone has the copy: the right key puts back that copy, not a new one.
+        // The copy exists, so the key is typed once.
+        let single = Rig(cached: keyring)
+        defer { single.cleanUp() }
+        let typed = recovery.displayText
+        #expect(await single.keeper.check(recoveryText: typed, journalKey: journalKey) == .putBack)
+        #expect(single.server.creates == [keyring])
+        #expect(single.keeper.status == .putBack)
+        // Typed twice: the same copy goes back.
         let rig = Rig(cached: keyring)
         defer { rig.cleanUp() }
-        let typed = recovery.displayText
         #expect(await rig.keeper.check(recoveryText: typed, again: typed, journalKey: journalKey) == .putBack)
         #expect(rig.server.creates == [keyring])
         #expect(rig.keeper.status == .putBack)
+    }
+
+    @Test func checkOpensCopyWhileServerHoldsAnotherJournal() async {
+        // The key opens this iPhone's copy, but the server holds another journal's keyring: the Settings row says so.
+        let rig = Rig(cached: keyring, onServer: otherKeyring)
+        defer { rig.cleanUp() }
+        #expect(await rig.keeper.check(recoveryText: recovery.displayText, journalKey: journalKey) == .opens)
+        #expect(rig.keeper.status == .otherJournal)
+        #expect(rig.config.cachedKeyring == keyring)
+        #expect(rig.server.keyringOnServer == otherKeyring)
+        #expect(rig.server.creates.isEmpty)
     }
 
     @Test func checkUsesCopyWhenOffline() async {
@@ -373,7 +412,7 @@ struct KeyringKeeperTests {
 
     /// True when `value`, or anything it holds (followed down its stored properties), is a `RecoveryKey` or a
     /// `JournalKey`, a text that contains one of `texts`, or data that contains one of `bytes`.
-    private static func holdsSecret(_ value: Any, texts: [String], bytes: [Data], depth: Int = 0) -> Bool {
+    static func holdsSecret(_ value: Any, texts: [String], bytes: [Data], depth: Int = 0) -> Bool {
         guard depth < 10 else { return false }
         if value is RecoveryKey || value is JournalKey { return true }
         if let text = value as? String, texts.contains(where: { text.contains($0) }) { return true }

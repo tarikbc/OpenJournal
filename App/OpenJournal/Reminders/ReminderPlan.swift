@@ -2,7 +2,7 @@ import Foundation
 import OpenJournalCore
 import UserNotifications
 
-/// The daily reminder's settings (`AppConfig.reminderSettings`): off until Tarik turns it on, at 22:30 by default.
+/// The daily reminder's settings (`AppConfig.reminderSettings`): off until the user turns it on, at 22:30 by default.
 struct ReminderSettings: Equatable, Sendable {
     var dailyEnabled: Bool
     /// The time of day, in minutes after midnight (0 ..< 1440). A time before 05:00 is after midnight: it reminds about

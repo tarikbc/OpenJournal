@@ -15,6 +15,8 @@ struct OpenJournalApp: App {
 
     /// The app model for the life of the process. A reminder tap opens its day on it (`NotificationRouter`).
     @MainActor private static func makeModel() -> AppModel {
+        // At launch only (no export runs yet): the system's zip of an export the app was stopped in goes.
+        ExportModel.sweepSystemZips()
         #if DEBUG
         if CommandLine.arguments.contains("-uitest-memory") {
             let model = AppModel.uitestMemory()

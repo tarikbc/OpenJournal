@@ -8,9 +8,9 @@ import OpenJournalCore
 /// The plain text exists only while the journal is open, and only in this export's own folder
 /// (`<directory>/oj-export-<uuid>`, file protection `.complete`). The files are written off the main actor, zipped,
 /// and the plain folder is deleted as soon as the zip exists. The zip is deleted when the share sheet ends
-/// (`finished()`), and by `sweep(in:)` on every lock and at launch. A lock while the export runs stops it
-/// (`finished()`), and nothing is left. Media are Immich links; nothing is downloaded. Nothing here logs entry text,
-/// names or paths.
+/// (`finished()`), and by `sweep(in:)` on every lock and at launch; at launch `sweepSystemZips(in:)` also deletes the
+/// system's temporary zip that a stopped app left. A lock while the export runs stops it (`finished()`), and nothing
+/// is left. Media are Immich links; nothing is downloaded. Nothing here logs entry text, names or paths.
 @MainActor @Observable
 final class ExportModel {
     enum State: Equatable {
@@ -93,6 +93,19 @@ final class ExportModel {
         let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
         for name in names where name.hasPrefix(folderPrefix) {
             ExportArchive.remove(directory.appendingPathComponent(name, isDirectory: true))
+        }
+    }
+
+    /// The start of the name of the system's temporary zip (`NSFileCoordinator`, `.forUploading`).
+    static let systemZipPrefix = "CoordinatedZipFile"
+
+    /// Deletes what the system's zip left in `directory` (`systemZipPrefix`): the system deletes it when the zip step
+    /// ends, so only an app that was stopped in that step leaves it. Run at launch only: a sweep while the app runs
+    /// could delete the zip of an export that is being made. Other files stay.
+    static func sweepSystemZips(in directory: URL = FileManager.default.temporaryDirectory) {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
+        for name in names where name.hasPrefix(systemZipPrefix) {
+            ExportArchive.remove(directory.appendingPathComponent(name))
         }
     }
 }

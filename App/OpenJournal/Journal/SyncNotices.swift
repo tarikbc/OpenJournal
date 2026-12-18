@@ -33,8 +33,13 @@ struct SyncNotices: Equatable {
     /// Entries the last sync did not send (`SyncReport.rejected`). Each sync tries again.
     let notSent: Set<UUID>
 
+    /// The help under the line of 2 or more entries that do not open.
     static let unreadableHelp = """
         They were saved by a newer OpenJournal or with another journal key. Update the app, or check your recovery key.
+        """
+    /// The help under the line of exactly 1 entry that does not open.
+    static let unreadableHelpOne = """
+        It was saved by a newer OpenJournal or with another journal key. Update the app, or check your recovery key.
         """
 
     /// "1 entry changed on two devices. Both versions are kept.", then "2 entries cannot be opened on this iPhone.
@@ -48,7 +53,9 @@ struct SyncNotices: Equatable {
     var settingsLines: [String] {
         var lines: [String] = []
         if let conflictLine { lines.append(conflictLine) }
-        if let unreadableLine { lines += [unreadableLine, Self.unreadableHelp] }
+        if let unreadableLine {
+            lines += [unreadableLine, unreadable == 1 ? Self.unreadableHelpOne : Self.unreadableHelp]
+        }
         if let notSentLine { lines.append(notSentLine) }
         return lines
     }

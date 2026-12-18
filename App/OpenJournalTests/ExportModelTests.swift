@@ -182,6 +182,8 @@ struct ExportModelTests {
         #expect(tree(model.exportDirectory).contains { $0.hasSuffix(".md") })
 
         model.lockNow()
+        // Nothing is left at once, while the export still waits before its zip.
+        #expect(tree(model.exportDirectory).isEmpty)
         await gate.release()
         await run.value
         // Stopped, not failed, and nothing is left: no plain file, no zip, no folder.
@@ -200,6 +202,20 @@ struct ExportModelTests {
         let model = try appModel(folder, marker: marker)
         #expect(model.exportDirectory == exports)
         #expect(!exists(stray))
+    }
+
+    @Test func launchSweepsSystemZip() throws {
+        let folder = TemporaryFolder()
+        defer { folder.cleanUp() }
+        let files = FileManager.default
+        // The system's temporary zip of an export the app was stopped in, and a file that is not the export's.
+        let leftover = folder.url.appendingPathComponent("CoordinatedZipFileX", isDirectory: true)
+        try files.createDirectory(at: leftover, withIntermediateDirectories: true)
+        try Data("zip".utf8).write(to: leftover.appendingPathComponent("a.zip"))
+        try Data("other".utf8).write(to: folder.url.appendingPathComponent("unrelated.txt"))
+
+        ExportModel.sweepSystemZips(in: folder.url)
+        #expect(tree(folder.url) == ["unrelated.txt"])
     }
 
     @Test func makeExportModelKeepsTheOneInUse() async throws {

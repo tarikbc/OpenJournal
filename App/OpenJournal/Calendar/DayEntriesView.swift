@@ -72,7 +72,7 @@ struct DayEntriesView: View {
                 try await model.move(target.entry, to: target.day)
                 moved()
             } catch JournalRepositoryError.changedSinceShown {
-                problem = "This entry changed on another device. Look at it again, then move it if you still want to."
+                problem = "This entry changed on another device. Read it again, then move it if you still want to."
             } catch {
                 problem = "Try again."
             }
