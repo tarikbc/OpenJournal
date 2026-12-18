@@ -27,12 +27,15 @@ public struct MatchResult: Codable, Sendable, Equatable {
     public var timeDiff: TimeInterval?
     /// The export file, relative to the export root (for example `Resources/<UUID>.heic`).
     public var file: String?
+    /// For `review`: the candidate the report pre-selects, a clear picture-only match above
+    /// `MatcherConfig.pictureReviewAbove`. Never an asset that another item holds.
+    public var suggested: String?
 
     public init(
         entryFile: String, assetId: String, status: MatchStatus, immichAssetId: String? = nil,
         method: MatchMethod? = nil, distance: Float? = nil, candidates: [String] = [],
         note: String? = nil, retry: Bool = false, timeDiff: TimeInterval? = nil,
-        file: String? = nil
+        file: String? = nil, suggested: String? = nil
     ) {
         self.entryFile = entryFile
         self.assetId = assetId
@@ -45,6 +48,7 @@ public struct MatchResult: Codable, Sendable, Equatable {
         self.retry = retry
         self.timeDiff = timeDiff
         self.file = file
+        self.suggested = suggested
     }
 }
 
@@ -56,6 +60,9 @@ public struct MatcherConfig: Sendable {
     // percentile (rarely down to 0.5). A lone exact-time match is kept up to `reviewDistance`.
     public var acceptDistance: Float = 0.62
     public var reviewDistance: Float = 0.85
+    /// A picture-only match (no time evidence) above this distance sits where the same picture
+    /// and a different one overlap: it goes to review, with the match suggested.
+    public var pictureReviewAbove: Float = 0.50
     public var dayRadius: Int = 1
 
     public init() {}
@@ -213,6 +220,17 @@ public struct Matcher: Sendable {
             let id = scored[i].result.immichAssetId
             scored[i].result.candidates = Array(
                 scored[i].alternatives.filter { $0 != id }.prefix(Matcher.maxReviewCandidates))
+        }
+        // A suggestion is pre-selected in the report: never an asset that another item holds,
+        // nor one that two items of this call would get.
+        var suggestions: [String: Int] = [:]
+        for s in scored where !s.fixed {
+            if let id = s.result.suggested { suggestions[id, default: 0] += 1 }
+        }
+        for i in scored.indices where !scored[i].fixed {
+            guard let id = scored[i].result.suggested else { continue }
+            let held = (state.claims[id] ?? []).contains { $0.key != scored[i].key }
+            if held || suggestions[id, default: 0] > 1 { scored[i].result.suggested = nil }
         }
         // Time difference and picture distance of the chosen asset, or of the first candidate.
         for i in scored.indices where !scored[i].fixed {
@@ -400,6 +418,7 @@ public struct Matcher: Sendable {
             }
             out.result.note = failure ?? "thumbnail missing"
             out.result.retry = failure != nil
+            out.result.suggested = nil
             return out
         }
 
@@ -476,6 +495,13 @@ public struct Matcher: Sendable {
         let s = try await scoreAll(Array(pool.prefix(Matcher.maxPictureCandidates)))
         if clearBest(s) {
             let best = s[0]
+            if best.1 > config.pictureReviewAbove {
+                // Where the same picture and a different one overlap: never automatic.
+                var item = reviewOrUnmatched(
+                    review(s, limit: config.reviewDistance), note: dateNote)
+                item.result.suggested = best.0.id
+                return finish(item)
+            }
             let r = MatchResult(
                 entryFile: entry.sourceFile, assetId: asset.id, status: .matched,
                 immichAssetId: best.0.id, method: .picture, distance: best.1, note: dateNote)

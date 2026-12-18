@@ -132,6 +132,7 @@ func todaySource(_ a: [ImmichAsset]) -> FakeSource { FakeSource([dayString: a]) 
         let c = MatcherConfig()
         #expect(c.acceptDistance == 0.62)
         #expect(c.reviewDistance == 0.85)
+        #expect(c.pictureReviewAbove == 0.50)
         #expect(c.timeTolerance == 2)
         #expect(c.aspectTolerance == 0.03)
         #expect(c.dayRadius == 1)
@@ -704,6 +705,54 @@ func todaySource(_ a: [ImmichAsset]) -> FakeSource { FakeSource([dayString: a]) 
         both.failing = ["I2"]
         let r2 = try await h.run([h.entry([b])], source: todaySource([immich("I1"), immich("I2")]), comparer: both)
         #expect(r2[0].note == "compare failed" && r2[0].retry)
+    }
+
+    @Test func pictureMatchInOverlapGoesToReview() async throws {
+        var h = Harness()
+        // A journal-camera photo that is not in Immich; a library shot of the same table
+        // 5 minutes earlier looks alike (0.55), the next best does not (0.95).
+        let a = h.asset("a"), b = h.asset("b", date: base.addingTimeInterval(3600))
+        let src = todaySource([
+            immich("Table", at: base.addingTimeInterval(-300)),
+            immich("Far", at: base.addingTimeInterval(-3000)),
+            immich("Close", at: base.addingTimeInterval(3600 - 120)),
+        ])
+        let cmp = FakeComparer([
+            "a.heic|Table": 0.55, "a.heic|Far": 0.95, "a.heic|Close": 0.97,
+            "b.heic|Close": 0.45, "b.heic|Table": 0.95, "b.heic|Far": 0.96,
+        ])
+        let r = try await h.run([h.entry([a, b])], source: src, comparer: cmp, config: MatcherConfig())
+        // Above 0.50: review, best first and suggested, with its distance and time gap.
+        #expect(r[0].status == .review && r[0].immichAssetId == nil && r[0].method == nil)
+        #expect(r[0].candidates == ["Table"] && r[0].suggested == "Table")
+        #expect(r[0].distance == 0.55 && r[0].timeDiff == 300)
+        // At or below 0.50: matched by picture as before.
+        #expect(r[1].status == .matched && r[1].method == .picture && r[1].immichAssetId == "Close")
+        #expect(r[1].suggested == nil)
+
+        // A suggestion is never an asset that another item holds ...
+        let c = h.asset("c", date: base.addingTimeInterval(7200))
+        let d = h.asset("d", date: base.addingTimeInterval(7200 + 600))
+        let held = todaySource([immich("Held", at: base.addingTimeInterval(7200))])
+        let r2 = try await h.run(
+            [h.entry([c, d])], source: held,
+            comparer: FakeComparer(["c.heic|Held": 0.3, "d.heic|Held": 0.55]), config: MatcherConfig())
+        #expect(r2[0].status == .matched && r2[0].immichAssetId == "Held")
+        #expect(r2[1].status == .review && r2[1].candidates == ["Held"] && r2[1].suggested == nil)
+        // ... nor one that two items would get.
+        let e = h.asset("e", date: nil), f = h.asset("f", date: nil)
+        let r3 = try await h.run(
+            [h.entry([e, f])], source: todaySource([immich("Both")]),
+            comparer: FakeComparer(["e.heic|Both": 0.55, "f.heic|Both": 0.56]), config: MatcherConfig())
+        #expect(r3.map(\.status) == [.review, .review] && r3.map(\.suggested) == [nil, nil])
+        // A failed comparison leaves nothing suggested.
+        let g = h.asset("g", date: nil)
+        let failing = FakeComparer(["I2": 0.55])
+        failing.failing = ["I1"]
+        let r4 = try await h.run(
+            [h.entry([g])], source: todaySource([immich("I1"), immich("I2")]), comparer: failing,
+            config: MatcherConfig())
+        #expect(r4[0].status == .review && r4[0].note == "compare failed" && r4[0].suggested == nil)
     }
 
     @Test func resultRecordsExportFile() async throws {
