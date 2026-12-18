@@ -1,0 +1,32 @@
+import Foundation
+
+/// Where a journal day opens (a calendar tap, a day to fill, later a reminder): a new entry on an empty day, the one
+/// entry of the day, or the list of the day's entries.
+enum JournalRoute: Equatable, Identifiable {
+    /// Today's photos on that day, then the editor with that day.
+    case newEntry(day: String)
+    /// The reading view of the entry.
+    case entry(UUID)
+    /// The list of the entries of that day.
+    case day(String)
+
+    var id: String {
+        switch self {
+        case .newEntry(let day): "newEntry-\(day)"
+        case .entry(let id): "entry-\(id.uuidString)"
+        case .day(let day): "day-\(day)"
+        }
+    }
+}
+
+/// The pages pushed on the timeline's navigation stack.
+enum TimelineRoute: Hashable {
+    /// The reading view (screen 4).
+    case entry(UUID)
+    /// The calendar with the streaks.
+    case calendar
+    /// The entries of one journal day ("yyyy-MM-dd").
+    case day(String)
+    /// The empty days from the habit start to yesterday.
+    case daysToFill
+}

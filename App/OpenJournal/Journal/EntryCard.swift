@@ -95,7 +95,7 @@ struct EntryCard: View {
 
     var body: some View {
         ZStack(alignment: .bottomTrailing) {
-            NavigationLink(value: entry.id) { label }
+            NavigationLink(value: TimelineRoute.entry(entry.id)) { label }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("entryCard")
             actions

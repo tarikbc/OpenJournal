@@ -70,8 +70,21 @@ extension AppModel {
         }
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("oj-uitest-\(UUID().uuidString)", isDirectory: true)
+        // "-uitest-now <seconds since 1970>": a fixed wall clock for journal days (today, a new entry's day, the
+        // calendar), so a UI test can pick the day and the hour (for example 00:40, before the day ends at 05:00).
+        var currentDate: () -> Date = Date.init
+        if let index = arguments.firstIndex(of: "-uitest-now"), index + 1 < arguments.count,
+            let seconds = TimeInterval(arguments[index + 1])
+        {
+            let fixed = Date(timeIntervalSince1970: seconds)
+            currentDate = { fixed }
+        }
         // "-uitest-demo-journal": the server holds a few demo entries (fake data, for screenshots).
-        let seed = arguments.contains("-uitest-demo-journal") ? DemoJournal.sealed(key: key) : []
+        // "-uitest-habit-journal": about 850 short demo entries over three years (fake data, for the calendar).
+        var seed = arguments.contains("-uitest-demo-journal") ? DemoJournal.sealed(key: key, now: currentDate()) : []
+        if arguments.contains("-uitest-habit-journal") {
+            seed += DemoJournal.sealed(DemoJournal.habit(now: currentDate()), key: key)
+        }
         let api = InMemoryJournalAPI(seed: seed)
         let thumbnails = ThumbnailStore(
             directory: FileManager.default.temporaryDirectory
@@ -83,7 +96,7 @@ extension AppModel {
         return AppModel(
             vault: vault, config: config, storeDirectory: directory, makeAPI: { _, _ in api }, thumbnails: thumbnails,
             library: library, placeNames: PlaceNames(naming: DemoPlaceNaming()), placeSearch: DemoPlaceSearch(),
-            location: DemoLocation(), mediaSession: DemoImmich.session())
+            location: DemoLocation(), mediaSession: DemoImmich.session(), currentDate: currentDate)
     }
 }
 #endif

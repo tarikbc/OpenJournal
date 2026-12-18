@@ -2,8 +2,9 @@ import OpenJournalCore
 import SwiftUI
 
 /// The journal (screen 1): a timeline of entry cards with collages, newest journal day first, grouped by month.
-/// "+" opens Today's photos, then the editor; a card opens the reading view (screen 4). Calendar and search come with
-/// plan 2b-2: the Calendar button is off until then, and no search field shows.
+/// "+" opens Today's photos, then the editor; a card opens the reading view (screen 4). The Calendar button opens the
+/// calendar with the streaks. A journal day asked for elsewhere (`AppModel.habitRoute`: a calendar tap on an empty
+/// day, a day to fill) opens here when no sheet is up: Today's photos on that day, then the editor.
 ///
 /// The timeline is lazy: only the cards on screen are drawn, with thumbnails. Entries come decrypted from the
 /// repository; nothing here decrypts or logs them.
@@ -11,9 +12,9 @@ struct JournalListView: View {
     let model: AppModel
 
     @Environment(\.scenePhase) private var scenePhase
-    @State private var path: [UUID] = []
+    @State private var path: [TimelineRoute] = []
     /// Today's journal day: the header and the cards' "Today", "Yesterday".
-    @State private var today = EntryDay.journalDay(for: Date())
+    @State private var today: String
     /// The editor sheet: its draft stays until the sheet's `onDismiss` has run.
     @State private var editorSheet = EditorSheet()
     @State private var addresses: AddressesModel?
@@ -24,6 +25,11 @@ struct JournalListView: View {
     /// The entry as its card showed it when Delete was chosen (the shown-entry rule).
     @State private var deleteTarget: Entry?
     @State private var deleteProblem: EntryDeletion.Outcome?
+
+    init(model: AppModel) {
+        self.model = model
+        _today = State(initialValue: model.journalDay())
+    }
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -37,24 +43,29 @@ struct JournalListView: View {
             .background(Color(.systemGroupedBackground))
             .navigationTitle("Journal")
             .toolbar { toolbar }
-            .navigationDestination(for: UUID.self) { id in
-                if let repository = model.repository {
-                    EntryView(
-                        entryID: id, repository: repository, edit: { openEditor($0) },
-                        deleted: { model.startSync() })
-                }
+            .navigationDestination(for: TimelineRoute.self) { route in
+                destination(route)
             }
-            .sheet(item: $addresses) { addresses in
+            .sheet(item: $addresses, onDismiss: showHabitRoute) { addresses in
                 AddressesView(model: addresses)
             }
-            .sheet(item: $todayPhotos, onDismiss: openEditorAfterPhotos) { today in
+            .sheet(
+                item: $todayPhotos,
+                onDismiss: {
+                    openEditorAfterPhotos()
+                    showHabitRoute()
+                }
+            ) { today in
                 TodayPhotosView(model: today) { selection in
                     startAfterPhotos = selection
                 }
             }
             .sheet(
                 isPresented: $editorSheet.isPresented,
-                onDismiss: { [draft = editorSheet.target?.draft] in editorSheet.dismissed(draft, model: model) }
+                onDismiss: { [draft = editorSheet.target?.draft] in
+                    editorSheet.dismissed(draft, model: model)
+                    showHabitRoute()
+                }
             ) {
                 if let editor = editorSheet.target {
                     EditorView(draft: editor.draft, isNew: editor.isNew, services: model.editorServices()) {
@@ -77,8 +88,13 @@ struct JournalListView: View {
                 Text(EntryDeletion.message(outcome))
             }
         }
-        // The iPhone locked while the editor was open: its draft was saved (N1); open it again after the unlock.
-        .task { resumeEditor() }
+        // The iPhone locked while the editor was open: its draft was saved (N1); open it again after the unlock. A day
+        // asked for while the journal was locked opens after that editor closes.
+        .task {
+            resumeEditor()
+            showHabitRoute()
+        }
+        .onChange(of: model.habitRoute) { _, _ in showHabitRoute() }
         // The journal day changes at 05:00, not at midnight: check it now and then while the timeline is open.
         .task {
             while !Task.isCancelled {
@@ -109,11 +125,8 @@ struct JournalListView: View {
             .accessibilityIdentifier("journalHeader")
         }
         ToolbarItem(placement: .topBarTrailing) {
-            // The calendar comes with plan 2b-2.
-            Button {} label: { Image(systemName: "calendar") }
-                .disabled(true)
+            Button { path.append(.calendar) } label: { Image(systemName: "calendar") }
                 .accessibilityLabel("Calendar")
-                .accessibilityHint("Not available yet")
                 .accessibilityIdentifier("calendarButton")
         }
         ToolbarItem(placement: .topBarTrailing) {
@@ -186,8 +199,54 @@ struct JournalListView: View {
     }
 
     private func refreshToday() {
-        let day = EntryDay.journalDay(for: Date())
+        let day = model.journalDay()
         if day != today { today = day }
+        model.calendar?.refreshToday()
+    }
+
+    // MARK: Pages
+
+    @ViewBuilder private func destination(_ route: TimelineRoute) -> some View {
+        switch route {
+        case .entry(let id):
+            if let repository = model.repository {
+                EntryView(
+                    entryID: id, repository: repository, edit: { openEditor($0) }, deleted: { model.startSync() })
+            }
+        case .calendar:
+            if let calendar = model.calendar {
+                CalendarView(model: calendar, open: open, showDaysToFill: { path.append(.daysToFill) })
+            }
+        case .day(let day):
+            if let calendar = model.calendar {
+                DayEntriesView(day: day, model: calendar, moved: { model.startSync() })
+            }
+        case .daysToFill:
+            if let calendar = model.calendar {
+                DaysToFillView(model: calendar, open: { model.open(day: $0) }, showDay: { path.append(.day($0)) })
+            }
+        }
+    }
+
+    /// A calendar tap: the entry or the list of the day opens on top of the calendar; an empty day goes through the
+    /// app (`AppModel.open(day:)`), which opens Today's photos on it, then the editor.
+    private func open(_ route: JournalRoute) {
+        switch route {
+        case .newEntry(let day): model.open(day: day)
+        case .entry(let id): path.append(.entry(id))
+        case .day(let day): path.append(.day(day))
+        }
+    }
+
+    /// Shows the app's `habitRoute` once no sheet is up or still closing (else it waits for that sheet's `onDismiss`).
+    private func showHabitRoute() {
+        guard let route = model.habitRoute, addresses == nil, todayPhotos == nil, editorSheet.canOpen else { return }
+        model.clearRoute()
+        switch route {
+        case .newEntry(let day): newEntry(on: day)
+        case .entry(let id): if path.last != .entry(id) { path.append(.entry(id)) }
+        case .day(let day): if path.last != .day(day) { path.append(.day(day)) }
+        }
     }
 
     // MARK: Editor
@@ -204,10 +263,11 @@ struct JournalListView: View {
         editorSheet.open(entry, start: start, model: model)
     }
 
-    /// "+" opens Today's photos on the journal day first; Add or Skip opens the editor after it.
-    private func newEntry() {
+    /// "+" opens Today's photos on the journal day first; Add or Skip opens the editor after it, on the day the sheet
+    /// shows then.
+    private func newEntry(on day: String? = nil) {
         startAfterPhotos = nil
-        todayPhotos = model.makeTodayPhotosModel(day: EntryDay.journalDay(for: Date()), purpose: .newEntry)
+        todayPhotos = model.makeTodayPhotosModel(day: day ?? model.journalDay(), purpose: .newEntry)
     }
 
     private func openEditorAfterPhotos() {
@@ -223,7 +283,7 @@ struct JournalListView: View {
         Task {
             let outcome = await EntryDeletion.delete(shown, in: repository)
             if outcome == .deleted {
-                path.removeAll { $0 == shown.id }
+                path.removeAll { $0 == .entry(shown.id) }
                 model.startSync()
             } else {
                 deleteProblem = outcome

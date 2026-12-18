@@ -65,16 +65,36 @@ enum EntryDay {
         }
     }
 
-    /// "Tuesday, 16 December" for the timeline's header.
-    static func headerTitle(_ day: String) -> String {
+    /// "Tuesday, 16 December" for the timeline's header (in the iPhone's language unless `locale` is given).
+    static func headerTitle(_ day: String, locale: Locale = .current) -> String {
         guard let date = date(from: day) else { return day }
-        return date.formatted(.dateTime.weekday(.wide).day().month(.wide))
+        return date.formatted(.dateTime.weekday(.wide).day().month(.wide).locale(locale))
     }
 
-    /// "Tuesday, 16 December 2026" for the reading view.
-    static func longTitle(_ day: String) -> String {
+    /// "Tuesday, 16 December 2026" for the reading view and the calendar.
+    static func longTitle(_ day: String, locale: Locale = .current) -> String {
         guard let date = date(from: day) else { return day }
-        return date.formatted(.dateTime.weekday(.wide).day().month(.wide).year())
+        return date.formatted(.dateTime.weekday(.wide).day().month(.wide).year().locale(locale))
+    }
+
+    /// "Tuesday".
+    static func weekdayTitle(_ day: String, locale: Locale = .current) -> String {
+        guard let date = date(from: day) else { return day }
+        return date.formatted(.dateTime.weekday(.wide).locale(locale))
+    }
+
+    /// The date in the iPhone's abbreviated or long style: "16 Dec 2026", "16 December 2026".
+    static func dateTitle(_ day: String, style: Date.FormatStyle.DateStyle, locale: Locale = .current) -> String {
+        guard let date = date(from: day) else { return day }
+        return date.formatted(Date.FormatStyle(date: style, time: .omitted, locale: locale))
+    }
+
+    /// Today's journal day (`journalDay(for:)`) as a calendar day.
+    static func journalCalendarDay(for now: Date) -> CalendarDay {
+        guard let day = CalendarDay(journalDay(for: now)) else {
+            preconditionFailure("journalDay(for:) always gives yyyy-MM-dd")
+        }
+        return day
     }
 
     /// The time the entry was written ("18:42"), in its own time zone, when that moment fits its journal day: on that

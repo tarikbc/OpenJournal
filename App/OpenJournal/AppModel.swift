@@ -63,7 +63,7 @@ final class AppModel {
     @ObservationIgnored private(set) var draftSaveTask: Task<Void, Never>?
 
     @ObservationIgnored private let vault: KeyVault
-    @ObservationIgnored private let config: AppConfig
+    @ObservationIgnored private(set) var config: AppConfig
     @ObservationIgnored private let storeDirectory: URL
     @ObservationIgnored private let makeAPI: @Sendable (URL, String) -> any JournalAPI
     @ObservationIgnored private let endpoints: EndpointFactory
@@ -93,6 +93,16 @@ final class AppModel {
     @ObservationIgnored private var lockHold: BackgroundHold?
     /// The entry the editor had open when the journal locked: it opens again after the unlock.
     @ObservationIgnored private var resumeEntryID: UUID?
+    /// The calendar and the streaks. Made at unlock and dropped on lock, like the repository it reads.
+    private(set) var calendar: CalendarModel?
+    /// A journal day to open (`open(day:)`) that the timeline has not shown yet. It shows when no sheet is up.
+    private(set) var habitRoute: JournalRoute?
+    /// The day of `habitRoute`: the lock turns a route not yet shown back into a waiting day.
+    @ObservationIgnored private var habitRouteDay: String?
+    /// A day asked for while the journal was locked: it opens after the unlock.
+    @ObservationIgnored private var pendingDay: String?
+    /// The wall clock for journal days (today, a new entry's day, Today's photos, the calendar). `now` is the lock's.
+    @ObservationIgnored let currentDate: () -> Date
 
     init(
         vault: KeyVault,
@@ -109,9 +119,11 @@ final class AppModel {
         backgroundTime: (any BackgroundTime)? = nil,
         mediaSession: URLSession? = nil,
         now: @escaping () -> ContinuousClock.Instant = { ContinuousClock.now },
+        currentDate: @escaping () -> Date = Date.init,
         notificationCenter: NotificationCenter = .default
     ) {
         self.vault = vault
+        self.currentDate = currentDate
         self.config = config
         self.storeDirectory = storeDirectory
         self.makeAPI = makeAPI
@@ -229,7 +241,9 @@ final class AppModel {
                 return
             }
             self.repository = repository
+            calendar = CalendarModel(repository: repository, config: config, now: currentDate)
             screen = .journal
+            if let day = pendingDay { open(day: day) }
             startSync()
         } catch {
             lock.lock()
@@ -282,6 +296,11 @@ final class AppModel {
         resolveAgain = false
         repository?.close()
         repository = nil
+        calendar = nil
+        // A day not shown yet waits for the next unlock; its route is chosen again from the entries then.
+        if habitRoute != nil { pendingDay = habitRouteDay }
+        habitRoute = nil
+        habitRouteDay = nil
         // Decoded pictures go too. The files in Caches/thumbnails stay (protected while the iPhone is locked).
         thumbnails.clearMemory()
         videoPlayback.stopAll()
@@ -306,6 +325,7 @@ final class AppModel {
             if wasBackgrounded { network.advance() }
             lock.willEnterForeground()
             if lock.state == .locked, screen == .journal { lockNow() }
+            calendar?.refreshToday()
             if wasBackgrounded {
                 wasBackgrounded = false
                 if screen == .locked { unlockRequest += 1 }
@@ -410,10 +430,11 @@ final class AppModel {
 
     /// Makes the editor's draft (`entry` nil: a new entry, with the picks of Today's photos in `start`) and registers it
     /// as the open editor. Nil while the journal is locked.
-    func openEditor(entry: Entry?, start: TodaySelection? = nil, now: Date = Date()) -> EditorDraft? {
+    func openEditor(entry: Entry?, start: TodaySelection? = nil, now: Date? = nil) -> EditorDraft? {
         guard let repository, lock.state == .unlocked else { return nil }
         let draft = EditorDraft(
-            repository: repository, entry: entry, now: now, day: start?.day, media: start?.media ?? [],
+            repository: repository, entry: entry, now: now ?? currentDate(), day: start?.day,
+            media: start?.media ?? [],
             places: start?.places ?? [])
         editorOpened(draft)
         return draft
@@ -468,12 +489,42 @@ final class AppModel {
             makeTodayPhotos: { [unowned self] day in self.makeTodayPhotosModel(day: day, purpose: .addToEntry) })
     }
 
+    // MARK: Journal days
+
+    /// Today's journal day on `currentDate` (before 5 a.m., the day before).
+    func journalDay() -> String {
+        EntryDay.journalDay(for: currentDate())
+    }
+
+    /// Opens journal day `day` (a calendar tap, a day to fill): a new entry when it is empty, its entry, or the list of
+    /// its entries (`CalendarModel.route(for:entries:today:)`). The timeline shows `habitRoute` when no sheet is up.
+    /// While the journal is locked the day waits and opens after the unlock. A string that is not a day, or an empty
+    /// future day, opens nothing.
+    func open(day: String) {
+        guard let target = CalendarDay(day) else { return }
+        guard let repository, lock.state == .unlocked else {
+            pendingDay = target.text
+            return
+        }
+        pendingDay = nil
+        habitRoute = CalendarModel.route(for: target.text, entries: repository.entries, today: journalDay())
+        habitRouteDay = habitRoute == nil ? nil : target.text
+    }
+
+    /// The timeline showed `habitRoute`.
+    func clearRoute() {
+        habitRoute = nil
+        habitRouteDay = nil
+    }
+
     // MARK: Today's photos
 
     /// The Today's photos sheet for `day`, on this iPhone's library and Immich through the media layer (the selector's
     /// address, no URL cache). Without an Immich key it shows the iPhone's photos only.
     func makeTodayPhotosModel(day: String, purpose: TodayPhotosModel.Purpose) -> TodayPhotosModel {
-        TodayPhotosModel(day: day, purpose: purpose, library: library, immich: media?.endpoint, placeNames: placeNames)
+        TodayPhotosModel(
+            day: day, purpose: purpose, library: library, immich: media?.endpoint, placeNames: placeNames,
+            now: currentDate())
     }
 
     // MARK: Network
