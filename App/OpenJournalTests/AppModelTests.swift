@@ -162,6 +162,171 @@ struct AppModelTests {
         #expect(model.screen == .journal)
     }
 
+    /// An editor draft whose save never ends until the gate opens.
+    @MainActor private final class StuckDraft: OpenEditorDraft {
+        let entryID = UUID()
+        var editingIDs: Set<UUID> { [entryID] }
+        var hasUnsavedChanges = true
+        let gate = TestGate()
+        private(set) var saves = 0
+
+        func save() async throws {
+            saves += 1
+            await gate.wait()
+        }
+    }
+
+    @Test func deviceLockSavesOpenDraft() async throws {
+        let rig = try Rig()
+        let center = NotificationCenter()
+        let model = rig.model(notificationCenter: center)
+        await model.unlock()
+        await model.syncTask?.value
+        let repository = try #require(model.repository)
+
+        // A new entry in the editor: a title, text, a photo still on this iPhone and a place. Nothing is saved yet.
+        let draft = EditorDraft(repository: repository, entry: nil)
+        model.editorOpened(draft)
+        draft.title = "Night walk"
+        draft.text = "Typed just before the lock.\nSecond line."
+        let photo = PendingPhoto(
+            localIdentifier: "LOCK/L0/001", sha1Base64: ImmichFixtures.checksum(5), capturedAt: LibraryPhotosTests.noon,
+            pixelWidth: 4032, pixelHeight: 3024)
+        draft.media = [MediaRef(link: .pending(photo), type: .photo)]
+        let place = Place(name: "Square", latitude: -23.5573, longitude: -46.6834, source: .current)
+        draft.places = [place]
+        #expect(repository.entries.isEmpty)
+
+        // The iPhone locks: the lock waits for the draft's save, then locks.
+        model.scenePhase(.background)
+        center.post(name: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil)
+        let pending = try #require(model.pendingLock)
+        await pending.value
+        #expect(model.lock.state == .locked)
+        #expect(model.lock.key == nil)
+        #expect(model.repository == nil)
+        #expect(model.screen == .locked)
+
+        // After the unlock the whole draft is there, and the editor opens it again.
+        rig.clock.advance(5)
+        model.scenePhase(.active)
+        await model.unlock()
+        let entries = try #require(model.repository).entries
+        #expect(entries.count == 1)
+        let saved = try #require(entries.first)
+        #expect(saved.id == draft.entryID)
+        #expect(saved.title == "Night walk")
+        #expect(saved.body == "Typed just before the lock.\nSecond line.")
+        #expect(saved.media == draft.media)
+        #expect(saved.places == [place])
+        #expect(model.takeResumeEntryID() == saved.id)
+        #expect(model.takeResumeEntryID() == nil)
+        // The old editor is gone with the lock.
+        #expect(model.openDraft == nil)
+
+        // Nothing unsaved: the lock is at once.
+        let reopened = EditorDraft(repository: try #require(model.repository), entry: saved)
+        model.editorOpened(reopened)
+        center.post(name: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil)
+        #expect(model.pendingLock == nil)
+        #expect(model.lock.state == .locked)
+    }
+
+    @Test func deviceLockWaitsForTheDraftOnlyBriefly() async throws {
+        let rig = try Rig()
+        let center = NotificationCenter()
+        let model = rig.model(notificationCenter: center)
+        model.draftSaveTimeout = .milliseconds(100)
+        await model.unlock()
+        await model.syncTask?.value
+
+        // A save that does not end: the lock still comes after the timeout.
+        let stuck = StuckDraft()
+        model.editorOpened(stuck)
+        let started = ContinuousClock.now
+        center.post(name: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil)
+        #expect(model.lock.state == .unlocked)
+        // A second notice does not start a second wait.
+        center.post(name: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil)
+        await model.pendingLock?.value
+        #expect(stuck.saves == 1)
+        #expect(model.lock.state == .locked)
+        #expect(model.repository == nil)
+        #expect(started.duration(to: .now) < .seconds(2))
+        stuck.gate.open()
+
+        // A lock that comes another way during the wait wins, and the old wait never locks the next unlock.
+        await model.unlock()
+        let second = StuckDraft()
+        model.editorOpened(second)
+        center.post(name: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil)
+        let waiting = try #require(model.pendingLock)
+        model.lockNow()
+        #expect(model.pendingLock == nil)
+        await model.unlock()
+        await waiting.value
+        #expect(model.lock.state == .unlocked)
+        #expect(model.screen == .journal)
+        second.gate.open()
+    }
+
+    @Test func resolverWaitsForTheEditorToClose() async throws {
+        var rig = try Rig()
+        let sha1 = ImmichFixtures.checksum(8)
+        let assetId = UUID().uuidString.lowercased()
+        let asset = ImmichFixtures.json(id: assetId, checksum: sha1, takenAt: LibraryPhotosTests.noon)
+        let found = try JSONSerialization.data(withJSONObject: ["assets": ["items": [asset], "nextCursor": NSNull()]])
+        let host = StubURLProtocol.add { request in
+            guard request.httpMethod == "POST", request.url?.path == "/api/search/metadata" else {
+                return StubReply(status: 404)
+            }
+            return StubReply(status: 200, body: found)
+        }
+        rig.config.immichURL = URL(string: "https://\(host)")
+        let folder = TemporaryFolder()
+        defer { folder.cleanUp() }
+        let api = rig.api
+        let model = AppModel(
+            vault: rig.vault, config: rig.config, storeDirectory: rig.directory, makeAPI: { _, _ in api },
+            library: LibraryPhotos(
+                library: FakePhotoLibrary(access: .denied), cacheFile: folder.url.appendingPathComponent("c.json")),
+            mediaSession: StubURLProtocol.session(), now: { rig.clock.instant }, notificationCenter: NotificationCenter())
+        await model.unlock()
+        await model.syncTask?.value
+        await model.resolveTask?.value
+        let repository = try #require(model.repository)
+        let photo = PendingPhoto(
+            localIdentifier: "EDIT/L0/001", sha1Base64: sha1, capturedAt: LibraryPhotosTests.noon, pixelWidth: 4032,
+            pixelHeight: 3024)
+        var entry = draft("Lunch")
+        entry.media = [MediaRef(link: .pending(photo), type: .photo)]
+        entry = try await repository.save(entry, original: nil)
+
+        // The entry is open in the editor: a run leaves it alone.
+        let editor = EditorDraft(repository: repository, entry: entry)
+        model.editorOpened(editor)
+        #expect(model.isOpenInEditor(entry.id))
+        model.resolvePending()
+        await model.resolveTask?.value
+        #expect(repository.entries == [entry])
+        #expect(StubURLProtocol.requests(host).isEmpty)
+
+        // The editor saves an edit: no copy.
+        editor.text = "Lunch with Ana"
+        #expect(await editor.finish() == .saved)
+        #expect(repository.entries.count == 1)
+
+        // The editor closes: a run links the photo, on top of the edit.
+        model.editorClosed(editor)
+        #expect(!model.isOpenInEditor(entry.id))
+        let run = try #require(model.resolveTask)
+        await run.value
+        #expect(repository.entries.count == 1)
+        #expect(repository.entries.first?.body == "Lunch with Ana")
+        #expect(repository.entries.first?.media == [MediaRef(link: .immich(assetId: assetId), type: .photo)])
+        #expect(repository.entries.first?.conflictOf == nil)
+    }
+
     @Test func placeNamesClearedOnLockAndTodayOpensOnTheDay() async throws {
         let rig = try Rig()
         let center = NotificationCenter()

@@ -73,7 +73,8 @@ enum ImmichMatch {
 /// that reached the store meanwhile is never overwritten: the save becomes a copy and both versions stay.
 ///
 /// An entry whose server revision this app cannot read (`JournalRepository.hasUnreadableRevision`) is skipped: its
-/// save could only make a copy. It only ever changes a link from pending to `.immich(assetId:)`, on a confirmed match,
+/// save could only make a copy. An entry open in the editor (`isOpen`) is skipped too, so the editor's next save never
+/// becomes a copy; it is linked on a later run. It only ever changes a link from pending to `.immich(assetId:)`, on a confirmed match,
 /// and keeps the type and the caption. It never removes a link. Immich offline: it changes nothing (the next sync tries again). Nothing here logs
 /// identifiers, checksums or entry content.
 @MainActor
@@ -91,6 +92,8 @@ struct PendingResolver {
         var immichOffline = false
         /// Entries with pending links left alone: the server holds a revision of them that this app cannot read.
         var skipped = 0
+        /// Entries with pending links left alone because they are open in the editor (a later run links them).
+        var open = 0
     }
 
     let search: any ImmichAssetSearch
@@ -98,6 +101,9 @@ struct PendingResolver {
     var library: LibraryPhotos?
     /// The second zone for a photo's local day, after the entry's.
     var timeZone: TimeZone = .current
+    /// True for an entry open in the editor now. Such an entry is left alone: a save here would make the editor's next
+    /// save a conflict copy. The app runs the resolver again after the editor closes.
+    var isOpen: @MainActor (UUID) -> Bool = { _ in false }
 
     private struct Wanted {
         var type: MediaType
@@ -118,6 +124,10 @@ struct PendingResolver {
         var wanted: [PendingPhoto: Wanted] = [:]
         var entryIDs: [UUID] = []
         for entry in withPending {
+            if isOpen(entry.id) {
+                report.open += 1
+                continue
+            }
             if await repository.hasUnreadableRevision(entry.id) {
                 report.skipped += 1
                 continue
@@ -175,6 +185,11 @@ struct PendingResolver {
             // A pull during this run may have marked it.
             if await repository.hasUnreadableRevision(id) {
                 report.skipped += 1
+                continue
+            }
+            // The editor may have opened it during this run. Checked right before the save, with no wait between.
+            if isOpen(id) {
+                report.open += 1
                 continue
             }
             guard !repository.isClosed,

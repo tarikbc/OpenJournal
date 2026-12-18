@@ -130,7 +130,8 @@ struct TodayPhotosModelTests {
         let model = rig.model(now: Self.local("2026-12-18", 3))
         await model.load()
         #expect(model.cells.map(\.id) == ["immich/\(ids[1])", "immich/\(ids[2])"])
-        #expect(rig.search?.dayCalls == ["2026-12-17", "2026-12-18"])
+        // The two day searches run at the same time, so they can start in either order.
+        #expect(rig.search?.dayCalls.sorted() == ["2026-12-17", "2026-12-18"])
         #expect(!model.immichOffline)
     }
 

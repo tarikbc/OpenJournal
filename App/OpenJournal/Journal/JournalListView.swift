@@ -57,15 +57,24 @@ struct JournalListView: View {
             }
             .sheet(item: $editor) { target in
                 if let repository = model.repository {
-                    SimpleEditorView(
+                    EditorView(
                         repository: repository, entry: target.entry, start: target.start,
-                        makeTodayPhotos: { model.makeTodayPhotosModel(day: $0, purpose: .addToEntry) }
+                        services: model.editorServices()
                     ) {
                         model.startSync()
                     }
                 }
             }
         }
+        // The iPhone locked while the editor was open: its draft was saved (N1); open it again after the unlock.
+        .task { resumeEditor() }
+    }
+
+    private func resumeEditor() {
+        guard let id = model.takeResumeEntryID(),
+            let entry = model.repository?.entries.first(where: { $0.id == id })
+        else { return }
+        editor = EditorTarget(entry: entry)
     }
 
     /// "+" opens Today's photos on the journal day first; Add or Skip opens the editor after it.

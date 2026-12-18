@@ -327,4 +327,52 @@ struct PendingResolverTests {
         try await reopened.load()
         #expect(reopened.entries == [entry])
     }
+
+    @Test func entryOpenInTheEditorIsLeftAlone() async throws {
+        let journal = try TestJournal()
+        defer { journal.cleanUp() }
+        let repository = journal.repository
+        let photo = Self.photo("OPEN/L0/001", sha1: ImmichFixtures.checksum(3))
+        let assetId = UUID().uuidString.lowercased()
+        let opened = Flag(false)
+        let search = FakeImmichSearch(
+            assets: [ImmichFixtures.asset(id: assetId, checksum: photo.sha1Base64, takenAt: Self.noon)],
+            duringChecksumSearch: { opened.value = true })
+        let entry = try await repository.save(
+            Self.entry("Walk", media: [MediaRef(link: .pending(photo), type: .photo)]), original: nil)
+        let draft = EditorDraft(repository: repository, entry: entry)
+        let open = Flag(true)
+        let resolver = PendingResolver(
+            search: search, library: nil, timeZone: .gmt, isOpen: { open.value && draft.editingIDs.contains($0) })
+
+        // Open in the editor, with an edit not saved yet: no change, and Immich is not asked.
+        draft.text = "Walk in the park"
+        let skipped = await resolver.resolve(in: repository)
+        #expect(skipped == .init(pending: 1, open: 1))
+        #expect(search.checksumCalls.isEmpty)
+        #expect(repository.entries == [entry])
+        // So the editor's save is not a copy.
+        #expect(await draft.finish() == .saved)
+        #expect(repository.entries.count == 1)
+        #expect(repository.entries.first?.conflictOf == nil)
+        #expect(repository.entries.first?.body == "Walk in the park")
+
+        // Opened while Immich is asked: checked again right before the save.
+        open.value = false
+        let lateOpen = PendingResolver(
+            search: search, library: nil, timeZone: .gmt,
+            isOpen: { opened.value && draft.editingIDs.contains($0) })
+        let late = await lateOpen.resolve(in: repository)
+        #expect(late.open == 1)
+        #expect(late.saved == 0)
+        #expect(repository.entries.first?.media == entry.media)
+
+        // After the editor closes: linked in place, the edit kept, no copy.
+        opened.value = false
+        let linked = await resolver.resolve(in: repository)
+        #expect(linked == .init(pending: 1, resolved: 1, saved: 1, copies: 0))
+        #expect(repository.entries.count == 1)
+        #expect(repository.entries.first?.media == [MediaRef(link: .immich(assetId: assetId), type: .photo)])
+        #expect(repository.entries.first?.body == "Walk in the park")
+    }
 }

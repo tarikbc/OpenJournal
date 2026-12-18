@@ -41,8 +41,8 @@ actor InMemoryJournalAPI: JournalAPI {
 }
 
 extension AppModel {
-    /// A set-up app with a generated key and fake settings, in memory, for UI tests. Its photo library, Immich and place
-    /// names are the demo ones (`DemoPhotos`): no Photos access prompt and no network.
+    /// A set-up app with a generated key and fake settings, in memory, for UI tests. Its photo library, Immich, place
+    /// names, place search and location are the demo ones (`DemoPhotos`): no Photos or location prompt and no network.
     static func uitestMemory() -> AppModel {
         let vault = MemoryVault()
         try? vault.storeJournalKey(.generate())
@@ -64,7 +64,8 @@ extension AppModel {
                 .appendingPathComponent("oj-uitest-checksums-\(UUID().uuidString).json"))
         return AppModel(
             vault: vault, config: config, storeDirectory: directory, makeAPI: { _, _ in api }, thumbnails: thumbnails,
-            library: library, placeNames: PlaceNames(naming: DemoPlaceNaming()), mediaSession: DemoImmich.session())
+            library: library, placeNames: PlaceNames(naming: DemoPlaceNaming()), placeSearch: DemoPlaceSearch(),
+            location: DemoLocation(), mediaSession: DemoImmich.session())
     }
 }
 #endif

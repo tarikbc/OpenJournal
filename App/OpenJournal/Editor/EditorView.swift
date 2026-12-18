@@ -1,0 +1,569 @@
+import OpenJournalCore
+import PhotosUI
+import SwiftUI
+import UIKit
+
+/// What the editor uses besides the repository: the photo library and Immich (through the media layer), place search
+/// and names, this iPhone's location, Today's photos, and the app's open-editor registration (`AppModel`).
+@MainActor
+struct EditorServices {
+    var library: LibraryPhotos?
+    /// Immich's checksum search (`ImmichMedia.endpoint`): a library photo that Immich has becomes an Immich link.
+    var immichSearch: (any ImmichAssetSearch)?
+    /// Immich's asset info (`ImmichMedia.endpoint`): the points of the entry's Immich photos for the Place sheet.
+    var immichLookup: (any ImmichAssetLookup)?
+    var placeNames: PlaceNames?
+    var placeSearch: any PlaceSearching
+    var location: any CurrentLocating
+    /// Makes the Today's photos model for a day; nil hides the button.
+    var makeTodayPhotos: ((String) -> TodayPhotosModel)?
+    /// The editor opened or closed: the app saves an open draft before the device lock, and the pending-link resolver
+    /// leaves its entry alone.
+    var opened: (any OpenEditorDraft) -> Void = { _ in }
+    var closed: (any OpenEditorDraft) -> Void = { _ in }
+}
+
+/// The editor (screen 3): Cancel, the journal day, Done; the photos and videos in a row (tap to view, drag or the
+/// context menu to reorder, remove); the title; the places; the Markdown text; the note "Encrypted on this iPhone";
+/// and a floating glass toolbar: Today's photos, the photo library, Place, and Text style.
+struct EditorView: View {
+    let isNew: Bool
+    let services: EditorServices
+    let onSaved: () -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.openURL) private var openURL
+    @State private var draft: EditorDraft
+    @State private var selection: TextSelection?
+    @State private var saveFailed = false
+    @State private var confirmDiscard = false
+    @State private var showDayPicker = false
+    @State private var todayPhotos: TodayPhotosModel?
+    @State private var placePicker: PlacePickerModel?
+    @State private var pickerItems: [PhotosPickerItem] = []
+    @State private var libraryProblem: LibraryAddResult?
+    @State private var viewer: ViewerTarget?
+    @FocusState private var focus: Field?
+
+    private enum Field: Hashable { case title, body }
+
+    private struct ViewerTarget: Identifiable {
+        let id = UUID()
+        let media: [MediaRef]
+        let index: Int
+    }
+
+    /// `start`: the picks of Today's photos for a new entry (its day, photos and places).
+    init(
+        repository: JournalRepository, entry: Entry?, start: TodaySelection? = nil, services: EditorServices,
+        now: Date = Date(), onSaved: @escaping () -> Void
+    ) {
+        isNew = entry == nil
+        self.services = services
+        self.onSaved = onSaved
+        _draft = State(
+            initialValue: EditorDraft(
+                repository: repository, entry: entry, now: now, day: start?.day, media: start?.media ?? [],
+                places: start?.places ?? []))
+    }
+
+    var body: some View {
+        @Bindable var draft = draft
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 0) {
+                if !draft.media.isEmpty || draft.addingFromLibrary > 0 {
+                    mediaRow
+                        .padding(.top, 12)
+                }
+                TextField("Title", text: $draft.title)
+                    .font(.title.bold())
+                    .focused($focus, equals: .title)
+                    .submitLabel(.next)
+                    .onSubmit { focus = .body }
+                    .padding(.horizontal, 20)
+                    .padding(.top, 16)
+                    .accessibilityIdentifier("entryTitleField")
+                if !draft.places.isEmpty {
+                    placeChips
+                        .padding(.top, 10)
+                }
+                TextEditor(text: $draft.text, selection: $selection)
+                    .font(.body)
+                    .scrollContentBackground(.hidden)
+                    .scrollDismissesKeyboard(.interactively)
+                    .focused($focus, equals: .body)
+                    .overlay(alignment: .topLeading) {
+                        if draft.text.isEmpty {
+                            Text("Start writing…")
+                                .foregroundStyle(.tertiary)
+                                .padding(.top, 8)
+                                .padding(.leading, 5)
+                                .allowsHitTesting(false)
+                                .accessibilityHidden(true)
+                        }
+                    }
+                    .padding(.horizontal, 15)
+                    .padding(.top, 8)
+                    .accessibilityLabel("Entry text")
+                    .accessibilityIdentifier("entryBodyEditor")
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .background(Color(.systemBackground))
+            .safeAreaBar(edge: .bottom) { bottomBar }
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { topBar }
+            .animation(.snappy, value: focus == .body)
+            .animation(.snappy, value: draft.media)
+            .sheet(item: $todayPhotos) { model in
+                TodayPhotosView(model: model) { selection in
+                    draft.add(media: selection.media, places: selection.places)
+                }
+            }
+            .sheet(item: $placePicker) { model in
+                PlacePickerView(model: model) { place in draft.addPlace(place) }
+            }
+            .fullScreenCover(item: $viewer) { target in
+                MediaViewer(media: target.media, selection: target.index)
+            }
+            .alert("Could not save", isPresented: $saveFailed) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text("Your text is still here. Try again.")
+            }
+            .alert(libraryProblemTitle, isPresented: libraryProblemBinding, presenting: libraryProblem) { problem in
+                if problem.noAccess {
+                    Button("Open Settings") {
+                        if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+                    }
+                } else if problem.limited {
+                    Button("Choose more photos") { Task { await LimitedLibraryPicker.present() } }
+                }
+                Button("OK", role: .cancel) {}
+            } message: { problem in
+                Text(Self.libraryProblemMessage(problem))
+            }
+            .onChange(of: pickerItems) { _, items in addPicked(items) }
+        }
+        // A swipe down must never drop typed text.
+        .interactiveDismissDisabled(draft.hasUnsavedChanges)
+        .onChange(of: scenePhase) { _, phase in
+            Task { await draft.appPhaseChanged(phase) }
+        }
+        .onAppear { services.opened(draft) }
+        .onDisappear { services.closed(draft) }
+    }
+
+    // MARK: Top bar
+
+    @ToolbarContentBuilder private var topBar: some ToolbarContent {
+        ToolbarItem(placement: .cancellationAction) {
+            Button { cancel() } label: { Image(systemName: "xmark") }
+                .accessibilityLabel("Cancel")
+                .accessibilityIdentifier("cancelButton")
+                .confirmationDialog("Discard changes?", isPresented: $confirmDiscard, titleVisibility: .visible) {
+                    Button("Discard", role: .destructive) { dismiss() }
+                    Button("Keep editing", role: .cancel) {}
+                }
+        }
+        ToolbarItem(placement: .principal) {
+            Button { showDayPicker = true } label: {
+                HStack(spacing: 6) {
+                    Text(Self.dayTitle(draft.day))
+                    Image(systemName: "chevron.down")
+                        .font(.caption.weight(.bold))
+                }
+                .font(.subheadline.weight(.semibold))
+                .padding(.horizontal, 4)
+            }
+            .buttonStyle(.glass)
+            .accessibilityLabel("Entry day, \(Self.dayLongTitle(draft.day))")
+            .accessibilityHint("Changes the day of this entry")
+            .accessibilityIdentifier("entryDayButton")
+            .popover(isPresented: $showDayPicker) { dayPicker }
+        }
+        ToolbarItem(placement: .confirmationAction) {
+            Button { done() } label: { Image(systemName: "checkmark") }
+                .buttonStyle(.glassProminent)
+                .disabled(!draft.canFinish)
+                .accessibilityLabel("Done")
+                .accessibilityIdentifier("doneButton")
+        }
+    }
+
+    /// Any past journal day; the future is not offered.
+    private var dayPicker: some View {
+        DatePicker(
+            "Day",
+            selection: Binding(
+                get: { draft.day },
+                set: { date in
+                    draft.pickDay(date)
+                    showDayPicker = false
+                }),
+            in: ...Self.endOfDay(draft.latestDate), displayedComponents: .date
+        )
+        .datePickerStyle(.graphical)
+        .labelsHidden()
+        // The toolbar draws its items in one color; the calendar shows the app's accent.
+        .tint(Color("AccentColor"))
+        .padding()
+        .frame(minWidth: 320)
+        .presentationCompactAdaptation(.popover)
+        .accessibilityIdentifier("entryDayPicker")
+    }
+
+    static func endOfDay(_ date: Date) -> Date {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .current
+        return calendar.date(bySettingHour: 23, minute: 59, second: 59, of: date) ?? date
+    }
+
+    /// "Tue, 16 Dec" (in the iPhone's language).
+    static func dayTitle(_ date: Date) -> String {
+        date.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated))
+    }
+
+    static func dayLongTitle(_ date: Date) -> String {
+        date.formatted(.dateTime.weekday(.wide).day().month(.wide).year())
+    }
+
+    // MARK: Media row
+
+    /// Smaller while typing in the text, so more of the text shows above the keyboard.
+    private var tileSide: CGFloat { focus == .body ? 56 : 112 }
+
+    private var mediaRow: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(Array(draft.media.enumerated()), id: \.element.link) { index, ref in
+                    mediaTile(ref, index: index)
+                }
+                if draft.addingFromLibrary > 0 {
+                    ProgressView()
+                        .frame(width: tileSide, height: tileSide)
+                        .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: 8, style: .continuous))
+                        .accessibilityLabel("Adding photos")
+                }
+            }
+            .padding(.horizontal, 16)
+        }
+        .scrollClipDisabled()
+        .frame(height: tileSide)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(Self.summary(media: draft.media, places: []))
+        .accessibilityIdentifier("editorMediaRow")
+    }
+
+    private func mediaTile(_ ref: MediaRef, index: Int) -> some View {
+        let count = draft.media.count
+        let shape = Self.tileShape(index: index, count: count, side: tileSide)
+        let compact = focus == .body
+        return MediaImageView(ref: ref, size: .thumbnail)
+            .frame(width: tileSide, height: tileSide)
+            .clipShape(shape)
+            .overlay(alignment: .bottomLeading) {
+                if let badge = Self.badge(ref, compact: compact) {
+                    HStack(spacing: 3) {
+                        if ref.type == .video { Image(systemName: "play.fill").font(.system(size: 8)) }
+                        if !badge.isEmpty { Text(badge) }
+                    }
+                    .font(.caption2.weight(.semibold))
+                    .lineLimit(1)
+                    .foregroundStyle(Color.black.opacity(0.85))
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Color.white.opacity(0.72), in: .capsule)
+                    .padding(compact ? 3 : 6)
+                }
+            }
+            .overlay(alignment: .topTrailing) {
+                Button {
+                    draft.removeMedia(ref.link)
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: compact ? 8 : 11, weight: .bold))
+                        .foregroundStyle(Color.black.opacity(0.85))
+                        .frame(width: compact ? 20 : 28, height: compact ? 20 : 28)
+                        .glassEffect(.regular.tint(.white.opacity(0.4)).interactive(), in: .circle)
+                }
+                .buttonStyle(.plain)
+                .padding(compact ? 3 : 6)
+            }
+            .contentShape(shape)
+            .onTapGesture { viewer = ViewerTarget(media: draft.media, index: index) }
+            .contextMenu {
+                Button { draft.moveMedia(ref.link, by: -1) } label: { Label("Move Left", systemImage: "arrow.left") }
+                    .disabled(!draft.canMoveMedia(ref.link, by: -1))
+                Button { draft.moveMedia(ref.link, by: 1) } label: { Label("Move Right", systemImage: "arrow.right") }
+                    .disabled(!draft.canMoveMedia(ref.link, by: 1))
+                Button(role: .destructive) { draft.removeMedia(ref.link) } label: {
+                    Label("Remove", systemImage: "trash")
+                }
+            }
+            .draggable(draft.dragToken(for: ref.link)) {
+                MediaImageView(ref: ref, size: .thumbnail)
+                    .frame(width: 72, height: 72)
+                    .clipShape(.rect(cornerRadius: 12, style: .continuous))
+            }
+            .dropDestination(for: String.self) { tokens, _ in
+                guard let token = tokens.first, let link = draft.link(forDragToken: token) else { return }
+                draft.moveMedia(link, to: ref.link)
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Self.tileLabel(ref, index: index, count: count))
+            .accessibilityAddTraits(.isButton)
+            .accessibilityHint("Opens it full screen")
+            .accessibilityAction(named: "Remove") { draft.removeMedia(ref.link) }
+            .accessibilityAction(named: "Move left") { draft.moveMedia(ref.link, by: -1) }
+            .accessibilityAction(named: "Move right") { draft.moveMedia(ref.link, by: 1) }
+            .accessibilityIdentifier("editorMediaTile")
+    }
+
+    /// The row's outer corners are round like a card; the inner ones are small.
+    static func tileShape(index: Int, count: Int, side: CGFloat) -> UnevenRoundedRectangle {
+        let big = (side * 0.23).rounded()
+        let small = (side * 0.07).rounded()
+        let first = index == 0
+        let last = index == count - 1
+        return UnevenRoundedRectangle(
+            topLeadingRadius: first ? big : small, bottomLeadingRadius: first ? big : small,
+            bottomTrailingRadius: last ? big : small, topTrailingRadius: last ? big : small, style: .continuous)
+    }
+
+    /// "On iPhone" for a photo still only on this iPhone, an empty badge (the play symbol) for a video; nil otherwise.
+    static func badge(_ ref: MediaRef, compact: Bool) -> String? {
+        if case .pending = ref.link { return compact ? nil : MediaImageModel.onIPhoneText }
+        return ref.type == .video ? "" : nil
+    }
+
+    static func tileLabel(_ ref: MediaRef, index: Int, count: Int) -> String {
+        let kind =
+            switch ref.type {
+            case .photo: "Photo"
+            case .video: "Video"
+            case .livePhoto: "Live Photo"
+            }
+        var parts = ["\(kind) \(index + 1) of \(count)"]
+        if case .pending = ref.link { parts.append("still on this iPhone") }
+        return parts.joined(separator: ", ")
+    }
+
+    /// "3 photos · 1 video · 1 place".
+    static func summary(media: [MediaRef], places: [Place]) -> String {
+        let videos = media.filter { $0.type == .video }.count
+        let photos = media.count - videos
+        return [
+            photos > 0 ? TodayPhotosModel.plural(photos, "photo") : nil,
+            videos > 0 ? TodayPhotosModel.plural(videos, "video") : nil,
+            places.isEmpty ? nil : TodayPhotosModel.plural(places.count, "place"),
+        ].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    // MARK: Places
+
+    private var placeChips: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(draft.places, id: \.self) { place in
+                    HStack(spacing: 6) {
+                        Image(systemName: "mappin.and.ellipse")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(Color.accentColor)
+                        Text(place.name)
+                            .font(.subheadline.weight(.semibold))
+                            .lineLimit(1)
+                        Button { draft.removePlace(place) } label: {
+                            Image(systemName: "xmark")
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 22, height: 22)
+                                .contentShape(.circle)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Remove place \(place.name)")
+                    }
+                    .padding(.leading, 12)
+                    .padding(.trailing, 6)
+                    .padding(.vertical, 5)
+                    .background(Color(.secondarySystemBackground), in: .capsule)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("editorPlaceChip")
+                }
+            }
+            .padding(.horizontal, 20)
+        }
+        .scrollClipDisabled()
+    }
+
+    // MARK: Bottom bar
+
+    private var bottomBar: some View {
+        VStack(spacing: 10) {
+            if focus == nil {
+                Label("Encrypted on this iPhone. Syncs when online.", systemImage: "lock")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 20)
+                    .accessibilityIdentifier("editorEncryptedNote")
+            }
+            toolbar
+        }
+        .padding(.bottom, 6)
+    }
+
+    private var toolbar: some View {
+        GlassEffectContainer {
+            HStack(spacing: 4) {
+                if let makeTodayPhotos = services.makeTodayPhotos {
+                    Button {
+                        todayPhotos = makeTodayPhotos(EntryDay.string(from: draft.day))
+                    } label: {
+                        ToolIcon(systemImage: "sun.max")
+                            .foregroundStyle(Color.accentColor)
+                            .background(Color.accentColor.opacity(0.14), in: .circle)
+                    }
+                    .accessibilityLabel("Today's photos")
+                    .accessibilityIdentifier("editorTodayPhotosButton")
+                }
+                if services.library != nil {
+                    PhotosPicker(
+                        selection: $pickerItems, maxSelectionCount: 30, selectionBehavior: .ordered,
+                        matching: .any(of: [.images, .videos, .livePhotos]), preferredItemEncoding: .current,
+                        photoLibrary: .shared()
+                    ) {
+                        ToolIcon(systemImage: "photo.on.rectangle")
+                    }
+                    .accessibilityLabel("Photo library")
+                    .accessibilityIdentifier("editorPhotoLibraryButton")
+                }
+                Button { openPlacePicker() } label: { ToolIcon(systemImage: "mappin.and.ellipse") }
+                    .accessibilityLabel("Add place")
+                    .accessibilityIdentifier("editorPlaceButton")
+                Menu {
+                    ForEach(TextStyle.allCases, id: \.self) { style in
+                        Toggle(isOn: styleBinding(style)) {
+                            Label(style.title, systemImage: style.systemImage)
+                        }
+                        .accessibilityIdentifier("textStyle-\(style.rawValue)")
+                    }
+                } label: {
+                    ToolIcon(systemImage: "textformat")
+                }
+                .menuOrder(.fixed)
+                .accessibilityLabel("Text style")
+                .accessibilityIdentifier("editorTextStyleButton")
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.primary)
+            .padding(4)
+            .glassEffect(.regular.interactive(), in: .capsule)
+        }
+    }
+
+
+    // MARK: Text style
+
+    private var selectedRange: Range<String.Index>? {
+        switch selection?.indices {
+        case .selection(let range):
+            return range
+        case .multiSelection(let set):
+            guard let first = set.ranges.first, let last = set.ranges.last else { return nil }
+            return first.lowerBound..<last.upperBound
+        case .none:
+            return nil
+        @unknown default:
+            return nil
+        }
+    }
+
+    /// On when the selected words (or the cursor's lines, for List) have the style; a change adds or removes its
+    /// Markdown.
+    private func styleBinding(_ style: TextStyle) -> Binding<Bool> {
+        Binding(
+            get: { draft.isActive(style, selection: selectedRange) },
+            set: { _ in
+                let range = draft.toggle(style, selection: selectedRange)
+                selection = TextSelection(range: range)
+                focus = .body
+            })
+    }
+
+    // MARK: Actions
+
+    private func openPlacePicker() {
+        placePicker = PlacePickerModel(
+            media: draft.media, chosen: draft.places, search: services.placeSearch, location: services.location,
+            placeNames: services.placeNames,
+            photoPoints: PhotoPoints(library: services.library, immich: services.immichLookup))
+    }
+
+    private func addPicked(_ items: [PhotosPickerItem]) {
+        guard !items.isEmpty else { return }
+        pickerItems = []
+        let identifiers = items.compactMap(\.itemIdentifier)
+        let unreadable = items.count - identifiers.count
+        guard let library = services.library else { return }
+        let immich = services.immichSearch
+        Task {
+            var result = await draft.addFromLibrary(identifiers, library: library, immich: immich)
+            result.failed += unreadable
+            if result.failed > 0 { libraryProblem = result }
+        }
+    }
+
+    private var libraryProblemBinding: Binding<Bool> {
+        Binding(get: { libraryProblem != nil }, set: { if !$0 { libraryProblem = nil } })
+    }
+
+    private var libraryProblemTitle: String {
+        guard let problem = libraryProblem else { return "" }
+        if problem.noAccess { return "OpenJournal cannot read your photos" }
+        return problem.failed == 1 ? "Could not add 1 photo" : "Could not add \(problem.failed) photos"
+    }
+
+    static func libraryProblemMessage(_ problem: LibraryAddResult) -> String {
+        if problem.noAccess {
+            return "Allow access to Photos in Settings to add photos from the library. OpenJournal never uploads them."
+        }
+        if problem.limited {
+            return "OpenJournal sees only the photos you chose. Choose more photos, then add them again."
+        }
+        return "They could not be read on this iPhone. Try again."
+    }
+
+    private func cancel() {
+        switch draft.cancel() {
+        case .close: dismiss()
+        case .askToDiscard: confirmDiscard = true
+        }
+    }
+
+    private func done() {
+        Task {
+            switch await draft.finish() {
+            case .saved:
+                dismiss()
+                onSaved()
+            case .failed:
+                saveFailed = true
+            case .ignored:
+                break
+            }
+        }
+    }
+}
+
+/// A round button face of the editor's toolbar.
+private struct ToolIcon: View {
+    let systemImage: String
+
+    var body: some View {
+        Image(systemName: systemImage)
+            .font(.title3)
+            .frame(width: 52, height: 52)
+            .contentShape(.circle)
+    }
+}

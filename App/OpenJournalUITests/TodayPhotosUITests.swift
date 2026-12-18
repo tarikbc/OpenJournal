@@ -33,10 +33,13 @@ final class TodayPhotosUITests: XCTestCase {
         XCTAssertEqual(finish.label, "Add 2 photos and 1 place")
         finish.tap()
 
-        // The editor has them, and Done saves them inside the entry.
-        let summary = app.staticTexts["editorMediaSummary"]
-        XCTAssertTrue(summary.waitForExistence(timeout: 10))
-        XCTAssertEqual(summary.label, "2 photos · 1 place")
+        // The editor has them in the order picked, and Done saves them inside the entry.
+        let tiles = app.descendants(matching: .any).matching(identifier: "editorMediaTile")
+        XCTAssertTrue(tiles.element(boundBy: 0).waitForExistence(timeout: 10))
+        XCTAssertEqual(tiles.count, 2)
+        XCTAssertEqual(tiles.element(boundBy: 0).label, "Photo 1 of 2, still on this iPhone")
+        XCTAssertEqual(tiles.element(boundBy: 1).label, "Photo 2 of 2")
+        XCTAssertTrue(app.buttons["Remove place Pinheiros market"].exists)
         let titleField = app.textFields["entryTitleField"]
         titleField.tap()
         titleField.typeText("Market day")
@@ -45,8 +48,9 @@ final class TodayPhotosUITests: XCTestCase {
         let row = app.staticTexts["Market day"]
         XCTAssertTrue(row.waitForExistence(timeout: 10))
         row.tap()
-        XCTAssertTrue(app.staticTexts["editorMediaSummary"].waitForExistence(timeout: 10))
-        XCTAssertEqual(app.staticTexts["editorMediaSummary"].label, "2 photos · 1 place")
+        XCTAssertTrue(tiles.element(boundBy: 0).waitForExistence(timeout: 10))
+        XCTAssertEqual(tiles.count, 2)
+        XCTAssertTrue(app.buttons["Remove place Pinheiros market"].exists)
 
         // From the editor: Today's photos opens on the entry's day and adds after the entry's photos.
         app.buttons["editorTodayPhotosButton"].tap()
@@ -59,6 +63,8 @@ final class TodayPhotosUITests: XCTestCase {
         more.tap()
         XCTAssertEqual(add.label, "Add 1 photo")
         add.tap()
-        XCTAssertTrue(app.staticTexts["3 photos · 1 place"].waitForExistence(timeout: 10))
+        XCTAssertTrue(tiles.element(boundBy: 2).waitForExistence(timeout: 10))
+        XCTAssertEqual(tiles.count, 3)
+        XCTAssertEqual(tiles.element(boundBy: 2).label, "Photo 3 of 3, still on this iPhone")
     }
 }

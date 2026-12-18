@@ -400,10 +400,16 @@ actor LibraryPhotos: PendingPhotoLoading {
     /// link. Immich offline or not set: a pending link (`PendingResolver` links it later).
     func mediaRef(for asset: LibraryAsset, immich: (any ImmichAssetSearch)?) async throws -> MediaRef {
         let photo = try await pendingPhoto(for: asset)
-        if let immich, let found = try? await immich.assets(withChecksums: [photo.sha1Base64])[photo.sha1Base64],
-            ImmichMedia.isAssetId(found.id)
-        {
-            return MediaRef(link: .immich(assetId: found.id), type: asset.type)
+        if let immich {
+            // Immich that does not answer within `immichDeadline` gives a pending link; the resolver links it later.
+            let sha1 = photo.sha1Base64
+            let search = Task { (try? await immich.assets(withChecksums: [sha1]))?[sha1] }
+            if let found = await Deadline.value(of: search, within: immichDeadline) ?? nil,
+                ImmichMedia.isAssetId(found.id)
+            {
+                return MediaRef(link: .immich(assetId: found.id), type: asset.type)
+            }
+            search.cancel()
         }
         return MediaRef(link: .pending(photo), type: asset.type)
     }
@@ -529,7 +535,7 @@ actor LibraryPhotos: PendingPhotoLoading {
             await Self.immichAssets(day: window, nextDay: next, startHour: startHour, immich: immich)
         }
         let dayAssets: [ImmichAsset]?
-        switch await Self.answer(of: search, within: immichDeadline) {
+        switch await Deadline.value(of: search, within: immichDeadline) {
         case .some(let answer):
             dayAssets = answer
         case .none:
@@ -601,31 +607,6 @@ actor LibraryPhotos: PendingPhotoLoading {
                 continuation.finish()
             }
             continuation.onTermination = { _ in task.cancel() }
-        }
-    }
-
-    /// The value of `task` when it comes within `deadline`; nil when the deadline passes first (`task` keeps running).
-    /// Cancelling the caller cancels `task`.
-    private static func answer<Value: Sendable>(
-        of task: Task<Value, Never>, within deadline: Duration
-    ) async -> Value? {
-        let once = Once()
-        let timer = Task { try? await Task.sleep(for: deadline) }
-        return await withTaskCancellationHandler {
-            await withCheckedContinuation { (continuation: CheckedContinuation<Value?, Never>) in
-                Task {
-                    await timer.value
-                    if once.claim() { continuation.resume(returning: nil) }
-                }
-                Task {
-                    let value = await task.value
-                    timer.cancel()
-                    if once.claim() { continuation.resume(returning: value) }
-                }
-            }
-        } onCancel: {
-            task.cancel()
-            timer.cancel()
         }
     }
 

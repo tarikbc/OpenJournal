@@ -219,6 +219,34 @@ final class DemoImmich: URLProtocol, @unchecked Sendable {
     }
 }
 
+/// A demo place search: fixed places in Pinheiros whose name has the words typed. No request leaves the app.
+struct DemoPlaceSearch: PlaceSearching {
+    static let places = [
+        Place(name: "Pinheiros market", address: "Pinheiros, São Paulo", latitude: -23.5617, longitude: -46.6917,
+              source: .search),
+        Place(name: "Praça Benedito Calixto", address: "Pinheiros, São Paulo", latitude: -23.5573,
+              longitude: -46.6834, source: .search),
+        Place(name: "Café Girondino", address: "Centro, São Paulo", latitude: -23.5450, longitude: -46.6340,
+              source: .search),
+    ]
+
+    func places(matching query: String, near point: GeoPoint?) async throws -> [Place] {
+        let words = PhotoPlaces.nameKey(query).split(separator: " ")
+        return Self.places.filter { place in
+            let name = PhotoPlaces.nameKey(place.name)
+            return words.allSatisfy { name.contains($0) }
+        }
+    }
+}
+
+/// A demo location: access is given, and the iPhone is at the square.
+@MainActor
+final class DemoLocation: CurrentLocating {
+    func access() -> LocationAccess { .allowed }
+    func requestAccess() async -> LocationAccess { .allowed }
+    func currentPoint() async throws -> GeoPoint { DemoPhotos.square }
+}
+
 /// Fixed names for the demo points.
 struct DemoPlaceNaming: PlaceNaming {
     func placeName(for point: GeoPoint) async throws -> PlaceName? {
