@@ -107,11 +107,22 @@ final class PrivacyWindow {
 
     func setCovered(_ covered: Bool) {
         if covered {
-            if window == nil { window = makeWindow() }
+            // No keyboard or predictive bar in the snapshot.
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+            if !isAttached {
+                window?.isHidden = true
+                window = makeWindow()
+            }
             window?.isHidden = false
         } else {
             window?.isHidden = true
         }
+    }
+
+    /// The window exists and its scene is still connected.
+    private var isAttached: Bool {
+        guard let scene = window?.windowScene else { return false }
+        return UIApplication.shared.connectedScenes.contains(scene)
     }
 
     private func makeWindow() -> UIWindow? {

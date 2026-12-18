@@ -427,6 +427,67 @@ struct SyncEngineTests {
 
     // MARK: Controller decisions
 
+    @Test func cancelledWaiterLeavesQueue() async throws {
+        try await withLab { lab in
+            let a = try lab.device()
+            let x = UUID()
+            try await lab.write(x, "first", on: a)
+            let entered = Gate()
+            let release = Gate()
+            await lab.server.setPutHook { _ in
+                await entered.open()
+                await release.wait()
+            }
+            let first = Task { try await a.engine.sync(key: lab.key) }
+            guard await entered.wait(seconds: 5) else {
+                await release.open()
+                Issue.record("the first sync never reached putEntry")
+                return
+            }
+            let second = Task { try await a.engine.sync(key: lab.key) }
+            let third = Task { try await a.engine.sync(key: lab.key) }
+            for _ in 0..<500 where await a.engine.queuedCount < 2 { try await Task.sleep(for: .milliseconds(5)) }
+            #expect(await a.engine.queuedCount == 2)
+
+            second.cancel()
+            for _ in 0..<500 where await a.engine.queuedCount > 1 { try await Task.sleep(for: .milliseconds(5)) }
+            #expect(await a.engine.queuedCount == 1)
+            await #expect(throws: CancellationError.self) { _ = try await second.value }
+
+            await release.open()
+            #expect(try await first.value.pushed == 1)
+            // The third caller still gets its turn.
+            _ = try await third.value
+            #expect(await a.engine.queuedCount == 0)
+        }
+    }
+
+    @Test func cancelledSyncStopsBetweenSteps() async throws {
+        try await withLab { lab in
+            let entered = Gate()
+            let release = Gate()
+            let api = HoldPullAPI(lab.server, entered: entered, release: release)
+            let a = try lab.device(api: api)
+            let x = UUID()
+            try await lab.write(x, "local", on: a)
+
+            let task = Task { try await a.engine.sync(key: lab.key) }
+            guard await entered.wait(seconds: 5) else {
+                await release.open()
+                Issue.record("the sync never reached the pull")
+                return
+            }
+            task.cancel()
+            await release.open()
+            await #expect(throws: CancellationError.self) { _ = try await task.value }
+            // It stopped after the pull and sent nothing; the edit is still dirty.
+            #expect(await lab.server.current(x) == nil)
+            #expect(await a.store.record(x)?.dirty == true)
+            // The next sync carries on.
+            #expect(try await a.engine.sync(key: lab.key).pushed == 1)
+        }
+    }
+
     @Test func concurrentSyncsDoNotInterleave() async throws {
         try await withLab { lab in
             let log = CallLog(lab.server)
@@ -987,4 +1048,31 @@ private actor Gate {
 private actor Box<Value: Sendable> {
     private(set) var value: Value?
     func set(_ value: Value?) { self.value = value }
+}
+
+/// Holds the first pull until released; the wait does not react to cancellation.
+private actor HoldPullAPI: JournalAPI {
+    private let inner: FakeJournalServer
+    private let entered: Gate
+    private let release: Gate
+    private var held = false
+
+    init(_ inner: FakeJournalServer, entered: Gate, release: Gate) {
+        self.inner = inner
+        self.entered = entered
+        self.release = release
+    }
+
+    func allChanges(since: Int64) async throws -> (changes: [Change], cursor: Int64, feedId: String) {
+        if !held {
+            held = true
+            await entered.open()
+            await release.wait()
+        }
+        return try await inner.allChanges(since: since)
+    }
+
+    func putEntry(id: UUID, revision: UInt64, blob: Data) async throws -> PutResult {
+        try await inner.putEntry(id: id, revision: revision, blob: blob)
+    }
 }

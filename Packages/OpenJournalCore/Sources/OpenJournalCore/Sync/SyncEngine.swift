@@ -54,7 +54,9 @@ public actor SyncEngine {
     private let api: any JournalAPI
     private let store: LocalStore
     private var isSyncing = false
-    private var waiting: [CheckedContinuation<Void, Never>] = []
+    private var waiting: [(id: UUID, turn: CheckedContinuation<Bool, Never>)] = []
+    /// Callers waiting for their turn (for tests).
+    var queuedCount: Int { waiting.count }
 
     public init(api: any JournalAPI, store: LocalStore) {
         self.api = api
@@ -66,15 +68,23 @@ public actor SyncEngine {
     /// A put answered under another feed id than the pull's means the server was restored meanwhile: the push
     /// stops there and the sync ends, so the next sync handles the restore before anything else is pushed.
     /// Transport and auth errors are rethrown; every change already applied stays saved and dirty entries stay dirty.
+    ///
+    /// Cancellation: a caller still waiting for its turn leaves the queue and throws `CancellationError`. A running
+    /// sync checks for cancellation before the pull, between pulled changes, and before each push, and then throws
+    /// `CancellationError`; what it already stored stays (each step is atomic), so the next sync carries on.
     public func sync(key: JournalKey) async throws -> SyncReport {
-        await beginExclusive()
+        try await beginExclusive()
         defer { endExclusive() }
+        try Task.checkCancellation()
 
         var report = SyncReport()
         try await pull(key: key, into: &report)
+        try Task.checkCancellation()
         let first = try await pushDirty(key: key, into: &report)
         if !first.feedMoved, !first.conflicted.isEmpty {
+            try Task.checkCancellation()
             try await pull(key: key, into: &report)
+            try Task.checkCancellation()
             for id in try await pushDirty(key: key, into: &report).conflicted { report.reject(id) }
         }
         return report
@@ -128,6 +138,7 @@ public actor SyncEngine {
 
     private func applyChanges(_ changes: [Change], key: JournalKey, into report: inout SyncReport) async throws {
         for change in changes.sorted(by: { $0.seq < $1.seq }) {
+            try Task.checkCancellation()
             switch try await Self.apply(change, key: key, store: store) {
             case .stored:
                 report.pulled += 1
@@ -335,6 +346,7 @@ public actor SyncEngine {
         var conflicted: [UUID] = []
         for id in await store.dirtyIDs().sorted(by: { $0.uuidString < $1.uuidString })
         where !report.rejected.contains(id) {
+            try Task.checkCancellation()
             let pending: Pending
             switch try await Self.pending(id, key: key, store: store) {
             case nil:
@@ -419,12 +431,32 @@ public actor SyncEngine {
 
     /// The actor is re-entrant across `await`, so a second `sync` would interleave with a running one.
     /// Callers queue here in order instead.
-    private func beginExclusive() async {
+    private func beginExclusive() async throws {
+        try Task.checkCancellation()
         guard isSyncing else {
             isSyncing = true
             return
         }
-        await withCheckedContinuation { waiting.append($0) }
+        let id = UUID()
+        let granted: Bool = await withTaskCancellationHandler {
+            await withCheckedContinuation { (turn: CheckedContinuation<Bool, Never>) in
+                // Already cancelled: do not queue (the cancel handler may have run before this point).
+                if Task.isCancelled {
+                    turn.resume(returning: false)
+                } else {
+                    waiting.append((id, turn))
+                }
+            }
+        } onCancel: {
+            Task { await self.cancelWaiter(id) }
+        }
+        if !granted { throw CancellationError() }
+    }
+
+    /// A cancelled waiter leaves the queue; the others keep their order.
+    private func cancelWaiter(_ id: UUID) {
+        guard let index = waiting.firstIndex(where: { $0.id == id }) else { return }
+        waiting.remove(at: index).turn.resume(returning: false)
     }
 
     private func endExclusive() {
@@ -432,7 +464,7 @@ public actor SyncEngine {
             isSyncing = false
         } else {
             // Hand the turn straight to the next caller; `isSyncing` stays true.
-            waiting.removeFirst().resume()
+            waiting.removeFirst().turn.resume(returning: true)
         }
     }
 }

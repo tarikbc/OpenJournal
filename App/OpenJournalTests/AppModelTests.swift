@@ -154,26 +154,29 @@ struct AppModelTests {
             vault: rig.vault, config: rig.config, storeDirectory: rig.directory,
             makeAPI: { _, _ in gate }, now: { rig.clock.instant })
         await model.unlock()
-        let task = try #require(model.syncTask)
-        // Wait until the sync is inside the API call.
-        for _ in 0..<500 where await gate.calls == 0 { await Task.yield(); try await Task.sleep(for: .milliseconds(2)) }
+        // Only a weak reference to the repository is kept here.
+        weak var weakRepository = model.repository
+        #expect(weakRepository != nil)
+        let first = try #require(model.syncTask)
+        // Wait until the first sync is inside the API call.
+        for _ in 0..<500 where await gate.calls == 0 { try await Task.sleep(for: .milliseconds(2)) }
         #expect(await gate.calls == 1)
-        let repository = try #require(model.repository)
-        _ = try await repository.save(draft("secret"), original: nil)
-        #expect(repository.entries.count == 1)
-        weak var weakRepository = repository
+        // A save and a pull to refresh queue more syncs behind the first one.
+        _ = try await model.repository?.save(draft("secret"), original: nil)
+        let second = model.startSync()
+        let third = Task { await model.refresh() }
+        try await Task.sleep(for: .milliseconds(50))
 
         model.lockNow()
         #expect(model.repository == nil)
-        #expect(repository.isClosed)
-        #expect(repository.entries.isEmpty)
 
         await gate.release()
-        await task.value
-        // The sync ended without loading: nothing decrypted came back.
-        #expect(repository.entries.isEmpty)
-        #expect(weakRepository?.entries.isEmpty ?? true)
-        #expect(model.lastSyncError == nil || model.repository == nil)
+        await first.value
+        await second.value
+        await third.value
+        // No task kept the repository (and so the key), and no sync reached the API after the lock.
+        #expect(weakRepository == nil)
+        #expect(await gate.calls == 1)
     }
 
     @Test func recoveryFlowNeverOffersNewJournal() async throws {

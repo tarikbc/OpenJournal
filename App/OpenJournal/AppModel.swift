@@ -27,6 +27,7 @@ final class AppModel {
     private(set) var unlockRequest = 0
     /// A short message for a failure the user can read (never entry text or secrets).
     var errorMessage: String?
+    /// The latest sync task started.
     private(set) var syncTask: Task<Void, Never>?
 
     @ObservationIgnored private let vault: KeyVault
@@ -37,6 +38,8 @@ final class AppModel {
     @ObservationIgnored private var engine: SyncEngine?
     @ObservationIgnored private var wasBackgrounded = false
     @ObservationIgnored private var isOpening = false
+    /// Every sync task that is still running (unlock, after a save, pull to refresh). `lockNow()` cancels all.
+    @ObservationIgnored private var syncTasks: [UUID: Task<Void, Never>] = [:]
 
     init(
         vault: KeyVault,
@@ -148,7 +151,8 @@ final class AppModel {
         lock.lock()
         // Stop a running sync and drop the key and the decrypted entries now. The sync that is already
         // waiting on the server ends without loading (the repository is closed).
-        syncTask?.cancel()
+        syncTasks.values.forEach { $0.cancel() }
+        syncTasks = [:]
         syncTask = nil
         repository?.close()
         repository = nil
@@ -175,15 +179,29 @@ final class AppModel {
 
     // MARK: Sync
 
-    func startSync() {
-        syncTask = Task { await refresh() }
+    /// Starts a tracked sync in the background. `lockNow()` cancels every tracked sync.
+    @discardableResult
+    func startSync() -> Task<Void, Never> {
+        let id = UUID()
+        let task = Task { [weak self] in
+            await self?.runSync()
+            self?.syncTasks[id] = nil
+        }
+        syncTasks[id] = task
+        syncTask = task
+        return task
     }
 
-    /// Syncs and records the error. Used by pull to refresh (awaited) and by the background syncs.
+    /// Pull to refresh: runs a tracked sync and waits for it.
     func refresh() async {
+        await startSync().value
+    }
+
+    private func runSync() async {
         guard let repository else { return }
         let error = await repository.sync()
-        if self.repository === repository { lastSyncError = error }
+        guard self.repository === repository else { return }
+        lastSyncError = error is CancellationError ? nil : error
     }
 
     // MARK: Helpers
