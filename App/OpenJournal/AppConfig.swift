@@ -18,6 +18,18 @@ struct AppConfig {
         set { defaults.set(newValue?.absoluteString, forKey: "oj.immichURL") }
     }
 
+    /// The server address on the home network (optional). `serverURL` is the away address, used everywhere else.
+    var serverHomeURL: URL? {
+        get { defaults.string(forKey: "oj.serverHomeURL").flatMap(URL.init(string:)) }
+        set { defaults.set(newValue?.absoluteString, forKey: "oj.serverHomeURL") }
+    }
+
+    /// The Immich address on the home network (optional). `immichURL` is the away address.
+    var immichHomeURL: URL? {
+        get { defaults.string(forKey: "oj.immichHomeURL").flatMap(URL.init(string:)) }
+        set { defaults.set(newValue?.absoluteString, forKey: "oj.immichHomeURL") }
+    }
+
     var deviceId: String? {
         get { defaults.string(forKey: "oj.deviceId") }
         set { defaults.set(newValue, forKey: "oj.deviceId") }
