@@ -64,18 +64,30 @@ private struct LiveReview {
         return (data, response as! HTTPURLResponse)
     }
 
-    /// Sends `text` as is over a new TCP connection and returns everything the server sends back.
+    /// Sends `text` as is over a new TCP connection and returns everything the server sends back:
+    /// up to the end of the answer, or what came before the connection failed, waited or was
+    /// cancelled (at the latest after 30 s).
     func raw(_ text: String) async -> String {
         let connection = NWConnection(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!, using: .tcp)
         let queue = DispatchQueue(label: "raw-client")
-        connection.start(queue: queue)
+        let received = Received()
         let bytes = await withCheckedContinuation { (c: CheckedContinuation<Data, Never>) in
+            @Sendable func finish() {
+                if received.finish() { c.resume(returning: received.data) }
+            }
+            connection.stateUpdateHandler = { state in
+                switch state {
+                case .failed, .waiting, .cancelled: finish()
+                default: break
+                }
+            }
+            connection.start(queue: queue)
+            queue.asyncAfter(deadline: .now() + 30) { connection.cancel() }
             connection.send(content: Data(text.utf8), completion: .contentProcessed { _ in })
-            let received = Received()
             @Sendable func read() {
                 connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, done, error in
                     if let data { received.append(data) }
-                    if done || error != nil { c.resume(returning: received.data) } else { read() }
+                    if done || error != nil { finish() } else { read() }
                 }
             }
             read()
@@ -92,11 +104,43 @@ private struct LiveReview {
 private final class Received: @unchecked Sendable {
     private let lock = NSLock()
     private var bytes = Data()
+    private var finished = false
     func append(_ d: Data) { lock.withLock { bytes.append(d) } }
     var data: Data { lock.withLock { bytes } }
+    /// True the first time only: the answer is resumed once.
+    func finish() -> Bool {
+        lock.withLock {
+            defer { finished = true }
+            return !finished
+        }
+    }
 }
 
-@Suite(.serialized) struct ReviewServerTests {
+/// Puts a waiting start into `server` (as `start()` does), runs `change`, and returns the error the
+/// start ended with: nil when `change` did not end it (the start is then ended here).
+private func pendingStart(_ server: ReviewServer, then change: () -> Void) async -> (any Error)? {
+    do {
+        _ = try await withCheckedThrowingContinuation { (c: CheckedContinuation<UInt16, Error>) in
+            server.ready.withLock { $0 = c }
+            change()
+            server.ready.withLock { $0.take() }?.resume(returning: 0)
+        }
+        return nil
+    } catch {
+        return error
+    }
+}
+
+/// Waits up to 5 s for the listener of `server` to be cancelled.
+private func listenerCancelled(_ server: ReviewServer) async throws -> Bool {
+    for _ in 0..<50 {
+        if server.listener.state == .cancelled { return true }
+        try await Task.sleep(for: .milliseconds(100))
+    }
+    return server.listener.state == .cancelled
+}
+
+@Suite(.serialized, .timeLimit(.minutes(2))) struct ReviewServerTests {
     @Test func servesThePageWithTheStrictPolicyAndNothingExternal() async throws {
         let live = try await LiveReview()
         defer { live.server.stop() }
@@ -225,6 +269,40 @@ private final class Received: @unchecked Sendable {
         let start = Date()
         let idle = await live.raw("")
         #expect(idle.isEmpty && Date().timeIntervalSince(start) < 10)
+    }
+
+    @Test func waitingWhileStartingEndsTheStart() async throws {
+        let live = try await LiveReview()
+        defer { live.server.stop() }
+        let error = await pendingStart(live.server) {
+            live.server.listenerChanged(to: .waiting(.posix(.ENETDOWN)))
+        }
+        #expect(error as? NWError == .posix(.ENETDOWN))
+        #expect(try await listenerCancelled(live.server))
+    }
+
+    @Test func waitingDuringTheReviewKeepsThePage() async throws {
+        let live = try await LiveReview()
+        defer { live.server.stop() }
+        // The start is over: a later `.waiting` changes nothing.
+        live.server.listenerChanged(to: .waiting(.posix(.ENETDOWN)))
+        let (_, response) = try await live.get("")
+        #expect(response.statusCode == 200)
+        #expect(live.server.listener.state == .ready)
+    }
+
+    @Test func aStartPastTheDeadlineEnds() async throws {
+        #expect(ReviewServer.startDeadline == 10)
+        let live = try await LiveReview()
+        defer { live.server.stop() }
+        let error = await pendingStart(live.server) { live.server.startTimedOut() }
+        #expect(error as? NWError == .posix(.ETIMEDOUT))
+        #expect(try await listenerCancelled(live.server))
+        // After the start, the deadline changes nothing.
+        let other = try await LiveReview()
+        defer { other.server.stop() }
+        other.server.startTimedOut()
+        #expect(other.server.listener.state == .ready)
     }
 
     @Test func doneEndsTheReview() async throws {

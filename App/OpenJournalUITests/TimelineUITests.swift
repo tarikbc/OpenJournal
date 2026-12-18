@@ -24,8 +24,7 @@ final class TimelineUITests: XCTestCase {
         finish.tap()
         let title = app.textFields["entryTitleField"]
         XCTAssertTrue(title.waitForExistence(timeout: 10))
-        title.tap()
-        title.typeText("Photo day")
+        title.replaceText(with: "Photo day")
         app.buttons["doneButton"].tap()
 
         // The card: the photo in the collage, the badge, the title and the journal day.

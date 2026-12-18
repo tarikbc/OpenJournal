@@ -85,9 +85,10 @@ struct EditorDraftEditingTests {
         let reopened = journal.reopened()
         try await reopened.load()
         #expect(reopened.entries.first?.media == [c, b, twin])
-        // A photo-only entry has no text and is valid.
+        // A photo-only entry has no text and is valid. Its title is its day's default.
         #expect(reopened.entries.first?.body == "")
-        #expect(reopened.entries.first?.title == nil)
+        let photoOnly = try #require(reopened.entries.first)
+        #expect(photoOnly.title == EntryDay.defaultTitle(for: photoOnly.day))
 
         // Removing all photos of a photo-only entry leaves nothing to save: Done is off.
         let saved = try #require(repository.entries.first)
@@ -476,33 +477,284 @@ struct EditorDraftEditingTests {
         #expect(!edit.hasUnsavedChanges)
     }
 
-    @Test func textStyleInTheDraft() async throws {
+    // MARK: Default title
+
+    /// The tests pin the language: the iPhone's own language gives other names.
+    static let british = Locale(identifier: "en_GB")
+
+    /// `day` at `hour`:`minute` on this iPhone's clock.
+    static func local(_ day: String, _ hour: Int, _ minute: Int = 0) throws -> Date {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .current
+        let noon = try #require(EntryDay.date(from: day))
+        return try #require(calendar.date(bySettingHour: hour, minute: minute, second: 0, of: noon))
+    }
+
+    static func noonOf(_ day: String) throws -> Date {
+        try #require(EntryDay.date(from: day))
+    }
+
+    @Test func defaultTitleFormat() throws {
+        #expect(EntryDay.defaultTitle(for: "2026-12-18", locale: Self.british) == "Friday, 18 Dec 2026")
+        // The day of the month has no leading zero.
+        #expect(EntryDay.defaultTitle(for: "2026-01-05", locale: Self.british) == "Monday, 5 Jan 2026")
+        #expect(EntryDay.defaultTitle(for: "2013-05-01", locale: Self.british) == "Wednesday, 1 May 2013")
+        // Not a day: no title.
+        #expect(EntryDay.defaultTitle(for: "2026-02-31", locale: Self.british) == nil)
+        #expect(EntryDay.defaultTitle(for: "nonsense", locale: Self.british) == nil)
+        #expect(EntryDay.defaultTitle(for: "", locale: Self.british) == nil)
+        // Another language gives its own names in the same order (not the language's own date format).
+        let portuguese = try #require(EntryDay.defaultTitle(for: "2026-12-18", locale: Locale(identifier: "pt_BR")))
+        #expect(portuguese.hasPrefix("sexta-feira, 18 "))
+        #expect(portuguese.hasSuffix(" 2026"))
+        // US English keeps the same order too, and a Buddhist-calendar language still gets the gregorian year.
+        #expect(EntryDay.defaultTitle(for: "2026-12-18", locale: Locale(identifier: "en_US")) == "Friday, 18 Dec 2026")
+        let thai = try #require(EntryDay.defaultTitle(for: "2026-12-18", locale: Locale(identifier: "th_TH")))
+        #expect(thai.hasSuffix(" 2026"))
+    }
+
+    @Test func newEntryGetsDayTitle() async throws {
         let journal = try TestJournal()
         defer { journal.cleanUp() }
         let repository = journal.repository
         try await repository.load()
-        let draft = EditorDraft(repository: repository, entry: nil)
-        draft.text = "Grateful for:\nfigs\nthe cheese man"
-        // "figs" selected: bold, and the selection stays on the word.
-        let figs = try #require(draft.text.range(of: "figs"))
-        let selected = draft.toggle(.bold, selection: figs)
-        #expect(draft.text == "Grateful for:\n**figs**\nthe cheese man")
-        #expect(draft.text[selected] == "figs")
-        #expect(draft.isActive(.bold, selection: selected))
-        #expect(!draft.isActive(.italic, selection: selected))
-        // List on the two lines.
-        let lines = try #require(draft.text.range(of: "**figs**\nthe cheese man"))
-        _ = draft.toggle(.list, selection: lines)
-        #expect(draft.text == "Grateful for:\n- **figs**\n- the cheese man")
-        // No selection: the end of the text.
-        _ = draft.toggle(.italic, selection: nil)
-        #expect(draft.text == "Grateful for:\n- **figs**\n- the cheese *man*")
-        // A stale selection past the end is safe.
-        let stale = draft.text.endIndex..<draft.text.endIndex
-        draft.text = "short"
-        _ = draft.toggle(.bold, selection: stale)
-        #expect(draft.text == "**short**")
+        let evening = try Self.local("2026-12-18", 21)
+
+        // "+": today's journal day.
+        let draft = EditorDraft(repository: repository, entry: nil, now: evening, locale: Self.british)
+        #expect(draft.title == "Friday, 18 Dec 2026")
+        // A chosen day (a calendar tap, a reminder, Today's photos on another day).
+        let chosen = EditorDraft(
+            repository: repository, entry: nil, now: evening, day: "2026-01-05", locale: Self.british)
+        #expect(chosen.title == "Monday, 5 Jan 2026")
+        // Started at 00:40: the entry is about the day before, and so is its title.
+        let night = try Self.local("2026-12-19", 0, 40)
+        let late = EditorDraft(repository: repository, entry: nil, now: night, locale: Self.british)
+        #expect(EntryDay.string(from: late.day) == "2026-12-18")
+        #expect(late.title == "Friday, 18 Dec 2026")
+
+        // The default title alone is nothing to keep: Cancel closes at once, Done is off, the background saves nothing.
+        #expect(!draft.hasUnsavedChanges)
+        #expect(draft.cancel() == .close)
+        #expect(!draft.canFinish)
+        #expect(!draft.hasChangesToKeep)
+        await draft.appPhaseChanged(.background)
+        #expect(await draft.finish() == .ignored)
+        #expect(repository.entries.isEmpty)
+
+        // With text it is a normal stored title.
+        draft.text = "Cold and bright."
+        #expect(draft.cancel() == .askToDiscard)
         #expect(await draft.finish() == .saved)
-        #expect(repository.entries.first?.body == "**short**")
+        #expect(repository.entries.map(\.title) == ["Friday, 18 Dec 2026"])
+        // The user can change it or clear it.
+        late.title = "Night walk"
+        late.text = "Stars."
+        #expect(await late.finish() == .saved)
+        #expect(repository.entries.first { $0.body == "Stars." }?.title == "Night walk")
+        chosen.title = "  "
+        chosen.text = "No title."
+        #expect(await chosen.finish() == .saved)
+        let untitled = try #require(repository.entries.first { $0.body == "No title." })
+        #expect(untitled.title == nil)
+
+        // An entry that is opened keeps its own title: none here.
+        let edit = EditorDraft(repository: repository, entry: untitled, now: evening, locale: Self.british)
+        #expect(edit.title == "")
+        #expect(!edit.hasUnsavedChanges)
+    }
+
+    @Test func dayChangeUpdatesDefaultTitle() async throws {
+        let journal = try TestJournal()
+        defer { journal.cleanUp() }
+        let repository = journal.repository
+        try await repository.load()
+        let evening = try Self.local("2026-12-18", 21)
+
+        let draft = EditorDraft(repository: repository, entry: nil, now: evening, locale: Self.british)
+        draft.pickDay(try Self.noonOf("2026-12-10"))
+        #expect(draft.title == "Thursday, 10 Dec 2026")
+        // Spaces around the default still count as the default.
+        draft.title = "  Thursday, 10 Dec 2026 "
+        draft.pickDay(try Self.noonOf("2026-01-05"))
+        #expect(draft.title == "Monday, 5 Jan 2026")
+        // A new entry whose title was cleared gets the new day's title.
+        draft.title = ""
+        draft.pickDay(try Self.noonOf("2026-12-17"))
+        #expect(draft.title == "Thursday, 17 Dec 2026")
+        // A future day becomes the latest day, and the title follows it.
+        draft.pickDay(try Self.noonOf("2026-12-25"))
+        #expect(EntryDay.string(from: draft.day) == "2026-12-18")
+        #expect(draft.title == "Friday, 18 Dec 2026")
+        draft.text = "Moved twice."
+        #expect(await draft.finish() == .saved)
+
+        // An opened entry whose title is still its day's default gets the new day's.
+        let saved = try #require(repository.entries.first)
+        let edit = EditorDraft(repository: repository, entry: saved, now: evening, locale: Self.british)
+        edit.pickDay(try Self.noonOf("2026-12-12"))
+        #expect(edit.title == "Saturday, 12 Dec 2026")
+        #expect(await edit.finish() == .saved)
+        let back = try #require(repository.entries.first { $0.id == saved.id })
+        #expect(back.day == "2026-12-12" && back.title == "Saturday, 12 Dec 2026" && back.body == "Moved twice.")
+
+        // An opened entry with no title stays without one.
+        let plain = try await repository.save(
+            Entry(id: UUID(), day: "2026-12-11", timeZone: "UTC", createdAt: evening, updatedAt: evening,
+                  body: "Untitled"),
+            original: nil)
+        let editPlain = EditorDraft(repository: repository, entry: plain, now: evening, locale: Self.british)
+        editPlain.pickDay(try Self.noonOf("2026-12-09"))
+        #expect(editPlain.title == "")
+        #expect(await editPlain.finish() == .saved)
+        #expect(repository.entries.first { $0.id == plain.id }?.title == nil)
+    }
+
+    @Test func dayChangeKeepsTypedTitle() async throws {
+        let journal = try TestJournal()
+        defer { journal.cleanUp() }
+        let repository = journal.repository
+        try await repository.load()
+        let evening = try Self.local("2026-12-18", 21)
+
+        let draft = EditorDraft(repository: repository, entry: nil, now: evening, locale: Self.british)
+        draft.title = "Market day"
+        draft.pickDay(try Self.noonOf("2026-12-10"))
+        #expect(draft.title == "Market day")
+        // A typed date of another day is a typed title too.
+        draft.title = "Monday, 5 Jan 2026"
+        draft.pickDay(try Self.noonOf("2026-12-11"))
+        #expect(draft.title == "Monday, 5 Jan 2026")
+        // The default title with more text is typed.
+        draft.title = "Friday, 11 Dec 2026, rain"
+        draft.pickDay(try Self.noonOf("2026-12-12"))
+        #expect(draft.title == "Friday, 11 Dec 2026, rain")
+
+        // An opened entry keeps its typed title.
+        let entry = try await repository.save(
+            Entry(id: UUID(), day: "2026-12-10", timeZone: "UTC", createdAt: evening, updatedAt: evening,
+                  title: "Walk", body: "Before"),
+            original: nil)
+        let edit = EditorDraft(repository: repository, entry: entry, now: evening, locale: Self.british)
+        edit.pickDay(try Self.noonOf("2026-12-01"))
+        #expect(edit.title == "Walk")
+        #expect(await edit.finish() == .saved)
+        #expect(repository.entries.first { $0.id == entry.id }?.title == "Walk")
+    }
+
+    // MARK: Rich text
+
+    /// A new entry starts with one empty bullet. The day's title and empty bullets are nothing to keep.
+    @Test func newEntryStartsWithAnEmptyBullet() async throws {
+        let journal = try TestJournal()
+        defer { journal.cleanUp() }
+        let repository = journal.repository
+        try await repository.load()
+        let evening = try Self.local("2026-12-18", 21)
+
+        let draft = EditorDraft(repository: repository, entry: nil, now: evening, locale: Self.british)
+        #expect(draft.text == "- ")
+        for empty in ["- ", "- \n- ", "- \n-  \n", "", "* "] {
+            draft.text = empty
+            #expect(!draft.hasUnsavedChanges, "\(empty.debugDescription)")
+            #expect(draft.cancel() == .close)
+            #expect(!draft.canFinish)
+            #expect(!draft.hasChangesToKeep)
+        }
+        // A typed "• " or "– " is text.
+        draft.text = "– "
+        #expect(draft.canFinish)
+        draft.text = "- "
+        await draft.appPhaseChanged(.background)
+        #expect(await draft.finish() == .ignored)
+        #expect(repository.entries.isEmpty)
+
+        // Topics: the list left open at the end is not saved.
+        draft.text = "- Gym\n- Work\n- "
+        #expect(draft.hasUnsavedChanges && draft.canFinish && draft.cancel() == .askToDiscard)
+        #expect(await draft.finish() == .saved)
+        #expect(repository.entries.map(\.body) == ["- Gym\n- Work"])
+        #expect(!draft.hasUnsavedChanges)
+
+        // A typed title alone is an entry, with an empty body.
+        let titled = EditorDraft(repository: repository, entry: nil, now: evening, locale: Self.british)
+        titled.title = "Rest day"
+        #expect(titled.canFinish)
+        #expect(await titled.finish() == .saved)
+        #expect(repository.entries.first { $0.title == "Rest day" }?.body == "")
+    }
+
+    /// Opening and closing an entry without an edit never saves it: imported list markers and marks stay as they are.
+    @Test func openedEntryIsNeverSavedWithoutAnEdit() async throws {
+        let journal = try TestJournal()
+        defer { journal.cleanUp() }
+        let repository = journal.repository
+        try await repository.load()
+        let evening = try Self.local("2026-12-18", 21)
+        let body = "Grateful for:\n* figs\n+ the cheese man\n• rain\n– **Ana** *laughing*\n\\*not\\* _this_\n- "
+        let imported = try await repository.save(
+            Entry(
+                id: UUID(), day: "2026-12-10", timeZone: "UTC", createdAt: evening, updatedAt: evening,
+                title: "Market", body: body, source: "apple-journal:ABC"),
+            original: nil)
+
+        let draft = EditorDraft(repository: repository, entry: imported, now: evening, locale: Self.british)
+        #expect(draft.text == body)
+        #expect(!draft.hasUnsavedChanges)
+        #expect(draft.cancel() == .close)
+        #expect(!draft.hasChangesToKeep)
+        await draft.appPhaseChanged(.background)
+        #expect(await draft.finish() == .saved)
+        #expect(repository.entries == [imported])
+
+        // An edit writes "- " for every bullet; "• " and "– " lines are text and stay as they were.
+        let edit = EditorDraft(repository: repository, entry: imported, now: evening, locale: Self.british)
+        edit.text = RichMarkdown.markdown(from: RichMarkdown.lines(from: body)) + "Gym"
+        #expect(await edit.finish() == .saved)
+        #expect(
+            repository.entries.map(\.body)
+                == ["Grateful for:\n- figs\n- the cheese man\n• rain\n– **Ana** *laughing*\n\\*not\\* _this_\n- Gym"])
+    }
+
+    /// The default-title rule on opened entries.
+    @Test func openedEntryWithOnlyItsDefaultTitleIsEmpty() async throws {
+        let journal = try TestJournal()
+        defer { journal.cleanUp() }
+        let repository = journal.repository
+        try await repository.load()
+        let evening = try Self.local("2026-12-18", 21)
+        let place = Place(name: "Pinheiros market", latitude: -23.56, longitude: -46.69, source: .search)
+
+        // Its default title, and everything else removed: Done is off, and Cancel asks first (it was not empty).
+        let saved = try await repository.save(
+            Entry(
+                id: UUID(), day: "2026-12-18", timeZone: "UTC", createdAt: evening, updatedAt: evening,
+                title: "Friday, 18 Dec 2026", body: "- Gym", media: [Self.immich(1)], places: [place]),
+            original: nil)
+        let edit = EditorDraft(repository: repository, entry: saved, now: evening, locale: Self.british)
+        #expect(edit.canFinish && !edit.hasUnsavedChanges)
+        edit.text = "- "
+        edit.removeMedia(at: 0)
+        edit.removePlace(place)
+        #expect(!edit.canFinish)
+        #expect(edit.hasUnsavedChanges)
+        #expect(edit.cancel() == .askToDiscard)
+
+        // A typed title and an empty body keep Done.
+        let walk = try await repository.save(
+            Entry(
+                id: UUID(), day: "2026-12-10", timeZone: "UTC", createdAt: evening, updatedAt: evening,
+                title: "Walk", body: "Before"),
+            original: nil)
+        let editWalk = EditorDraft(repository: repository, entry: walk, now: evening, locale: Self.british)
+        editWalk.text = ""
+        #expect(editWalk.canFinish)
+        #expect(editWalk.hasUnsavedChanges)
+
+        // A new entry with a typed title and no body: Done is on.
+        let new = EditorDraft(repository: repository, entry: nil, now: evening, locale: Self.british)
+        new.title = "Typed"
+        new.text = ""
+        #expect(new.canFinish)
     }
 }

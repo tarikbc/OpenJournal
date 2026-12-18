@@ -1,5 +1,4 @@
 import AppleJournalExport
-import Darwin
 import Foundation
 import MediaMatcher
 import OpenJournalCore
@@ -123,11 +122,8 @@ public struct ImportRunner: Sendable {
         "Check the journal in the app. Revoke every \"Mac import\" device only when a run says the export can be deleted."
     /// The console line after a commit when the device token is in the Keychain.
     public static let tokenStays = "The device token stays in the Keychain (\(deviceService)) for a rerun."
-    public static let recoveryPrompt = "Recovery key: "
+    public static let recoveryPrompt = RecoveryKeyPrompt.prompt
     public static let uploadKeyPrompt = "Immich API key with asset.upload and asset.read: "
-    static let typo = "That is not a recovery key: check for a typo."
-    static let wrongKey = "This recovery key does not open the journal on this server."
-    static let recoveryTries = 3
 
     private let options: ImportOptions
     private let dependencies: ImportDependencies
@@ -394,7 +390,8 @@ public struct ImportRunner: Sendable {
         let client = dependencies.connect(server, token)
         do {
             guard let keyring = try await client.keyring() else { throw ImportRunError.noKeyring }
-            let key = try unlock(keyring)
+            guard let key = try RecoveryKeyPrompt.unlock(keyring, readSecret: dependencies.readSecret, say: say)
+            else { throw ImportRunError.recoveryKeyRejected }
             var uploader: (any MediaUploading)?
             if let uploadAddress {
                 let uploadKey = try itemKey ?? promptedUploadKey()
@@ -438,56 +435,19 @@ public struct ImportRunner: Sendable {
     /// The stored device token of the server, or a new one from the invite (paired as "Mac
     /// import" and kept in the Keychain). `kept`: the token is in the Keychain for a rerun.
     private func deviceToken(server: URL, serverKey: String) async throws -> (token: String, kept: Bool) {
-        if let token = try dependencies.secrets.read(service: Self.deviceService, account: serverKey), !token.isEmpty {
-            if options.invite != nil { say("This Mac is already paired with this server: the invite is not used.") }
-            return (token, true)
-        }
-        guard let invite = options.invite else { throw ImportRunError.needsInvite }
-        let paired: PairResult
+        let pairing = DevicePairing(
+            service: Self.deviceService, deviceName: Self.deviceName, revokeWhen: "when the import is done",
+            secrets: dependencies.secrets, say: dependencies.say)
+        let connect = dependencies.connect
         do {
-            paired = try await dependencies.connect(server, nil).pair(code: invite, deviceName: Self.deviceName)
-        } catch OpenJournalAPIError.invalidInvite, OpenJournalAPIError.pairingLocked {
+            return try await pairing.token(serverKey: serverKey, invite: options.invite) { code, name in
+                try await connect(server, nil).pair(code: code, deviceName: name)
+            }
+        } catch DevicePairingError.needsInvite {
+            throw ImportRunError.needsInvite
+        } catch DevicePairingError.inviteRejected {
             throw ImportRunError.inviteRejected
         }
-        var kept = true
-        do {
-            try dependencies.secrets.write(paired.token, service: Self.deviceService, account: serverKey)
-        } catch {
-            kept = false
-            say("The device token cannot be kept in the Keychain: a later run needs a new invite.")
-        }
-        // The id comes from the server: it is shown only when it looks like one.
-        let id = paired.deviceId
-        let safe =
-            (1...64).contains(id.count) && id.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }
-        if safe {
-            say(
-                "Paired as the device \"\(Self.deviceName)\" (id \(id)). Revoke it when the import is done: openjournal revoke \(id)"
-            )
-        } else {
-            say("Paired as the device \"\(Self.deviceName)\". Revoke it when the import is done (openjournal devices).")
-        }
-        return (paired.token, kept)
-    }
-
-    /// The journal key, from a recovery key typed at a hidden prompt (at most 3 tries).
-    private func unlock(_ keyring: Keyring) throws -> JournalKey {
-        for _ in 0..<Self.recoveryTries {
-            let text = try dependencies.readSecret(Self.recoveryPrompt)
-            let recovery: RecoveryKey
-            do {
-                recovery = try RecoveryKey(parsing: text)
-            } catch {
-                say(Self.typo)
-                continue
-            }
-            do {
-                return try keyring.unwrap(with: recovery)
-            } catch {
-                say(Self.wrongKey)
-            }
-        }
-        throw ImportRunError.recoveryKeyRejected
     }
 
     /// The Immich upload key from the Keychain item (`--upload-key-item`).
@@ -507,31 +467,24 @@ public struct ImportRunner: Sendable {
     }
 }
 
-/// The lock of an out folder: `flock` on `<out>/import.lock` (created with mode 600, never
-/// through a link) for the length of a run, so two runs never write the state or the report at
-/// once. `release()` drops it; the system drops it when the process ends, so a killed run leaves
-/// no stale lock (the empty file stays).
+/// The lock of an out folder: a `RunLock` on `<out>/import.lock` for the length of a run, so two
+/// runs never write the state or the report at once.
 struct OutFolderLock {
     static let fileName = "import.lock"
-    private let fd: Int32
+    private let lock: RunLock
 
     /// Throws `ImportRunError.busy` when another run holds the lock.
     init(out: URL) throws {
-        let path = out.appendingPathComponent(Self.fileName).path
-        let fd = open(path, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o600)
-        guard fd >= 0 else { throw ImportFileError.cannotWrite(Self.fileName) }
-        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
-            let busy = errno == EWOULDBLOCK
-            close(fd)
-            throw busy ? ImportRunError.busy : ImportFileError.cannotWrite(Self.fileName)
+        do {
+            lock = try RunLock(file: out.appendingPathComponent(Self.fileName))
+        } catch RunLockError.busy {
+            throw ImportRunError.busy
+        } catch {
+            throw ImportFileError.cannotWrite(Self.fileName)
         }
-        self.fd = fd
     }
 
-    func release() {
-        flock(fd, LOCK_UN)
-        close(fd)
-    }
+    func release() { lock.release() }
 }
 
 /// The console line for each error an import run can stop with: fixed text, and at most a status
