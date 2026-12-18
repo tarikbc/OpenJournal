@@ -30,6 +30,11 @@ func (s *Store) PutAttachment(id string, r io.Reader, max int64, now time.Time) 
 	defer os.Remove(tmp.Name())
 
 	n, err := io.Copy(tmp, io.LimitReader(r, max+1))
+	if err == nil && n > 0 && n <= max {
+		// The bytes must be on disk before the final name points to them: after a
+		// crash a stored id must never name a short or empty file.
+		err = tmp.Sync()
+	}
 	if cerr := tmp.Close(); err == nil {
 		err = cerr
 	}
@@ -49,11 +54,29 @@ func (s *Store) PutAttachment(id string, r io.Reader, max int64, now time.Time) 
 		}
 		return err
 	}
+	// The new name must be on disk before the database records the attachment.
+	if err := syncDir(dir); err != nil {
+		os.Remove(final)
+		return err
+	}
 	if _, err := s.db.Exec(`INSERT INTO attachments (id, size, created_at) VALUES (?, ?, ?)`, id, n, now.Unix()); err != nil {
 		os.Remove(final)
 		return err
 	}
 	return nil
+}
+
+// syncDir flushes the entries of the folder dir (a new name in it) to disk.
+func syncDir(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	err = d.Sync()
+	if cerr := d.Close(); err == nil {
+		err = cerr
+	}
+	return err
 }
 
 // OpenAttachment returns a reader for the stored attachment and its size.
