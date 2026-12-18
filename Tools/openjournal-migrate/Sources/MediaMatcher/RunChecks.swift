@@ -13,6 +13,8 @@ public struct RunSummary: Sendable {
     public let retryable: Int
     /// Immich assets without a thumbnail; a rerun cannot fix these.
     public let missingThumbnails: Int
+    /// Results that could not be compared because a candidate has no Immich thumbnail.
+    public let noThumbnail: Int
     public let parseIssues: Int
 
     public init(export: ExportParseResult, results: [MatchResult], missingThumbnails: Int) {
@@ -30,7 +32,8 @@ public struct RunSummary: Sendable {
         self.results = mine
         counts = MatchCounts(mine)
         self.undated = undated
-        retryable = mine.filter(Matcher.isRetry).count
+        retryable = mine.filter(\.retry).count
+        noThumbnail = mine.filter { $0.note == "thumbnail missing" }.count
         self.missingThumbnails = missingThumbnails
         parseIssues = export.issues.count
     }
@@ -45,8 +48,8 @@ public struct RunSummary: Sendable {
             retryable > 0
                 ? "\(retryable) items failed temporarily; run the same command again to retry them."
                 : "0 items failed temporarily.",
-            missingThumbnails > 0
-                ? "\(missingThumbnails) Immich thumbnails are missing; a rerun cannot fix these."
+            noThumbnail > 0 || missingThumbnails > 0
+                ? "\(noThumbnail) items could not be compared: \(missingThumbnails) Immich thumbnails are missing. A rerun cannot fix these."
                 : "0 Immich thumbnails are missing.",
         ]
     }

@@ -19,11 +19,20 @@ public struct MatchResult: Codable, Sendable, Equatable {
     public var candidates: [String]
     /// Short reason, never a title or text from the entry.
     public var note: String?
+    /// True exactly when a rerun may change this result: a temporary comparison or candidate
+    /// failure, a probe failure, or a missing export file.
+    public var retry: Bool
+    /// Seconds between the sidecar date and the Immich `fileCreatedAt` of `immichAssetId`
+    /// (`matched`) or of the first candidate (`review`). Nil without a sidecar date.
+    public var timeDiff: TimeInterval?
+    /// The export file, relative to the export root (for example `Resources/<UUID>.heic`).
+    public var file: String?
 
     public init(
         entryFile: String, assetId: String, status: MatchStatus, immichAssetId: String? = nil,
         method: MatchMethod? = nil, distance: Float? = nil, candidates: [String] = [],
-        note: String? = nil
+        note: String? = nil, retry: Bool = false, timeDiff: TimeInterval? = nil,
+        file: String? = nil
     ) {
         self.entryFile = entryFile
         self.assetId = assetId
@@ -33,6 +42,9 @@ public struct MatchResult: Codable, Sendable, Equatable {
         self.distance = distance
         self.candidates = candidates
         self.note = note
+        self.retry = retry
+        self.timeDiff = timeDiff
+        self.file = file
     }
 }
 
@@ -66,6 +78,8 @@ public final class MatchSession: Sendable {
         var days: [String: [ImmichAsset]] = [:]
         var failedDays: Set<String> = []
         var pairs: [String: Float] = [:]
+        /// Immich id -> `fileCreatedAt`, for the time difference of a result.
+        var createdAt: [String: Date] = [:]
         /// Immich id -> the export assets that hold it as `matched`.
         var claims: [String: [Claim]] = [:]
         /// Export asset key -> the Immich id it holds.
@@ -133,17 +147,17 @@ public struct Matcher: Sendable {
         var key: String
         var result: MatchResult
         var file: URL?
+        /// The sidecar date of the export asset.
+        var date: Date?
         var timeDiff: TimeInterval?
         /// Other plausible Immich ids, best first.
         var alternatives: [String]
         var fixed: Bool
     }
 
-    static let retryNotes = ["probe failed", "compare failed", "candidates failed"]
-
-    static func isRetry(_ r: MatchResult) -> Bool {
-        guard let n = r.note else { return false }
-        return retryNotes.contains { n.hasPrefix($0) }
+    /// Key of `MatchSession.State.pairs`.
+    static func pairKey(_ file: URL, _ immichAssetId: String) -> String {
+        "\(file.path)\u{1F}\(immichAssetId)"
     }
 
     /// True for `CancellationError`, or any error (such as `URLError.cancelled`) in a cancelled
@@ -175,18 +189,21 @@ public struct Matcher: Sendable {
                 let key = Matcher.key(entryFile: entry.sourceFile, assetId: asset.id)
                 let file = asset.file.map { exportFolder.appendingPathComponent($0) }
                 if let prev = already[key],
-                    [.matched, .review, .unmatched].contains(prev.status), !Matcher.isRetry(prev)
+                    [.matched, .review, .unmatched].contains(prev.status), !prev.retry
                 {
                     scored.append(
                         Scored(
                             index: scored.count, key: key, result: prev, file: file,
-                            timeDiff: nil, alternatives: [], fixed: true))
+                            date: asset.sidecar?.date, timeDiff: nil, alternatives: [],
+                            fixed: true))
                     continue
                 }
                 var item = try await score(
                     entry: entry, asset: asset, file: file, probe: probe, state: &state)
                 item.index = scored.count
                 item.key = key
+                item.date = asset.sidecar?.date
+                item.result.file = asset.file
                 scored.append(item)
             }
         }
@@ -196,6 +213,21 @@ public struct Matcher: Sendable {
             let id = scored[i].result.immichAssetId
             scored[i].result.candidates = Array(
                 scored[i].alternatives.filter { $0 != id }.prefix(Matcher.maxReviewCandidates))
+        }
+        // Time difference and picture distance of the chosen asset, or of the first candidate.
+        for i in scored.indices where !scored[i].fixed {
+            let r = scored[i].result
+            guard r.status == .matched || r.status == .review,
+                let id = r.immichAssetId ?? r.candidates.first
+            else {
+                scored[i].result.timeDiff = nil
+                continue
+            }
+            scored[i].result.timeDiff = scored[i].date.flatMap { date in
+                state.createdAt[id].map { abs($0.timeIntervalSince(date)) }
+            }
+            scored[i].result.distance =
+                scored[i].file.flatMap { state.pairs[Matcher.pairKey($0, id)] }
         }
         return scored.map(\.result)
     }
@@ -208,12 +240,13 @@ public struct Matcher: Sendable {
     ) async throws -> Scored {
         func make(_ r: MatchResult, timeDiff: TimeInterval? = nil, alt: [String] = []) -> Scored {
             Scored(
-                index: 0, key: "", result: r, file: file, timeDiff: timeDiff, alternatives: alt,
-                fixed: false)
+                index: 0, key: "", result: r, file: file, date: nil, timeDiff: timeDiff,
+                alternatives: alt, fixed: false)
         }
-        func base(_ status: MatchStatus, note: String? = nil) -> MatchResult {
+        func base(_ status: MatchStatus, note: String? = nil, retry: Bool = false) -> MatchResult {
             MatchResult(
-                entryFile: entry.sourceFile, assetId: asset.id, status: status, note: note)
+                entryFile: entry.sourceFile, assetId: asset.id, status: status, note: note,
+                retry: retry)
         }
 
         guard asset.kind.isMatchable else { return make(base(.skipped)) }
@@ -222,15 +255,16 @@ public struct Matcher: Sendable {
             guard Matcher.imageExtensions.contains(ext) || Matcher.videoExtensions.contains(ext)
             else { return make(base(.skipped)) }
         }
+        // The file can come back, so a rerun tries again.
         guard let file, FileManager.default.fileExists(atPath: file.path) else {
-            return make(base(.unmatched, note: "missing file"))
+            return make(base(.unmatched, note: "missing file", retry: true))
         }
         let info: MediaInfo
         do {
             info = try await probe(file)
         } catch {
             if Matcher.isCancellation(error) { throw CancellationError() }
-            return make(base(.unmatched, note: "probe failed: \(error)"))
+            return make(base(.unmatched, note: "probe failed: \(error)", retry: true))
         }
         let wantsVideo = asset.kind == .video || (asset.kind == .thirdPartyMedia && info.isVideo)
         let wantedType: ImmichAssetType = wantsVideo ? .video : .image
@@ -248,8 +282,10 @@ public struct Matcher: Sendable {
                 }
             }
         }
-        // A failed fetch or comparison means this asset is never auto-matched.
+        // A failed fetch or comparison means this asset is never auto-matched. `failure` may
+        // pass (a rerun tries again); a missing Immich thumbnail stays missing.
         var failure: String?
+        var noThumbnail = false
         var seen = Set<String>()
         var candidates: [ImmichAsset] = []
         var onEntryDay = Set<String>()
@@ -273,6 +309,7 @@ public struct Matcher: Sendable {
             }
             for c in list where seen.insert(c.id).inserted {
                 candidates.append(c)
+                state.createdAt[c.id] = c.fileCreatedAt
                 if day == entry.day { onEntryDay.insert(c.id) }
             }
         }
@@ -294,7 +331,7 @@ public struct Matcher: Sendable {
 
         /// Candidates whose comparison failed, in the order tried. They stay reviewable.
         var failed: [String] = []
-        func pairKey(_ c: ImmichAsset) -> String { "\(file.path)\u{1F}\(c.id)" }
+        func pairKey(_ c: ImmichAsset) -> String { Matcher.pairKey(file, c.id) }
         func cachedDistance(_ c: ImmichAsset) async throws -> Float? {
             let k = pairKey(c)
             if let v = state.pairs[k] { return v }
@@ -304,7 +341,11 @@ public struct Matcher: Sendable {
                 return v
             } catch {
                 if Matcher.isCancellation(error) { throw CancellationError() }
-                failure = "compare failed"
+                if case .thumbnailMissing? = error as? VisionComparerError {
+                    noThumbnail = true
+                } else {
+                    failure = "compare failed"
+                }
                 if !failed.contains(c.id) { failed.append(c.id) }
                 return nil
             }
@@ -342,7 +383,7 @@ public struct Matcher: Sendable {
         }
         /// A result with a failure is never `matched`.
         func finish(_ item: Scored) -> Scored {
-            guard let failure else { return item }
+            guard failure != nil || noThumbnail else { return item }
             var out = item
             if out.result.status == .matched {
                 out.result.status = .review
@@ -352,7 +393,8 @@ public struct Matcher: Sendable {
                 out.result.distance = nil
                 if out.result.candidates.isEmpty { out.result.status = .unmatched }
             }
-            out.result.note = failure
+            out.result.note = failure ?? "thumbnail missing"
+            out.result.retry = failure != nil
             return out
         }
 

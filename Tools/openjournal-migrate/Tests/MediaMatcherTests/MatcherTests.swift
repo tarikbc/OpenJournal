@@ -27,6 +27,8 @@ final class FakeComparer: PictureComparer, @unchecked Sendable {
     /// Distance by Immich asset id; optional override by "file|id".
     var table: [String: Float]
     var failing: Set<String> = []
+    /// Throws `VisionComparerError.thumbnailMissing` for these ids (Immich answered 404).
+    var missing: Set<String> = []
     /// Throws `URLError(.cancelled)` for these ids.
     var cancelling: Set<String> = []
     /// Cancels the calling task on the first call, then answers normally.
@@ -41,6 +43,7 @@ final class FakeComparer: PictureComparer, @unchecked Sendable {
         lock.withLock { calls.append("\(exportFile.lastPathComponent)|\(immichAssetId)") }
         if cancelTaskOnCall { withUnsafeCurrentTask { $0?.cancel() } }
         if failing.contains(immichAssetId) { throw URLError(.fileDoesNotExist) }
+        if missing.contains(immichAssetId) { throw VisionComparerError.thumbnailMissing }
         if cancelling.contains(immichAssetId) { throw URLError(.cancelled) }
         return table["\(exportFile.lastPathComponent)|\(immichAssetId)"] ?? table[immichAssetId]
             ?? 0.1
@@ -287,6 +290,8 @@ func todaySource(_ a: [ImmichAsset]) -> FakeSource { FakeSource([dayString: a]) 
         let r = try await h.run([h.entry([a])], source: todaySource([immich("I1")]), comparer: FakeComparer())
         #expect(r[0].status == .unmatched)
         #expect(r[0].note == "missing file")
+        // The file can come back: a rerun tries again.
+        #expect(r[0].retry)
     }
 
     @Test func probeFailureIsUnmatched() async throws {
@@ -296,6 +301,7 @@ func todaySource(_ a: [ImmichAsset]) -> FakeSource { FakeSource([dayString: a]) 
         let r = try await h.run([h.entry([a])], source: todaySource([immich("I1")]), comparer: FakeComparer())
         #expect(r[0].status == .unmatched)
         #expect(r[0].note?.hasPrefix("probe failed: ") == true)
+        #expect(r[0].retry)
     }
 
     @Test func previousResultsAreReused() async throws {
@@ -602,5 +608,73 @@ func todaySource(_ a: [ImmichAsset]) -> FakeSource { FakeSource([dayString: a]) 
         let cmp2 = FakeComparer()
         _ = try await h.run([h.entry([b])], source: todaySource([immich("I1")]), comparer: cmp2)
         #expect(cmp2.prepared.isEmpty)
+    }
+}
+
+// MARK: Result fields for the import (plan 3b)
+
+@Suite struct MatchResultFieldTests {
+    @Test func timeDiffIsRecorded() async throws {
+        var h = Harness()
+        let a = h.asset("a"), b = h.asset("b", date: nil), c = h.asset("c", date: base.addingTimeInterval(7200))
+        let src = todaySource([
+            immich("I1", at: base.addingTimeInterval(1)), immich("I2"),
+            immich("I3", at: base.addingTimeInterval(7200 + 300)),
+        ])
+        let cmp = FakeComparer([
+            "a.heic|I1": 0.1, "a.heic|I2": 0.9, "b.heic|I1": 0.9, "b.heic|I2": 0.1, "b.heic|I3": 0.9,
+            "c.heic|I1": 0.9, "c.heic|I2": 0.9, "c.heic|I3": 0.5,
+        ])
+        let r = try await h.run([h.entry([a, b, c])], source: src, comparer: cmp)
+        // The chosen asset of a match: seconds between the sidecar date and Immich fileCreatedAt.
+        #expect(r[0].status == .matched && r[0].immichAssetId == "I1" && r[0].timeDiff == 1)
+        // No sidecar date: no time difference.
+        #expect(r[1].status == .matched && r[1].timeDiff == nil)
+        // A review item: the first candidate's time difference and picture distance.
+        #expect(r[2].status == .review && r[2].candidates == ["I3"])
+        #expect(r[2].timeDiff == 300 && r[2].distance == 0.5)
+    }
+
+    @Test func retryFlagIsStructured() async throws {
+        var h = Harness()
+        let ok = h.asset("ok"), gone = h.asset("gone", create: false), bad = h.asset("bad")
+        h.infos["bad.heic"] = nil
+        let cmpFail = h.asset("cf", date: nil), dayFail = h.asset("df")
+        let src = FakeSource([dayString: [immich("I1")], "2026-12-12": [immich("I9", at: base.addingTimeInterval(86400))]])
+        let cmp = FakeComparer(["I9": 0.9])
+        cmp.failing = ["I1"]
+        let r1 = try await h.run([h.entry([ok, gone, bad])], source: todaySource([immich("I1")]), comparer: FakeComparer())
+        #expect(r1.map(\.retry) == [false, true, true])
+        let r2 = try await h.run([h.entry([cmpFail])], source: src, comparer: cmp)
+        #expect(r2[0].note == "compare failed" && r2[0].retry)
+        let failing = todaySource([immich("I1")])
+        failing.failingDays = ["2026-12-12"]
+        let r3 = try await h.run([h.entry([dayFail])], source: failing, comparer: FakeComparer())
+        #expect(r3[0].note == "candidates failed" && r3[0].retry)
+    }
+
+    @Test func missingThumbnailIsNotRetried() async throws {
+        var h = Harness()
+        let a = h.asset("a")
+        let cmp = FakeComparer()
+        cmp.missing = ["I1"]
+        let r = try await h.run([h.entry([a])], source: todaySource([immich("I1")]), comparer: cmp)
+        // Never trusted without a comparison, still offered, but a rerun cannot change it.
+        #expect(r[0].status == .review && r[0].candidates == ["I1"])
+        #expect(r[0].note == "thumbnail missing" && !r[0].retry)
+        // A temporary failure wins: a rerun may change the result.
+        let b = h.asset("b", date: nil)
+        let both = FakeComparer()
+        both.missing = ["I1"]
+        both.failing = ["I2"]
+        let r2 = try await h.run([h.entry([b])], source: todaySource([immich("I1"), immich("I2")]), comparer: both)
+        #expect(r2[0].note == "compare failed" && r2[0].retry)
+    }
+
+    @Test func resultRecordsExportFile() async throws {
+        var h = Harness()
+        let a = h.asset("a"), m = h.asset("m", kind: .multiPinMap, ext: "png"), g = h.asset("g", create: false)
+        let r = try await h.run([h.entry([a, m, g])], source: todaySource([immich("I1")]), comparer: FakeComparer())
+        #expect(r.map(\.file) == ["a.heic", "m.png", "g.heic"])
     }
 }

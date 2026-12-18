@@ -18,26 +18,29 @@ import Testing
             issues: [ParseIssue(file: file, kind: .badSidecar)])
         let results = [
             MatchResult(entryFile: file, assetId: "a", status: .matched, immichAssetId: "X", method: .time),
-            MatchResult(entryFile: file, assetId: "b", status: .review, candidates: ["Y"], note: "compare failed"),
-            MatchResult(entryFile: file, assetId: "c", status: .unmatched, note: "candidates failed"),
-            MatchResult(entryFile: file, assetId: "d", status: .unmatched, note: "probe failed: unreadable"),
-            MatchResult(entryFile: file, assetId: "e", status: .unmatched, note: "no sidecar date"),
+            MatchResult(entryFile: file, assetId: "b", status: .review, candidates: ["Y"], note: "compare failed", retry: true),
+            MatchResult(entryFile: file, assetId: "c", status: .unmatched, note: "candidates failed", retry: true),
+            MatchResult(entryFile: file, assetId: "d", status: .unmatched, note: "probe failed: unreadable", retry: true),
+            MatchResult(entryFile: file, assetId: "e", status: .review, candidates: ["W"], note: "thumbnail missing"),
             // Not in this export: left out of every count.
-            MatchResult(entryFile: "Entries/gone.html", assetId: "z", status: .review, note: "compare failed"),
+            MatchResult(entryFile: "Entries/gone.html", assetId: "z", status: .review, note: "compare failed", retry: true),
         ]
         let s = RunSummary(export: export, results: results, missingThumbnails: 2)
         #expect(s.results.count == 5)
-        #expect(s.counts.total == 5 && s.counts.matched == 1 && s.counts.review == 1)
+        #expect(s.counts.total == 5 && s.counts.matched == 1 && s.counts.review == 2)
+        // The structured flag counts, not the note text.
         #expect(s.retryable == 3)
+        #expect(s.noThumbnail == 1)
         #expect(s.missingThumbnails == 2)
         #expect(s.undated == 1)
         #expect(s.parseIssues == 1)
         #expect(s.lines.contains("3 items failed temporarily; run the same command again to retry them."))
-        #expect(s.lines.contains("2 Immich thumbnails are missing; a rerun cannot fix these."))
+        #expect(s.lines.contains("1 items could not be compared: 2 Immich thumbnails are missing. A rerun cannot fix these."))
 
         let clean = RunSummary(export: export, results: [results[0]], missingThumbnails: 0)
         #expect(clean.lines.contains("0 items failed temporarily."))
         #expect(clean.lines.contains("0 Immich thumbnails are missing."))
+        #expect(!clean.lines.contains { $0.contains("matched again") })
     }
 
     @Test func preflightRejectsNonImage() async {
