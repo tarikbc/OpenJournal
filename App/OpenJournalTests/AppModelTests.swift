@@ -878,7 +878,11 @@ struct AppModelTests {
         #expect(!edit.hasUnsavedChanges)
         edit.title = "New title"
         #expect(edit.hasUnsavedChanges)
+        // The new entry was saved with its day's title: clearing it is a change too.
+        #expect(entry.title == EntryDay.defaultTitle(for: entry.day))
         edit.title = ""
+        #expect(edit.hasUnsavedChanges)
+        edit.title = entry.title ?? ""
         #expect(!edit.hasUnsavedChanges)
         edit.day = try #require(EntryDay.date(from: "2020-01-02"))
         #expect(edit.hasUnsavedChanges)

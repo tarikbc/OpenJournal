@@ -19,8 +19,7 @@ final class WriteEntryUITests: XCTestCase {
 
         let titleField = app.textFields["entryTitleField"]
         XCTAssertTrue(titleField.waitForExistence(timeout: 5))
-        titleField.tap()
-        titleField.typeText("Morning walk")
+        titleField.replaceText(with: "Morning walk")
 
         let body = app.textViews["entryBodyEditor"]
         body.tap()

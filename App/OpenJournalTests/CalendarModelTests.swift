@@ -118,6 +118,8 @@ struct CalendarModelTests {
         #expect(photos.today == "2026-12-17" && photos.day == "2026-12-17" && photos.lastDay == "2026-12-17")
         let draft = try #require(model.openEditor(entry: nil))
         #expect(draft.latestDay == "2026-12-17")
+        // The new entry's title is its journal day's (in the iPhone's language).
+        #expect(draft.title == EntryDay.defaultTitle(for: "2026-12-17"))
         draft.title = "After midnight"
         try await draft.save()
         let saved = try #require(model.repository?.entries.first)
@@ -240,6 +242,54 @@ struct CalendarModelTests {
         #expect(CalendarModel.moveTargets(for: storedCopy, stats: crowded).isEmpty)
         // An entry of a day that is not crowded offers no move.
         #expect(CalendarModel.moveTargets(for: saved[0], stats: crowded).isEmpty)
+    }
+
+    /// The tests pin the language: the iPhone's own language gives other names.
+    private static let british = Locale(identifier: "en_GB")
+
+    @Test func moveUpdatesDefaultTitle() async throws {
+        let (journal, _) = try await self.journal([])
+        defer { journal.cleanUp() }
+        let repository = journal.repository
+        let model = CalendarModel(
+            repository: repository, config: AppConfig(defaults: Self.defaults()),
+            now: { Self.local("2026-12-15", 20) }, locale: Self.british)
+
+        // A title that is still its day's default (spaces around it too) becomes the new day's.
+        let titled = try await repository.save(entry("2026-12-12", title: "Saturday, 12 Dec 2026"), original: nil)
+        let moved = try await model.move(titled, to: d("2026-12-11"))
+        #expect(moved.day == "2026-12-11" && moved.title == "Friday, 11 Dec 2026" && moved.body == titled.body)
+        #expect(repository.entries.first { $0.id == titled.id }?.title == "Friday, 11 Dec 2026")
+        let spaced = try await repository.save(entry("2026-12-12", title: " Saturday, 12 Dec 2026  "), original: nil)
+        #expect(try await model.move(spaced, to: d("2026-12-13")).title == "Sunday, 13 Dec 2026")
+
+        // An entry with no title stays without one: only a new entry gets a title.
+        let plain = try await repository.save(
+            Entry(
+                id: UUID(), day: "2026-12-12", timeZone: TimeZone.current.identifier,
+                createdAt: Self.local("2026-12-12", 21), updatedAt: Self.local("2026-12-12", 21), body: "Text."),
+            original: nil)
+        #expect(try await model.move(plain, to: d("2026-12-10")).title == nil)
+        // The move is stored: the next unlock reads the new title.
+        let reopened = journal.reopened()
+        try await reopened.load()
+        #expect(reopened.entries.first { $0.id == titled.id }?.title == "Friday, 11 Dec 2026")
+    }
+
+    @Test func moveKeepsTypedTitle() async throws {
+        let (journal, _) = try await self.journal([])
+        defer { journal.cleanUp() }
+        let repository = journal.repository
+        let model = CalendarModel(
+            repository: repository, config: AppConfig(defaults: Self.defaults()),
+            now: { Self.local("2026-12-15", 20) }, locale: Self.british)
+
+        let typed = try await repository.save(entry("2026-12-12", title: "Market day"), original: nil)
+        #expect(try await model.move(typed, to: d("2026-12-11")).title == "Market day")
+        // The default title of another day is a typed title here.
+        let otherDay = try await repository.save(entry("2026-12-12", title: "Thursday, 10 Dec 2026"), original: nil)
+        #expect(try await model.move(otherDay, to: d("2026-12-13")).title == "Thursday, 10 Dec 2026")
+        #expect(repository.entries.first { $0.id == typed.id }?.title == "Market day")
     }
 
     // MARK: Months and the habit start

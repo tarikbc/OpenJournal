@@ -41,8 +41,7 @@ final class TodayPhotosUITests: XCTestCase {
         XCTAssertEqual(tiles.element(boundBy: 1).label, "Photo 2 of 2")
         XCTAssertTrue(app.buttons["Remove place Pinheiros market"].exists)
         let titleField = app.textFields["entryTitleField"]
-        titleField.tap()
-        titleField.typeText("Market day")
+        titleField.replaceText(with: "Market day")
         app.buttons["doneButton"].tap()
 
         // The card opens the reading view; Edit opens the editor with them.
