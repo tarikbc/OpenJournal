@@ -209,6 +209,9 @@ leak of any of them, revoke the devices and pair them again.
 Residual risk: over plain HTTP the proof cannot be bound to the connection, so a fake host that can reach the real
 server's home listener could relay the nonce to it and pass the answer back. The home listener must therefore be
 reachable only from the home LAN. This does not depend on who can reach the away address: it gives no proofs.
+Put plainly: every device that can reach the home listener (any device on the LAN, a VPN peer with LAN access, another
+container on the server's Docker network) can get a valid proof for any host name it chooses, so the whole LAN must be
+trusted.
 
 Pairings live in the server database. A server restored from a snapshot drops every pairing made after that snapshot:
 those devices get `401 unauthorized` and must pair again with a new invite. The device keeps its local entries; the
