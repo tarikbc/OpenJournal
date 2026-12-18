@@ -14,7 +14,8 @@ public struct MatchResult: Codable, Sendable, Equatable {
     public var immichAssetId: String?
     public var method: MatchMethod?
     public var distance: Float?
-    /// For `review`: Immich asset ids, best first, at most 5.
+    /// Immich asset ids, best first, at most 5. For `review`: the choices. For `matched`: the
+    /// other candidates the matcher saw, for a correction.
     public var candidates: [String]
     /// Short reason, never a title or text from the entry.
     public var note: String?
@@ -137,16 +138,15 @@ public struct Matcher: Sendable {
 
     static let retryNotes = ["probe failed", "compare failed", "candidates failed"]
 
-    private static func isRetry(_ r: MatchResult) -> Bool {
+    static func isRetry(_ r: MatchResult) -> Bool {
         guard let n = r.note else { return false }
         return retryNotes.contains { n.hasPrefix($0) }
     }
 
-    /// True for task cancellation, a cancelled URL load, or any error in a cancelled task.
+    /// True for `CancellationError`, or any error (such as `URLError.cancelled`) in a cancelled
+    /// task. A `URLError.cancelled` while the task runs on is an ordinary failure.
     static func isCancellation(_ error: Error) -> Bool {
-        if error is CancellationError { return true }
-        if let e = error as? URLError, e.code == .cancelled { return true }
-        return Task.isCancelled
+        error is CancellationError || Task.isCancelled
     }
 
     /// Matches the assets of `entries`. Throws only `CancellationError`; every other problem
@@ -188,6 +188,12 @@ public struct Matcher: Sendable {
             }
         }
         resolveClashes(&scored, state: &state)
+        // A match keeps the other candidates it saw, so a wrong match can be corrected.
+        for i in scored.indices where !scored[i].fixed && scored[i].result.status == .matched {
+            let id = scored[i].result.immichAssetId
+            scored[i].result.candidates = Array(
+                scored[i].alternatives.filter { $0 != id }.prefix(Matcher.maxReviewCandidates))
+        }
         return scored.map(\.result)
     }
 
@@ -302,7 +308,7 @@ public struct Matcher: Sendable {
         }
         func scoreAll(_ list: [ImmichAsset]) async throws -> [(ImmichAsset, Float)] {
             let todo = list.filter { state.pairs[pairKey($0)] == nil }.map(\.id)
-            if todo.count > 1 { await comparer.prepare(immichAssetIds: todo) }
+            if todo.count > 1 { await comparer.prepare(exportFile: file, immichAssetIds: todo) }
             var s: [(ImmichAsset, Float)] = []
             for c in list { if let d = try await cachedDistance(c) { s.append((c, d)) } }
             return s.enumerated().sorted {

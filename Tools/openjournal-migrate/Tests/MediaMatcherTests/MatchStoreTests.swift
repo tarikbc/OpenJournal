@@ -161,7 +161,9 @@ final class ProgressLog: @unchecked Sendable {
                 ExportEntry(sourceFile: "Entries/2026-12-10.html", day: "2026-12-10", title: nil, assets: [m]),
                 ExportEntry(sourceFile: "Entries/2026-12-11.html", day: dayString, title: nil, assets: [a]),
             ], issues: [])
+        // The comparer cancels the run's task, as Ctrl-C does, during the second chunk.
         let cmp = FakeComparer()
+        cmp.cancelTaskOnCall = true
         cmp.cancelling = ["I1"]
         let infos = h.infos
         let out = tempFolder("oj-out")
@@ -172,9 +174,8 @@ final class ProgressLog: @unchecked Sendable {
                 guard let i = infos[url.lastPathComponent] else { throw MediaProbeError.unreadable("") }
                 return i
             })
-        await #expect(throws: CancellationError.self) {
-            _ = try await runner.run(export, entries: export.entries, progress: { _ in })
-        }
+        let task = Task { try await runner.run(export, entries: export.entries, progress: { _ in }) }
+        await #expect(throws: CancellationError.self) { _ = try await task.value }
         #expect(try MatchStore.load(out: out).map(\.assetId) == ["m"])
     }
 }

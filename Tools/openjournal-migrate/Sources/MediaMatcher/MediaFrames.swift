@@ -1,5 +1,6 @@
 import AVFoundation
 import CoreGraphics
+import CryptoKit
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
@@ -63,5 +64,16 @@ enum MediaFrames {
         generator.maximumSize = CGSize(width: maxPixel, height: maxPixel)
         let at = seconds.isFinite && seconds > 0.5 ? 0.5 : 0
         return try await generator.image(at: CMTime(seconds: at, preferredTimescale: 600)).image
+    }
+}
+
+/// A cache key for a file that changes when the file does: its name, size and modification time.
+enum FileStamp {
+    static func key(_ file: URL, name: String) -> String {
+        let attrs = try? FileManager.default.attributesOfItem(atPath: file.path)
+        let size = (attrs?[.size] as? NSNumber)?.int64Value ?? -1
+        let time = (attrs?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? -1
+        let text = "\(name)\u{1F}\(size)\u{1F}\(time)"
+        return SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 }

@@ -95,9 +95,15 @@ public struct ReportWriter: Sendable {
         return done
     }
 
+    /// The page-relative path of an export file's thumbnail.
+    /// The name changes with the file's size and modification time.
+    static func exportThumbnailPath(root: URL, file: String) -> String {
+        let key = FileStamp.key(root.appendingPathComponent(file), name: file)
+        return "thumbs/e-\(key.prefix(32)).jpg"
+    }
+
     private func exportThumbnail(_ file: String) async -> String? {
-        let digest = SHA256.hash(data: Data(file.utf8)).map { String(format: "%02x", $0) }
-        let path = "thumbs/e-\(digest.joined().prefix(32)).jpg"
+        let path = Self.exportThumbnailPath(root: exportRoot, file: file)
         let target = out.appendingPathComponent(path)
         if FileManager.default.fileExists(atPath: target.path) { return path }
         guard
@@ -243,21 +249,31 @@ public struct ReportWriter: Sendable {
             case nil: method = "earlier decision"
             }
             let distance = r.distance.map { String(format: " · distance %.3f", $0) } ?? ""
-            return #"<div \#(attrs)><div class="pics">\#(ours)\#(theirs)</div><p class="meta">Matched by \#(method)\#(distance)\#(note)</p></div>"#
+            // A correction: keep the match (the default), another candidate, or none.
+            let name = "o\(index)"
+            let keep = #"<label class="choice no"><input type="radio" name="\#(name)" value="" data-keep checked><span>Keep the match</span></label>"#
+            let override = #"<details class="override" data-decision="override"><summary>Wrong match</summary><div class="pics">\#(keep)\#(choices(r.candidates, name: name, pictures: pictures))</div></details>"#
+            return #"<div \#(attrs)><div class="pics">\#(ours)\#(theirs)</div><p class="meta">Matched by \#(method)\#(distance)\#(note)</p>\#(override)</div>"#
         case .review:
             let name = "c\(index)"
-            var choices = ""
-            for (i, id) in r.candidates.prefix(Matcher.maxReviewCandidates).enumerated() {
-                let caption = "Candidate \(i + 1) · \(id.prefix(8))"
-                choices += #"<label class="choice"><input type="radio" name="\#(name)" value="\#(e(id))">\#(figure(pictures.immich[id], caption: caption))</label>"#
-            }
-            choices += #"<label class="choice no"><input type="radio" name="\#(name)" value=""><span>Not in Immich</span></label>"#
-            return #"<fieldset \#(attrs)><legend>Review</legend><div class="pics">\#(ours)\#(choices)</div><p class="meta">Choose the same picture\#(note)</p></fieldset>"#
+            return #"<fieldset \#(attrs) data-decision="review"><legend>Review</legend><div class="pics">\#(ours)\#(choices(r.candidates, name: name, pictures: pictures))</div><p class="meta">Choose the same picture\#(note)</p></fieldset>"#
         case .unmatched:
             return #"<div \#(attrs)><div class="pics">\#(ours)</div><p class="meta">Not found in Immich\#(note)</p></div>"#
         case .skipped:
             return #"<div \#(attrs)><div class="pics">\#(ours)</div><p class="meta">Skipped: \#(e(asset.kind.rawValue))</p></div>"#
         }
+    }
+
+    /// One radio per candidate (with its picture), then "Not in Immich".
+    private func choices(_ ids: [String], name: String, pictures: Pictures) -> String {
+        let e = Self.escape
+        var html = ""
+        for (i, id) in ids.prefix(Matcher.maxReviewCandidates).enumerated() {
+            let caption = "Candidate \(i + 1) · \(id.prefix(8))"
+            html += #"<label class="choice"><input type="radio" name="\#(name)" value="\#(e(id))">\#(figure(pictures.immich[id], caption: caption))</label>"#
+        }
+        html += #"<label class="choice no"><input type="radio" name="\#(name)" value=""><span>Not in Immich</span></label>"#
+        return html
     }
 
     // MARK: Style and script (hashed into the Content-Security-Policy)
@@ -298,6 +314,10 @@ public struct ReportWriter: Sendable {
         .choice:has(input:checked){border-color:var(--warn)}
         .choice.no{justify-content:center;min-height:150px}
         .meta{margin:6px 0 0;color:var(--muted);font-size:12px}
+        .override{margin-top:6px}
+        .override summary{cursor:pointer;color:var(--muted);font-size:12px}
+        .override .pics{margin-top:6px}
+        .s-matched:has(.override input:checked:not([data-keep])){border-left-color:var(--bad)}
         body[data-filter="review"] .asset:not(.s-review),body[data-filter="unmatched"] .asset:not(.s-unmatched){display:none}
         body[data-filter="review"] .entry:not(:has(.s-review)),body[data-filter="unmatched"] .entry:not(:has(.s-unmatched)){display:none}
         """
@@ -312,19 +332,25 @@ public struct ReportWriter: Sendable {
               buttons.forEach(function (o) { o.classList.toggle('on', o === b); });
             });
           });
-          var items = document.querySelectorAll('.s-review');
+          var items = document.querySelectorAll('[data-decision]');
+          var reviews = document.querySelectorAll('[data-decision="review"]').length;
           var count = document.getElementById('decided');
           function decisions() {
             var out = [];
             items.forEach(function (f) {
               var c = f.querySelector('input[type=radio]:checked');
-              if (!c) { return; }
-              out.push({ assetId: f.dataset.assetId, entryFile: f.dataset.entryFile,
-                immichAssetId: c.value === '' ? null : c.value });
+              if (!c || c.hasAttribute('data-keep')) { return; }
+              var a = f.closest('.asset');
+              out.push({ kind: f.dataset.decision, assetId: a.dataset.assetId,
+                entryFile: a.dataset.entryFile, immichAssetId: c.value === '' ? null : c.value });
             });
             return out;
           }
-          function update() { count.textContent = decisions().length + ' of ' + items.length + ' review items chosen'; }
+          function update() {
+            var d = decisions();
+            var r = d.filter(function (x) { return x.kind === 'review'; }).length;
+            count.textContent = r + ' of ' + reviews + ' review items chosen, ' + (d.length - r) + ' wrong matches marked';
+          }
           document.addEventListener('change', update);
           update();
           document.getElementById('save').addEventListener('click', function () {

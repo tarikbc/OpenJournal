@@ -77,7 +77,7 @@ import Testing
 
         // Remembered on disk for the next run, and skipped by prepare.
         let next = VisionComparer(client: immich.client, cache: cache, session: immich.session)
-        await next.prepare(immichAssetIds: ["gone"])
+        await next.prepare(exportFile: exportFile, immichAssetIds: ["gone"])
         await #expect(throws: VisionComparerError.thumbnailMissing) {
             try await next.distance(exportFile: exportFile, immichAssetId: "gone")
         }
@@ -95,7 +95,8 @@ import Testing
             client: immich.client, cache: dir.appendingPathComponent("cache"),
             session: immich.session)
 
-        await cmp.prepare(immichAssetIds: ["t0", "t1", "t2", "t3", "t4", "t5", "t0", "nope"])
+        await cmp.prepare(
+            exportFile: exportFile, immichAssetIds: ["t0", "t1", "t2", "t3", "t4", "t5", "t0", "nope"])
         #expect(immich.thumbnailRequests.count == 7)
         for i in 0..<6 {
             _ = try await cmp.distance(exportFile: exportFile, immichAssetId: "t\(i)")
@@ -105,6 +106,57 @@ import Testing
             try await cmp.distance(exportFile: exportFile, immichAssetId: "nope")
         }
         #expect(immich.thumbnailRequests.count == 7)
+    }
+
+    @Test func badExportFilePrintedOnce() async throws {
+        let dir = tempFolder("oj-vision")
+        let bad = dir.appendingPathComponent("bad.jpg")
+        try Data("not a picture".utf8).write(to: bad)
+        let immich = FakeImmich(
+            assets: [],
+            thumbnails: [
+                "t0": TestPictures.jpeg(seed: 0, width: 160, height: 120),
+                "t1": TestPictures.jpeg(seed: 1, width: 160, height: 120),
+            ])
+        let cmp = VisionComparer(
+            client: immich.client, cache: dir.appendingPathComponent("cache"),
+            session: immich.session)
+        await cmp.prepare(exportFile: bad, immichAssetIds: ["t0", "t1"])
+        for id in ["t0", "t1", "t0"] {
+            await #expect(throws: VisionComparerError.unreadablePicture) {
+                try await cmp.distance(exportFile: bad, immichAssetId: id)
+            }
+        }
+        // One decode for the bad file, and no download for it.
+        #expect(await cmp.exportDecodes == 1)
+        #expect(immich.thumbnailRequests.isEmpty)
+    }
+
+    @Test func cacheKeyChangesWithFile() throws {
+        let dir = tempFolder("oj-stamp")
+        let file = dir.appendingPathComponent("Resources/a.jpg")
+        try FileManager.default.createDirectory(
+            at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("one".utf8).write(to: file)
+        let fm = FileManager.default
+        try fm.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_000_000)], ofItemAtPath: file.path)
+        let print1 = VisionComparer.exportPrintName(file)
+        let thumb1 = ReportWriter.exportThumbnailPath(root: dir, file: "Resources/a.jpg")
+        #expect(VisionComparer.exportPrintName(file) == print1)
+        #expect(print1.hasPrefix("export-") && print1.hasSuffix(".print"))
+        #expect(thumb1.hasPrefix("thumbs/e-") && thumb1.hasSuffix(".jpg"))
+
+        // Other size, same time.
+        try Data("three".utf8).write(to: file)
+        try fm.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_000_000)], ofItemAtPath: file.path)
+        let print2 = VisionComparer.exportPrintName(file)
+        let thumb2 = ReportWriter.exportThumbnailPath(root: dir, file: "Resources/a.jpg")
+        #expect(print2 != print1 && thumb2 != thumb1)
+
+        // Same size, other time.
+        try fm.setAttributes([.modificationDate: Date(timeIntervalSince1970: 2_000_000)], ofItemAtPath: file.path)
+        #expect(VisionComparer.exportPrintName(file) != print2)
+        #expect(ReportWriter.exportThumbnailPath(root: dir, file: "Resources/a.jpg") != thumb2)
     }
 
     @Test func downloadGateAllowsFourAtOnce() async throws {

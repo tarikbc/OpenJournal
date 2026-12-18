@@ -34,7 +34,7 @@ final class FakeComparer: PictureComparer, @unchecked Sendable {
     private(set) var calls: [String] = []
     private(set) var prepared: [[String]] = []
     init(_ table: [String: Float] = [:]) { self.table = table }
-    func prepare(immichAssetIds: [String]) async {
+    func prepare(exportFile: URL, immichAssetIds: [String]) async {
         lock.withLock { prepared.append(immichAssetIds) }
     }
     func distance(exportFile: URL, immichAssetId: String) async throws -> Float {
@@ -126,6 +126,7 @@ func todaySource(_ a: [ImmichAsset]) -> FakeSource { FakeSource([dayString: a]) 
         #expect(r[0].status == .matched)
         #expect(r[0].immichAssetId == "I1")
         #expect(r[0].method == .time)
+        #expect(r[0].candidates.isEmpty)
         #expect(cmp.calls.count == 1)
     }
 
@@ -154,6 +155,8 @@ func todaySource(_ a: [ImmichAsset]) -> FakeSource { FakeSource([dayString: a]) 
         #expect(r1[0].status == .matched && r1[0].method == .timeAndPicture)
         #expect(r1[0].immichAssetId == "I2")
         #expect(r1[0].distance == 0.1)
+        // The other candidates it saw are kept, for a "wrong match" correction.
+        #expect(r1[0].candidates == ["I3", "I1"])
         // Too close to the second.
         let r2 = try await h.run([h.entry([a])], source: src(), comparer: FakeComparer(["I1": 0.10, "I2": 0.13, "I3": 0.9]))
         #expect(r2[0].status == .review)
@@ -474,18 +477,14 @@ func todaySource(_ a: [ImmichAsset]) -> FakeSource { FakeSource([dayString: a]) 
         var h = Harness()
         let a = h.asset("a"), b = h.asset("b", date: base.addingTimeInterval(60))
         let h2 = h
-        // URLError.cancelled from the comparer is cancellation, not a failed comparison.
+        // In a cancelled task, URLError.cancelled is cancellation, not a failed comparison.
         let cmp = FakeComparer()
+        cmp.cancelTaskOnCall = true
         cmp.cancelling = ["I1"]
-        await #expect(throws: CancellationError.self) {
-            _ = try await h2.run([h2.entry([a])], source: todaySource([immich("I1")]), comparer: cmp)
+        let cancelled = Task {
+            try await h2.run([h2.entry([a])], source: todaySource([immich("I1")]), comparer: cmp)
         }
-        // The same from the candidate source.
-        let src = todaySource([immich("I1")])
-        src.cancellingDays = [dayString]
-        await #expect(throws: CancellationError.self) {
-            _ = try await h2.run([h2.entry([a])], source: src, comparer: FakeComparer())
-        }
+        await #expect(throws: CancellationError.self) { _ = try await cancelled.value }
         // A cancelled task stops before the next asset.
         let cmp2 = FakeComparer()
         cmp2.cancelTaskOnCall = true
@@ -495,6 +494,20 @@ func todaySource(_ a: [ImmichAsset]) -> FakeSource { FakeSource([dayString: a]) 
         }
         await #expect(throws: CancellationError.self) { _ = try await task.value }
         #expect(cmp2.calls == ["a.heic|I1"])
+    }
+
+    @Test func spuriousCancelledURLErrorIsNotCancellation() async throws {
+        var h = Harness()
+        let a = h.asset("a")
+        // The task is not cancelled: URLError.cancelled is an ordinary failure of this asset.
+        let cmp = FakeComparer()
+        cmp.cancelling = ["I1"]
+        let r = try await h.run([h.entry([a])], source: todaySource([immich("I1")]), comparer: cmp)
+        #expect(r[0].status == .review && r[0].candidates == ["I1"] && r[0].note == "compare failed")
+        let src = todaySource([immich("I1")])
+        src.cancellingDays = [dayString]
+        let r2 = try await h.run([h.entry([a])], source: src, comparer: FakeComparer())
+        #expect(r2[0].status != .matched && r2[0].note == "candidates failed")
     }
 
     @Test func partialReadGivesNoHash() throws {

@@ -6,13 +6,13 @@ import Vision
 /// Compares an export file with an Immich asset. Lower means more similar.
 public protocol PictureComparer: Sendable {
     func distance(exportFile: URL, immichAssetId: String) async throws -> Float
-    /// A hint that these candidates are about to be compared, so their pictures can be
-    /// fetched together. Errors are ignored here; `distance` reports them.
-    func prepare(immichAssetIds: [String]) async
+    /// A hint that `exportFile` is about to be compared with these candidates, so their
+    /// pictures can be fetched together. Errors are ignored here; `distance` reports them.
+    func prepare(exportFile: URL, immichAssetIds: [String]) async
 }
 
 extension PictureComparer {
-    public func prepare(immichAssetIds: [String]) async {}
+    public func prepare(exportFile: URL, immichAssetIds: [String]) async {}
 }
 
 public enum VisionComparerError: Error, Equatable, Sendable {
@@ -38,7 +38,11 @@ public actor VisionComparer: PictureComparer {
     private let gate = DownloadGate(limit: 4)
     private var missing: Set<String>
     private var exportPrints: [String: VNFeaturePrintObservation] = [:]
+    /// Export files whose print failed in this run: a bad file costs one decode, no downloads.
+    private var failedExports: [String: VisionComparerError] = [:]
     private var immichPrints: [String: VNFeaturePrintObservation] = [:]
+    /// Export files decoded for a print (for tests).
+    private(set) var exportDecodes = 0
 
     /// `session` loads the thumbnails; the default is ephemeral, so nothing lands in a
     /// shared URL cache outside `cache`.
@@ -55,9 +59,14 @@ public actor VisionComparer: PictureComparer {
                 at: cache.appendingPathComponent(sub), withIntermediateDirectories: true,
                 attributes: [.posixPermissions: 0o700])
         }
+        missing = Self.missingThumbnails(cache: cache)
+    }
+
+    /// The Immich ids that have no thumbnail, as remembered in `cache/missing.json`.
+    public static func missingThumbnails(cache: URL) -> Set<String> {
         let list = (try? Data(contentsOf: cache.appendingPathComponent("missing.json")))
             .flatMap { try? JSONDecoder().decode([String].self, from: $0) }
-        missing = Set(list ?? [])
+        return Set(list ?? [])
     }
 
     /// Where the thumbnail of `immichAssetId` is cached.
@@ -74,6 +83,16 @@ public actor VisionComparer: PictureComparer {
         return plain ? id : "h-" + sha256Hex(id)
     }
 
+    /// The cache file name of an export file's feature print. It changes with the file's size
+    /// and modification time, so a replaced file is never compared by its old print.
+    static func exportPrintName(_ file: URL) -> String {
+        "export-\(exportKey(file)).print"
+    }
+
+    private static func exportKey(_ file: URL) -> String {
+        FileStamp.key(file, name: file.standardizedFileURL.path)
+    }
+
     static func sha256Hex(_ text: String) -> String {
         SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
     }
@@ -82,14 +101,16 @@ public actor VisionComparer: PictureComparer {
 
     public func distance(exportFile: URL, immichAssetId id: String) async throws -> Float {
         if missing.contains(id) { throw VisionComparerError.thumbnailMissing }
-        let theirs = try await immichPrint(id)
         let ours = try await exportPrint(exportFile)
+        let theirs = try await immichPrint(id)
         var d: Float = 0
         try ours.computeDistance(&d, to: theirs)
         return d
     }
 
-    public func prepare(immichAssetIds ids: [String]) async {
+    public func prepare(exportFile: URL, immichAssetIds ids: [String]) async {
+        // Nothing to download for an export file that cannot be compared.
+        guard (try? await exportPrint(exportFile)) != nil else { return }
         let fm = FileManager.default
         var seen = Set<String>()
         let todo = ids.filter { id in
@@ -111,18 +132,28 @@ public actor VisionComparer: PictureComparer {
     }
 
     private func exportPrint(_ file: URL) async throws -> VNFeaturePrintObservation {
-        let key = Self.sha256Hex(file.standardizedFileURL.path)
+        let key = Self.exportKey(file)
         if let p = exportPrints[key] { return p }
+        if let failure = failedExports[key] { throw failure }
         let url = cache.appendingPathComponent("prints/export-\(key).print")
         if let p = Self.loadPrint(url) {
             remember(&exportPrints, key, p)
             return p
         }
-        let image = try await MediaFrames.picture(of: file, maxPixel: Self.maxPixel)
-        let p = try Self.featurePrint(image)
-        Self.savePrint(p, url)
-        remember(&exportPrints, key, p)
-        return p
+        exportDecodes += 1
+        do {
+            let image = try await MediaFrames.picture(of: file, maxPixel: Self.maxPixel)
+            let p = try Self.featurePrint(image)
+            Self.savePrint(p, url)
+            remember(&exportPrints, key, p)
+            return p
+        } catch {
+            // A cancelled run is not the file's fault.
+            if error is CancellationError || Task.isCancelled { throw error }
+            let failure = error as? VisionComparerError ?? .unreadablePicture
+            failedExports[key] = failure
+            throw failure
+        }
     }
 
     private func immichPrint(_ id: String) async throws -> VNFeaturePrintObservation {

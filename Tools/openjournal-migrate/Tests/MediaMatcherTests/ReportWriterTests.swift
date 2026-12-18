@@ -79,6 +79,7 @@ private func occurrences(of needle: String, in text: String) -> Int {
         // Review choices: each candidate and "Not in Immich".
         #expect(html.contains(#"value="I2""#) && html.contains(#"value="I9""#))
         #expect(html.contains(#"value="""#) && html.contains("Not in Immich"))
+        #expect(html.contains(#"data-decision="review""#))
         #expect(html.contains("decisions.json"))
         // The empty entry has no section.
         #expect(!html.contains("2026-12-12.html"))
@@ -101,6 +102,49 @@ private func occurrences(of needle: String, in text: String) -> Int {
         #expect(occurrences(of: "<script", in: html) == 1)
         #expect(occurrences(of: "<style", in: html) == 1)
         #expect(html.contains("Content-Security-Policy"))
+    }
+
+    @Test func reportOffersOverrideForMatches() async throws {
+        let f = try ReportFixture(pictures: ["A", "B", "C"], immich: ["I1", "I2", "I3"])
+        let file = "Entries/2026-12-11.html"
+        let entries = [
+            ExportEntry(
+                sourceFile: file, day: "2026-12-11", title: nil,
+                assets: [f.asset("A"), f.asset("B"), f.asset("C")]),
+        ]
+        let results = [
+            MatchResult(
+                entryFile: file, assetId: "A", status: .matched, immichAssetId: "I1",
+                method: .timeAndPicture, distance: 0.1, candidates: ["I2"]),
+            MatchResult(
+                entryFile: file, assetId: "B", status: .matched, immichAssetId: "I3", method: .time,
+                distance: 0.2),
+            MatchResult(entryFile: file, assetId: "C", status: .review, candidates: ["I2"]),
+        ]
+        let html = try await f.write(entries, results)
+        func block(_ id: String) -> String {
+            let start = html.range(of: #"data-asset-id="\#(id)""#)!.upperBound
+            let rest = html[start...]
+            let end = rest.range(of: "data-asset-id=")?.lowerBound ?? rest.endIndex
+            return String(rest[..<end])
+        }
+        // Every automatic match can be corrected: the other candidates, "Not in Immich",
+        // or keep the match (the default).
+        let a = block("A")
+        #expect(a.contains(#"data-decision="override""#) && a.contains("Wrong match"))
+        #expect(a.contains(#"value="I2""#) && a.contains("thumbs/i-I2.jpg"))
+        #expect(a.contains("Not in Immich") && a.contains("Keep the match"))
+        #expect(a.contains("checked"))
+        // No stored candidates: only "Not in Immich" (and keep).
+        let b = block("B")
+        #expect(b.contains(#"data-decision="override""#))
+        #expect(occurrences(of: #"type="radio""#, in: b) == 2)
+        #expect(b.contains("Not in Immich"))
+        // Review items are a different kind of decision.
+        #expect(block("C").contains(#"data-decision="review""#))
+        #expect(!block("C").contains("override"))
+        // The saved file says which kind each decision is.
+        #expect(ReportWriter.script.contains("kind: f.dataset.decision"))
     }
 
     @Test func reportEscapesTitles() async throws {
