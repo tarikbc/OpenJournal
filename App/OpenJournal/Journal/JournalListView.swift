@@ -11,6 +11,7 @@ struct JournalListView: View {
     }
 
     @State private var editor: EditorTarget?
+    @State private var addresses: AddressesModel?
 
     var body: some View {
         NavigationStack {
@@ -23,6 +24,14 @@ struct JournalListView: View {
             }
             .navigationTitle("Journal")
             .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { addresses = model.makeAddressesModel() } label: {
+                        Image(systemName: "network")
+                    }
+                    .buttonStyle(.glass)
+                    .accessibilityLabel("Addresses")
+                    .accessibilityIdentifier("addressesButton")
+                }
                 ToolbarItem(placement: .bottomBar) {
                     Button { editor = EditorTarget(entry: nil) } label: {
                         Image(systemName: "plus")
@@ -31,6 +40,9 @@ struct JournalListView: View {
                     .accessibilityLabel("New entry")
                     .accessibilityIdentifier("newEntryButton")
                 }
+            }
+            .sheet(item: $addresses) { addresses in
+                AddressesView(model: addresses)
             }
             .sheet(item: $editor) { target in
                 if let repository = model.repository {
