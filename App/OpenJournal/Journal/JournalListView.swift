@@ -135,6 +135,10 @@ struct JournalListView: View {
                     Label("Addresses", systemImage: "network")
                 }
                 .accessibilityIdentifier("addressesButton")
+                Button { path.append(.reminders) } label: {
+                    Label("Reminders", systemImage: "bell")
+                }
+                .accessibilityIdentifier("remindersButton")
             } label: {
                 Image(systemName: "ellipsis")
             }
@@ -224,6 +228,10 @@ struct JournalListView: View {
         case .daysToFill:
             if let calendar = model.calendar {
                 DaysToFillView(model: calendar, open: { model.open(day: $0) }, showDay: { path.append(.day($0)) })
+            }
+        case .reminders:
+            if let reminders = model.reminders {
+                RemindersView(model: reminders)
             }
         }
     }

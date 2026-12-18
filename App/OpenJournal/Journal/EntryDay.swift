@@ -38,11 +38,17 @@ enum EntryDay {
 
     /// The day a new entry started at `now` is about (see `dayEndsAtHour`).
     static func journalDay(for now: Date) -> String {
-        let calendar = calendar()
-        guard calendar.component(.hour, from: now) < dayEndsAtHour,
-            let dayBefore = calendar.date(byAdding: .day, value: -1, to: now)
-        else { return string(from: now) }
-        return string(from: dayBefore)
+        journalDay(for: now, timeZone: .current)
+    }
+
+    /// The journal day at `now` on a clock in `timeZone`.
+    static func journalDay(for now: Date, timeZone: TimeZone) -> String {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        let moment = calendar.component(.hour, from: now) < dayEndsAtHour
+            ? calendar.date(byAdding: .day, value: -1, to: now) ?? now : now
+        let c = calendar.dateComponents([.year, .month, .day], from: moment)
+        return String(format: "%04d-%02d-%02d", c.year ?? 1970, c.month ?? 1, c.day ?? 1)
     }
 
     /// Whole days from `day` to `today` (positive: `day` is in the past). Nil when either is not a day.

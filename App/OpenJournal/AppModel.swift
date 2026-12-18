@@ -98,11 +98,23 @@ final class AppModel {
     /// A journal day to open (`open(day:)`) that the timeline has not shown yet. It shows when no sheet is up.
     private(set) var habitRoute: JournalRoute?
     /// The day of `habitRoute`: the lock turns a route not yet shown back into a waiting day.
-    @ObservationIgnored private var habitRouteDay: String?
-    /// A day asked for while the journal was locked: it opens after the unlock.
-    @ObservationIgnored private var pendingDay: String?
-    /// The wall clock for journal days (today, a new entry's day, Today's photos, the calendar). `now` is the lock's.
+    @ObservationIgnored private var habitRouteDay: DayRequest?
+    /// A day asked for while the journal was locked: it opens after the unlock, on the same journal day only.
+    @ObservationIgnored private var pendingDay: DayRequest?
+    /// The wall clock for journal days (today, a new entry's day, Today's photos, the calendar, the reminders). `now`
+    /// is the lock's.
     @ObservationIgnored let currentDate: () -> Date
+    /// The reminder settings (Settings › Journal › Reminders). Made at unlock and dropped on lock, like the calendar.
+    private(set) var reminders: RemindersModel?
+    /// The iPhone's local notifications (a fake in tests).
+    @ObservationIgnored let notifications: any NotificationScheduling
+    /// The plain day marker that the bedtime check reads. The lock never deletes it.
+    @ObservationIgnored let marker: HabitMarker
+    /// The latest reschedule of the reminders (`entriesChanged()`). Each one runs after the one before it.
+    @ObservationIgnored private(set) var reminderTask: Task<Void, Never>?
+    /// A Keychain read threw in `route()` (the iPhone was not unlocked yet after a restart, for example in a background
+    /// launch for the bedtime check): the app stays locked and routes again at the next `.active` or unlock.
+    @ObservationIgnored private(set) var needsRoute = false
 
     init(
         vault: KeyVault,
@@ -120,10 +132,14 @@ final class AppModel {
         mediaSession: URLSession? = nil,
         now: @escaping () -> ContinuousClock.Instant = { ContinuousClock.now },
         currentDate: @escaping () -> Date = Date.init,
-        notificationCenter: NotificationCenter = .default
+        notificationCenter: NotificationCenter = .default,
+        notifications: any NotificationScheduling = SystemNotifications(),
+        marker: HabitMarker = HabitMarker()
     ) {
         self.vault = vault
         self.currentDate = currentDate
+        self.notifications = notifications
+        self.marker = marker
         self.config = config
         self.storeDirectory = storeDirectory
         self.makeAPI = makeAPI
@@ -169,9 +185,25 @@ final class AppModel {
 
     /// Picks the screen from what is stored. A half-finished setup resumes where it stopped. Setup never offers a
     /// new journal while the store folder holds data: a new key would never open those entries.
+    ///
+    /// A secret that cannot be read now (the read throws: before the first unlock after a restart, as in a background
+    /// launch for the bedtime check) is not a missing one: the app stays locked, never shows setup, and routes again
+    /// at the next `.active` or unlock. Only a secret that is not stored (nil) or empty leads to setup.
     func route() {
-        let hasToken = ((try? vault.secret(.deviceToken)) ?? nil).map { !$0.isEmpty } ?? false
-        let hasImmichKey = ((try? vault.secret(.immichAPIKey)) ?? nil).map { !$0.isEmpty } ?? false
+        needsRoute = false
+        let token: String?
+        let immichKey: String?
+        do {
+            token = try vault.secret(.deviceToken)
+            immichKey = try vault.secret(.immichAPIKey)
+        } catch {
+            needsRoute = true
+            setupFlow = nil
+            screen = .locked
+            return
+        }
+        let hasToken = token.map { !$0.isEmpty } ?? false
+        let hasImmichKey = immichKey.map { !$0.isEmpty } ?? false
         let start: SetupFlow.Step?
         if config.serverURL == nil || !hasToken {
             start = .server
@@ -219,6 +251,11 @@ final class AppModel {
     func unlock() async {
         // No Face ID prompt behind the recovery cover.
         guard screen == .locked, repository == nil, recoveryFlow == nil else { return }
+        // The Keychain could not be read at launch: pick the screen first (it may be setup).
+        if needsRoute {
+            route()
+            guard screen == .locked, !needsRoute else { return }
+        }
         guard await lock.unlock() else { return }
         await unlocked()
     }
@@ -242,8 +279,18 @@ final class AppModel {
             }
             self.repository = repository
             calendar = CalendarModel(repository: repository, config: config, now: currentDate)
+            reminders = RemindersModel(
+                config: config, center: notifications, marker: marker, now: currentDate,
+                onChange: { [weak self] in self?.entriesChanged() })
             screen = .journal
-            if let day = pendingDay { open(day: day) }
+            observeEntries(of: repository)
+            entriesChanged()
+            // A waiting day opens only on the journal day it was asked on (a reminder tap from last night does not
+            // start an entry on yesterday the next morning).
+            if let waiting = pendingDay {
+                pendingDay = nil
+                if waiting.askedOn == journalDay() { open(day: waiting.day) }
+            }
             startSync()
         } catch {
             lock.lock()
@@ -297,8 +344,10 @@ final class AppModel {
         repository?.close()
         repository = nil
         calendar = nil
+        // The day marker stays: the bedtime check reads it while the journal is locked.
+        reminders = nil
         // A day not shown yet waits for the next unlock; its route is chosen again from the entries then.
-        if habitRoute != nil { pendingDay = habitRouteDay }
+        if habitRoute != nil, let habitRouteDay { pendingDay = habitRouteDay }
         habitRoute = nil
         habitRouteDay = nil
         // Decoded pictures go too. The files in Caches/thumbnails stay (protected while the iPhone is locked).
@@ -325,6 +374,7 @@ final class AppModel {
             if wasBackgrounded { network.advance() }
             lock.willEnterForeground()
             if lock.state == .locked, screen == .journal { lockNow() }
+            if needsRoute, screen == .locked, repository == nil { route() }
             calendar?.refreshToday()
             if wasBackgrounded {
                 wasBackgrounded = false
@@ -502,13 +552,56 @@ final class AppModel {
     /// future day, opens nothing.
     func open(day: String) {
         guard let target = CalendarDay(day) else { return }
+        let request = DayRequest(day: target.text, askedOn: journalDay())
         guard let repository, lock.state == .unlocked else {
-            pendingDay = target.text
+            pendingDay = request
             return
         }
         pendingDay = nil
-        habitRoute = CalendarModel.route(for: target.text, entries: repository.entries, today: journalDay())
-        habitRouteDay = habitRoute == nil ? nil : target.text
+        habitRoute = CalendarModel.route(for: target.text, entries: repository.entries, today: request.askedOn)
+        habitRouteDay = habitRoute == nil ? nil : request
+    }
+
+    /// A journal day to open, and the journal day it was asked on.
+    private struct DayRequest {
+        let day: String
+        let askedOn: String
+    }
+
+    // MARK: Reminders
+
+    /// The entries changed (or the reminder settings did): while the journal is open, the day marker gets the journal
+    /// days with an entry, and the daily reminders are scheduled again. It runs after the unlock, after every change of
+    /// `repository.entries` (a save, a delete, a move, a sync), and when `RemindersModel` changes a setting. The marker
+    /// and the notifications get journal days only, never entry content.
+    func entriesChanged() {
+        guard let repository, lock.state == .unlocked else { return }
+        let days = Set(repository.entries.map(\.day))
+        let today = journalDay()
+        try? marker.update(daysWithEntries: days, today: today)
+        let reminded = marker.read().lastNudgedDay.map { Set([$0]) } ?? []
+        let settings = config.reminderSettings
+        let now = currentDate()
+        let center = notifications
+        let previous = reminderTask
+        reminderTask = Task {
+            await previous?.value
+            await ReminderPlan.reschedule(
+                daysWithEntries: days, settings: settings, now: now, alreadyReminded: reminded, center: center)
+        }
+    }
+
+    /// Calls `entriesChanged()` after each change of `repository.entries`, while `repository` is the open one.
+    private func observeEntries(of repository: JournalRepository) {
+        withObservationTracking {
+            _ = repository.entries
+        } onChange: { [weak self, weak repository] in
+            Task { @MainActor in
+                guard let self, let repository, self.repository === repository else { return }
+                self.entriesChanged()
+                self.observeEntries(of: repository)
+            }
+        }
     }
 
     /// The timeline showed `habitRoute`.

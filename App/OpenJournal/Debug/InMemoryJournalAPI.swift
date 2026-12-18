@@ -93,10 +93,26 @@ extension AppModel {
             library: DemoPhotoLibrary(),
             cacheFile: FileManager.default.temporaryDirectory
                 .appendingPathComponent("oj-uitest-checksums-\(UUID().uuidString).json"))
+        // Reminders: in-memory notifications (no system prompt; "-uitest-notifications-off" = denied) and a marker in
+        // a temporary folder.
+        let notifications = DemoNotifications(
+            status: arguments.contains("-uitest-notifications-off") ? .denied : .authorized)
+        let marker = HabitMarker(
+            directory: FileManager.default.temporaryDirectory
+                .appendingPathComponent("oj-uitest-reminders-\(UUID().uuidString)", isDirectory: true))
         return AppModel(
             vault: vault, config: config, storeDirectory: directory, makeAPI: { _, _ in api }, thumbnails: thumbnails,
             library: library, placeNames: PlaceNames(naming: DemoPlaceNaming()), placeSearch: DemoPlaceSearch(),
-            location: DemoLocation(), mediaSession: DemoImmich.session(), currentDate: currentDate)
+            location: DemoLocation(), mediaSession: DemoImmich.session(), currentDate: currentDate,
+            notifications: notifications, marker: marker)
+    }
+
+    /// "-uitest-reminder-tap <yyyy-MM-dd>": a tap on the reminder for that day at launch, as when a reminder opens the
+    /// app (through `NotificationRouter`, before the unlock).
+    static func uitestReminderTap() {
+        let arguments = CommandLine.arguments
+        guard let index = arguments.firstIndex(of: "-uitest-reminder-tap"), index + 1 < arguments.count else { return }
+        NotificationRouter.shared.handle(userInfo: [NotificationRouter.dayKey: arguments[index + 1]])
     }
 }
 #endif

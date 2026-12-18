@@ -386,6 +386,7 @@ private struct AppRig {
         let api = api
         return AppModel(
             vault: vault, config: AppConfig(defaults: defaults), storeDirectory: directory,
-            makeAPI: { _, _ in api }, currentDate: currentDate, notificationCenter: NotificationCenter())
+            makeAPI: { _, _ in api }, currentDate: currentDate, notificationCenter: NotificationCenter(),
+            notifications: FakeNotifications(), marker: .temporary())
     }
 }

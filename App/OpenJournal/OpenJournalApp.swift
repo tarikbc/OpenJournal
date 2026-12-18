@@ -1,8 +1,10 @@
 import SwiftUI
 import UIKit
+import UserNotifications
 
 @main
 struct OpenJournalApp: App {
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @State private var model = OpenJournalApp.makeModel()
 
     var body: some Scene {
@@ -11,13 +13,31 @@ struct OpenJournalApp: App {
         }
     }
 
+    /// The app model for the life of the process. A reminder tap opens its day on it (`NotificationRouter`).
     @MainActor private static func makeModel() -> AppModel {
         #if DEBUG
-        if CommandLine.arguments.contains("-uitest-memory") { return AppModel.uitestMemory() }
+        if CommandLine.arguments.contains("-uitest-memory") {
+            let model = AppModel.uitestMemory()
+            NotificationRouter.shared.model = model
+            AppModel.uitestReminderTap()
+            return model
+        }
         #endif
         let model = AppModel(vault: KeychainVault(), config: AppConfig())
         model.startNetworkMonitor()
+        NotificationRouter.shared.model = model
         return model
+    }
+}
+
+/// Sets the notification center's delegate before launching ends, as iOS asks, so a tap on a reminder that launched
+/// the app reaches `NotificationRouter`.
+final class AppDelegate: NSObject, UIApplicationDelegate {
+    func application(
+        _ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
+    ) -> Bool {
+        UNUserNotificationCenter.current().delegate = NotificationRouter.shared
+        return true
     }
 }
 

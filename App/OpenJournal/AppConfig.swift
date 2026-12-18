@@ -48,6 +48,21 @@ struct AppConfig {
         set { defaults.set(newValue.flatMap { CalendarDay($0)?.text }, forKey: "oj.habitStart") }
     }
 
+    /// The daily reminder: off by default, at 22:30 (1350 minutes after midnight). A stored time that is not a time of
+    /// day reads as 22:30.
+    var reminderSettings: ReminderSettings {
+        get {
+            ReminderSettings(
+                dailyEnabled: defaults.bool(forKey: "oj.reminder.daily"),
+                minutes: ReminderSettings.clamped(
+                    (defaults.object(forKey: "oj.reminder.minutes") as? Int) ?? ReminderSettings.defaultMinutes))
+        }
+        set {
+            defaults.set(newValue.dailyEnabled, forKey: "oj.reminder.daily")
+            defaults.set(ReminderSettings.clamped(newValue.minutes), forKey: "oj.reminder.minutes")
+        }
+    }
+
     /// Server URL, device token and journal key are all present.
     func isSetUp(vault: KeyVault) -> Bool {
         guard serverURL != nil else { return false }

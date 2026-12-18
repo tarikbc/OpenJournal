@@ -1,4 +1,5 @@
 import Foundation
+import Security
 import SwiftUI
 import Testing
 import UIKit
@@ -19,6 +20,9 @@ struct AppModelTests {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("AppModelTests-\(UUID().uuidString)", isDirectory: true)
         var config: AppConfig
+        /// The models' notifications and day marker: fakes, never the iPhone's notification center or marker folder.
+        let notifications = FakeNotifications()
+        let marker = HabitMarker.temporary()
 
         init(setUp: Bool = true) throws {
             config = AppConfig(defaults: UserDefaults(suiteName: "AppModelTests-\(UUID().uuidString)")!)
@@ -35,14 +39,15 @@ struct AppModelTests {
         /// reaches another test's model.
         @MainActor func model(
             directory: URL? = nil, notificationCenter: NotificationCenter = NotificationCenter(),
-            backgroundTime: (any BackgroundTime)? = nil
+            backgroundTime: (any BackgroundTime)? = nil, currentDate: @escaping () -> Date = Date.init
         ) -> AppModel {
             let api = api
             let clock = clock
             return AppModel(
                 vault: vault, config: config, storeDirectory: directory ?? self.directory,
                 makeAPI: { _, _ in api }, backgroundTime: backgroundTime, now: { clock.instant },
-                notificationCenter: notificationCenter)
+                currentDate: currentDate, notificationCenter: notificationCenter, notifications: notifications,
+                marker: marker)
         }
     }
 
@@ -107,7 +112,7 @@ struct AppModelTests {
         let rig = try Rig()
         let model = AppModel(
             vault: rig.vault, config: rig.config, storeDirectory: rig.directory,
-            makeAPI: { _, _ in OfflineAPI() })
+            makeAPI: { _, _ in OfflineAPI() }, notifications: FakeNotifications(), marker: .temporary())
         await model.unlock()
         await model.syncTask?.value
         #expect(model.lastSyncError != nil)
@@ -120,7 +125,8 @@ struct AppModelTests {
         // The server does not know this iPhone's token (revoked, or restored from an older snapshot).
         let model = AppModel(
             vault: rig.vault, config: rig.config, storeDirectory: rig.directory,
-            makeAPI: { _, _ in UnauthorizedAPI() }, notificationCenter: NotificationCenter())
+            makeAPI: { _, _ in UnauthorizedAPI() }, notificationCenter: NotificationCenter(),
+            notifications: FakeNotifications(), marker: .temporary())
         await model.unlock()
         _ = try await #require(model.repository).save(draft("kept"), original: nil)
         await model.refresh()
@@ -490,7 +496,8 @@ struct AppModelTests {
             vault: rig.vault, config: rig.config, storeDirectory: rig.directory, makeAPI: { _, _ in api },
             library: LibraryPhotos(
                 library: FakePhotoLibrary(access: .denied), cacheFile: folder.url.appendingPathComponent("c.json")),
-            mediaSession: StubURLProtocol.session(), now: { rig.clock.instant }, notificationCenter: NotificationCenter())
+            mediaSession: StubURLProtocol.session(), now: { rig.clock.instant }, notificationCenter: NotificationCenter(),
+            notifications: FakeNotifications(), marker: .temporary())
         await model.unlock()
         await model.syncTask?.value
         await model.resolveTask?.value
@@ -534,7 +541,8 @@ struct AppModelTests {
         let api = rig.api
         let model = AppModel(
             vault: rig.vault, config: rig.config, storeDirectory: rig.directory, makeAPI: { _, _ in api },
-            placeNames: names, now: { rig.clock.instant }, notificationCenter: center)
+            placeNames: names, now: { rig.clock.instant }, notificationCenter: center,
+            notifications: FakeNotifications(), marker: .temporary())
         await model.unlock()
         #expect(model.placeNames === names)
         let today = model.makeTodayPhotosModel(day: "2026-12-16", purpose: .addToEntry)
@@ -559,7 +567,8 @@ struct AppModelTests {
         let api = rig.api
         let model = AppModel(
             vault: rig.vault, config: rig.config, storeDirectory: rig.directory, makeAPI: { _, _ in api },
-            thumbnails: thumbnails, now: { rig.clock.instant }, notificationCenter: center)
+            thumbnails: thumbnails, now: { rig.clock.instant }, notificationCenter: center,
+            notifications: FakeNotifications(), marker: .temporary())
         await model.unlock()
         await model.syncTask?.value
         // The media layer sits on the same store, on Immich's selector.
@@ -647,7 +656,8 @@ struct AppModelTests {
             vault: rig.vault, config: rig.config, storeDirectory: rig.directory, makeAPI: { _, _ in api },
             library: LibraryPhotos(
                 library: FakePhotoLibrary(access: .denied), cacheFile: folder.url.appendingPathComponent("c.json")),
-            mediaSession: StubURLProtocol.session(), now: { rig.clock.instant }, notificationCenter: NotificationCenter())
+            mediaSession: StubURLProtocol.session(), now: { rig.clock.instant }, notificationCenter: NotificationCenter(),
+            notifications: FakeNotifications(), marker: .temporary())
         await model.unlock()
         await model.syncTask?.value
         await model.resolveTask?.value
@@ -691,7 +701,8 @@ struct AppModelTests {
         func routed() throws -> SetupFlow {
             let model = AppModel(
                 vault: keyless, config: rig.config, storeDirectory: rig.directory,
-                makeAPI: { _, _ in OfflineAPI() }, notificationCenter: NotificationCenter())
+                makeAPI: { _, _ in OfflineAPI() }, notificationCenter: NotificationCenter(),
+                notifications: FakeNotifications(), marker: .temporary())
             #expect(model.screen == .setup)
             return try #require(model.setupFlow)
         }
@@ -763,7 +774,8 @@ struct AppModelTests {
         let gate = GateAPI()
         let model = AppModel(
             vault: rig.vault, config: rig.config, storeDirectory: rig.directory,
-            makeAPI: { _, _ in gate }, now: { rig.clock.instant })
+            makeAPI: { _, _ in gate }, now: { rig.clock.instant },
+            notifications: FakeNotifications(), marker: .temporary())
         await model.unlock()
         // Only a weak reference to the repository is kept here.
         weak let weakRepository = model.repository
@@ -945,6 +957,195 @@ struct AppModelTests {
         #expect(repository.entries.map(\.day) == ["2026-12-17"])
     }
 
+    // MARK: Reminders
+
+    /// A wall clock that a test can move (`AppModel.currentDate`).
+    private final class WallClock: @unchecked Sendable {
+        var now: Date
+        init(_ now: Date) { self.now = now }
+    }
+
+    private func entry(_ day: String, _ body: String) -> Entry {
+        let written = RemindersTests.at("\(day) 21:00")
+        return Entry(
+            id: UUID(), day: day, timeZone: TimeZone.current.identifier, createdAt: written, updatedAt: written,
+            title: "Title \(body)", body: body)
+    }
+
+    /// Waits until `condition` holds: the marker and the reminders follow a change of the entries in tasks.
+    private func eventually(_ condition: () -> Bool) async -> Bool {
+        for _ in 0..<500 {
+            if condition() { return true }
+            try? await Task.sleep(for: .milliseconds(2))
+        }
+        return condition()
+    }
+
+    /// Lets the tasks that a change of the entries starts run, then waits for the reschedule of the reminders.
+    private func settle(_ model: AppModel) async {
+        await model.syncTask?.value
+        for _ in 0..<20 { await Task.yield() }
+        await model.reminderTask?.value
+    }
+
+    @Test func writtenEntryClearsReminders() async throws {
+        var rig = try Rig()
+        rig.config.reminderSettings = ReminderSettings(dailyEnabled: true, minutes: 1350)
+        let model = rig.model(currentDate: { RemindersTests.at("2026-12-18 20:00") })
+        await model.unlock()
+        await settle(model)
+        let center = rig.notifications
+        // After the unlock: a reminder for each of the 14 days from today; the marker knows no day.
+        #expect(center.pending.count == 14)
+        #expect(center.pending.first == "oj.bedtime.2026-12-18")
+        #expect(rig.marker.read().days.isEmpty)
+        // Today's reminder also came already (the bedtime check sent it).
+        center.setDelivered(["oj.bedtime.2026-12-18"])
+
+        // Today's entry is written: today's pending and delivered reminders go, and the marker has the day.
+        let repository = try #require(model.repository)
+        _ = try await repository.save(entry("2026-12-18", "secret evening"), original: nil)
+        #expect(await eventually { center.removedPending.contains("oj.bedtime.2026-12-18") })
+        #expect(await eventually { center.removedDelivered.contains("oj.bedtime.2026-12-18") })
+        #expect(rig.marker.read().days == ["2026-12-18"])
+        await settle(model)
+        #expect(!center.pending.contains("oj.bedtime.2026-12-18"))
+        #expect(center.delivered.isEmpty)
+
+        // Every later change counts too: an entry for tomorrow removes tomorrow's reminder; its delete brings it back.
+        let tomorrow = try await repository.save(entry("2026-12-19", "plans"), original: nil)
+        #expect(await eventually { !center.pending.contains("oj.bedtime.2026-12-19") })
+        try await repository.delete(tomorrow)
+        #expect(await eventually { center.pending.contains("oj.bedtime.2026-12-19") })
+        // The reminders hold the date only.
+        #expect(!center.added.contains { ($0.title + $0.body).contains("secret") || $0.body.contains("plans") })
+        #expect(!(try String(contentsOf: rig.marker.fileURL, encoding: .utf8)).contains("secret"))
+    }
+
+    @Test func lockKeepsMarker() async throws {
+        let rig = try Rig()
+        let center = NotificationCenter()
+        let model = rig.model(notificationCenter: center, currentDate: { RemindersTests.at("2026-12-18 20:00") })
+        await model.unlock()
+        _ = try await #require(model.repository).save(entry("2026-12-18", "secret"), original: nil)
+        #expect(await eventually { rig.marker.read().days == ["2026-12-18"] })
+        #expect(model.reminders != nil)
+
+        // The lock drops the journal (its entries go empty) but not the marker: the bedtime check reads it locked.
+        let reminders = try #require(model.reminders)
+        model.lockNow()
+        #expect(model.repository == nil && model.reminders == nil)
+        await settle(model)
+        #expect(rig.marker.read().days == ["2026-12-18"])
+        // A Reminders page still open from before the lock changes nothing either.
+        reminders.setMinutes(21 * 60)
+        await settle(model)
+        #expect(rig.marker.read().days == ["2026-12-18"])
+
+        // The same for the iPhone's lock.
+        await model.unlock()
+        await settle(model)
+        center.post(name: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil)
+        #expect(model.screen == .locked)
+        await settle(model)
+        #expect(rig.marker.read().days == ["2026-12-18"])
+    }
+
+    @Test func remindersLiveWhileUnlocked() async throws {
+        let rig = try Rig()
+        let model = rig.model(currentDate: { RemindersTests.at("2026-12-18 20:00") })
+        #expect(model.reminders == nil)
+        await model.unlock()
+        let reminders = try #require(model.reminders)
+        await settle(model)
+        // The daily reminder is off until it is turned on.
+        #expect(rig.notifications.pending.isEmpty)
+        await reminders.setDaily(true)
+        await model.reminderTask?.value
+        #expect(rig.notifications.pending.count == 14)
+        // "Test now" runs on the app's clock.
+        #expect(await reminders.testNow() == .reminded)
+        #expect(rig.notifications.added.last?.id == BedtimeCheck.testID)
+        #expect(rig.notifications.added.last?.day == "2026-12-18")
+        model.lockNow()
+        #expect(model.reminders == nil)
+        await model.unlock()
+        #expect(model.reminders != nil && model.reminders !== reminders)
+        #expect(model.reminders?.settings.dailyEnabled == true)
+    }
+
+    @Test func backgroundLaunchBeforeFirstUnlockStaysLocked() async throws {
+        let rig = try Rig()
+        // Before the first unlock after a restart the Keychain refuses every read, as in a background launch for the
+        // bedtime check. The secrets are there; they cannot be read yet.
+        rig.vault.secretFailure = KeyVaultError.keychain(errSecInteractionNotAllowed)
+        let model = rig.model()
+        #expect(model.screen == .locked)
+        #expect(model.setupFlow == nil)
+        // Still not readable: no setup, and no Face ID prompt.
+        model.scenePhase(.active)
+        #expect(model.screen == .locked && model.setupFlow == nil)
+        await model.unlock()
+        #expect(model.screen == .locked && model.repository == nil)
+        #expect(rig.vault.readsStarted == 0)
+
+        // The iPhone was unlocked: the next foreground routes normally, and the journal opens.
+        rig.vault.secretFailure = nil
+        model.scenePhase(.background)
+        model.scenePhase(.active)
+        #expect(model.screen == .locked && model.setupFlow == nil)
+        await model.unlock()
+        #expect(model.screen == .journal)
+
+        // A setup that is not finished shows only once the Keychain can be read.
+        let partial = try Rig()
+        try partial.vault.store("", for: .immichAPIKey)
+        partial.vault.secretFailure = KeyVaultError.keychain(errSecInteractionNotAllowed)
+        let second = partial.model()
+        #expect(second.screen == .locked && second.setupFlow == nil)
+        partial.vault.secretFailure = nil
+        second.scenePhase(.active)
+        #expect(second.screen == .setup)
+        #expect(second.setupFlow?.step == .immich)
+        // A secret that is not stored is not a failure: setup at once.
+        let missing = try Rig(setUp: false)
+        #expect(missing.model().screen == .setup)
+    }
+
+    @Test func waitingDayExpiresWhenTheJournalDayChanges() async throws {
+        let rig = try Rig()
+        let wall = WallClock(RemindersTests.at("2026-12-18 23:00"))
+        let model = rig.model(currentDate: { wall.now })
+        // A reminder tap while the journal is locked, then Face ID is cancelled: the day waits.
+        model.open(day: "2026-12-18")
+        // Still the journal day of the 18th after midnight: it opens.
+        wall.now = RemindersTests.at("2026-12-19 01:30")
+        await model.unlock()
+        #expect(model.habitRoute == .newEntry(day: "2026-12-18"))
+        model.clearRoute()
+        model.lockNow()
+
+        // The next morning the waiting day is dropped, and it does not come back.
+        model.open(day: "2026-12-18")
+        wall.now = RemindersTests.at("2026-12-19 09:00")
+        await model.unlock()
+        #expect(model.habitRoute == nil)
+        model.lockNow()
+        await model.unlock()
+        #expect(model.habitRoute == nil)
+
+        // A route not shown when the journal locks keeps the journal day it was asked on.
+        model.open(day: "2026-12-17")
+        #expect(model.habitRoute == .newEntry(day: "2026-12-17"))
+        model.lockNow()
+        await model.unlock()
+        #expect(model.habitRoute == .newEntry(day: "2026-12-17"))
+        model.lockNow()
+        wall.now = RemindersTests.at("2026-12-20 09:00")
+        await model.unlock()
+        #expect(model.habitRoute == nil)
+    }
+
     // MARK: Home address
 
     /// Records the address of each API the model makes, and answers like one shared server.
@@ -970,7 +1171,8 @@ struct AppModelTests {
         return AppModel(
             vault: rig.vault, config: rig.config, storeDirectory: rig.directory,
             makeAPI: { url, _ in log.append(url); return api }, endpoints: endpoints,
-            now: { rig.clock.instant }, notificationCenter: NotificationCenter())
+            now: { rig.clock.instant }, notificationCenter: NotificationCenter(),
+            notifications: FakeNotifications(), marker: .temporary())
     }
 
     @Test func syncUsesTheProvenHomeAddress() async throws {
