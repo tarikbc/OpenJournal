@@ -2,8 +2,8 @@ import OpenJournalCore
 import SwiftUI
 
 /// Settings (screen 8): a sheet over the timeline (More › Settings) with the sync status and notices, Pair again, the
-/// addresses and the Immich key, the lock and the recovery key check, and the journal's appearance, habit start and
-/// reminders. The journal's lock closes it with the timeline, and every sheet and page on it.
+/// addresses and the Immich key, the lock and the recovery key check, and the journal's appearance, habit start,
+/// reminders and Markdown export. The journal's lock closes it with the timeline, and every sheet and page on it.
 struct SettingsView: View {
     let model: AppModel
 
@@ -14,10 +14,13 @@ struct SettingsView: View {
     /// The Pair again sheet over Settings.
     @State private var repair: RepairModel?
     @State private var isSyncing = false
+    /// Export as Markdown. The share sheet shows while it is ready.
+    @State private var export: ExportModel
 
     init(model: AppModel) {
         self.model = model
         _status = State(initialValue: SyncStatusModel(model: model))
+        _export = State(initialValue: model.makeExportModel())
     }
 
     var body: some View {
@@ -43,7 +46,14 @@ struct SettingsView: View {
             .sheet(item: $repair) { repair in
                 RepairView(model: repair)
             }
+            .sheet(item: sharedExport, onDismiss: { export.finished() }) { file in
+                ActivityView(url: file.url) { export.finished() }
+                    .presentationDetents([.medium, .large])
+                    .ignoresSafeArea()
+            }
         }
+        // Settings closed: a running export stops, and its files go.
+        .onDisappear { export.finished() }
     }
 
     // MARK: Sync
@@ -152,7 +162,7 @@ struct SettingsView: View {
     // MARK: Journal
 
     private var journalSection: some View {
-        Section("Journal") {
+        Section {
             Picker("Appearance", selection: appearanceBinding) {
                 ForEach(Appearance.allCases, id: \.self) { appearance in
                     Text(SettingsCopy.appearance(appearance)).tag(appearance)
@@ -171,7 +181,58 @@ struct SettingsView: View {
                 NavigationLink("Reminders") { RemindersView(model: reminders) }
                     .accessibilityIdentifier("remindersRow")
             }
+            exportRow
+        } header: {
+            Text("Journal")
+        } footer: {
+            Text(SettingsCopy.exportFooter)
         }
+    }
+
+    /// "Export as Markdown": the entries as Markdown files in a zip, then the share sheet. The status line is outside
+    /// the button, so the disabled button does not dim it.
+    private var exportRow: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Button(action: startExport) {
+                HStack {
+                    Text("Export as Markdown")
+                    Spacer()
+                    if export.state == .preparing { ProgressView() }
+                }
+            }
+            .disabled(export.state == .preparing || model.repository == nil)
+            .accessibilityIdentifier("exportRow")
+            switch export.state {
+            case .preparing:
+                Text("Preparing export…")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            case .failed:
+                Text("Could not make the export.")
+                    .font(.footnote)
+                    .foregroundStyle(.red)
+            case .idle, .ready:
+                EmptyView()
+            }
+        }
+    }
+
+    /// The open journal's entries, with media linked on Immich's away address.
+    private func startExport() {
+        guard let entries = model.repository?.entries else { return }
+        let immichURL = model.config.immichURL
+        let export = export
+        Task { await export.prepare(entries: entries, immichURL: immichURL) }
+    }
+
+    /// The ready zip, for the share sheet. Closing it ends the export.
+    private var sharedExport: Binding<SharedFile?> {
+        Binding(
+            get: {
+                guard case .ready(let url) = export.state else { return nil }
+                return SharedFile(url: url)
+            },
+            set: { if $0 == nil { export.finished() } })
     }
 
     private var appearanceBinding: Binding<Appearance> {
@@ -266,6 +327,7 @@ enum SettingsCopy {
     static let faceIDFooter =
         "The journal key opens only with Face ID on this iPhone. If Face ID changes, you need your recovery key once."
     static let encrypted = "Entries are end-to-end encrypted."
+    static let exportFooter = "The export holds your entries as plain text. Keep it in a safe place."
 
     /// "Immediately", "1 minute", "5 minutes", "15 minutes", "1 hour" (`AppModel.lockAfterChoices`).
     static func lockAfter(_ seconds: TimeInterval) -> String {
@@ -291,4 +353,10 @@ enum SettingsCopy {
         let build = info?["CFBundleVersion"] as? String ?? "?"
         return "OpenJournal \(version) (\(build))"
     }
+}
+
+/// A file for a sheet: the share sheet of the export's zip.
+struct SharedFile: Identifiable {
+    let url: URL
+    var id: URL { url }
 }

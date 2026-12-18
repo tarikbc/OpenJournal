@@ -128,6 +128,14 @@ extension AppModel {
                 .appendingPathComponent("oj-uitest-reminders-\(UUID().uuidString)", isDirectory: true))
         // Settings' Immich check and the Immich key check go to the demo Immich too.
         let immichSession = DemoImmich.session()
+        // Settings › Export as Markdown: "-uitest-export-hold" waits 5 seconds before the zip (to see "Preparing
+        // export…"); "-uitest-export-fails" fails there.
+        let holdsExport = arguments.contains("-uitest-export-hold")
+        let failsExport = arguments.contains("-uitest-export-fails")
+        let exportPause: @Sendable () async throws -> Void = {
+            if holdsExport { try await Task.sleep(for: .seconds(5)) }
+            if failsExport { throw CocoaError(.fileWriteUnknown) }
+        }
         return AppModel(
             vault: vault, config: config, storeDirectory: directory,
             makeAPI: { _, token in unpaired && token == DemoPairing.firstToken ? DemoPairing.RefusingAPI() : api },
@@ -136,7 +144,7 @@ extension AppModel {
             immichProbe: { ImmichClient(baseURL: $0, apiKey: $1, session: immichSession) }, thumbnails: thumbnails,
             library: library, placeNames: PlaceNames(naming: DemoPlaceNaming()), placeSearch: DemoPlaceSearch(),
             location: DemoLocation(), mediaSession: DemoImmich.session(), biometryLockedOut: { faceIDLocked },
-            currentDate: currentDate, notifications: notifications, marker: marker)
+            currentDate: currentDate, notifications: notifications, marker: marker, exportPause: exportPause)
     }
 
     /// "-uitest-reminder-tap <yyyy-MM-dd>": a tap on the reminder for that day at launch, as when a reminder opens the

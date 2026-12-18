@@ -135,6 +135,12 @@ final class AppModel {
     @ObservationIgnored private var keyringChecked = false
     /// Set while `replacePairing` runs: no unlock until the old syncs ended and the new pairing is stored.
     @ObservationIgnored private var isReplacingPairing = false
+    /// Where Settings' Markdown export writes (`ExportModel`). The lock and the launch delete every export in it.
+    @ObservationIgnored let exportDirectory: URL
+    /// The export's step before its zip (tests and the demo journal hold or fail it there).
+    @ObservationIgnored private let exportPause: @Sendable () async throws -> Void
+    /// The export Settings shows, while it holds it: the lock stops it.
+    @ObservationIgnored private weak var export: ExportModel?
 
     init(
         vault: KeyVault,
@@ -162,9 +168,15 @@ final class AppModel {
         currentDate: @escaping () -> Date = Date.init,
         notificationCenter: NotificationCenter = .default,
         notifications: any NotificationScheduling = SystemNotifications(),
-        marker: HabitMarker = HabitMarker()
+        marker: HabitMarker = HabitMarker(),
+        exportDirectory: URL = FileManager.default.temporaryDirectory,
+        exportPause: @escaping @Sendable () async throws -> Void = {}
     ) {
         self.vault = vault
+        self.exportDirectory = exportDirectory
+        self.exportPause = exportPause
+        // A plain export from before (the app ended while it was open) never outlives the launch.
+        ExportModel.sweep(in: exportDirectory)
         self.currentDate = currentDate
         self.notifications = notifications
         self.marker = marker
@@ -402,6 +414,9 @@ final class AppModel {
         // Photo points looked up for place names go too, and the map pictures of the entries' places.
         placeNames.clear()
         mapSnapshots.clear()
+        // The Markdown export: a running one stops, and every export file goes.
+        export?.finished()
+        ExportModel.sweep(in: exportDirectory)
         if screen == .journal { screen = .locked }
         // The N1 wait is over: give the background time back.
         lockHold?.end()
@@ -760,6 +775,14 @@ final class AppModel {
     func checkRecoveryKey(_ text: String, again: String?) async -> KeyringKeeper.CheckResult? {
         guard let key = lock.key, lock.state == .unlocked else { return nil }
         return await keyrings.check(recoveryText: text, again: again, journalKey: key)
+    }
+
+    /// Settings' Markdown export, on `exportDirectory` and the app's clock. While Settings holds one, the same one.
+    func makeExportModel() -> ExportModel {
+        if let export { return export }
+        let model = ExportModel(directory: exportDirectory, now: currentDate, pause: exportPause)
+        export = model
+        return model
     }
 
     // MARK: Pair again

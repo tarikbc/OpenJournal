@@ -76,6 +76,44 @@ final class SettingsUITests: XCTestCase {
         XCTAssertTrue(app.buttons["newEntryButton"].isHittable)
     }
 
+    /// Export as Markdown: "Preparing export…" while it runs (held 5 seconds before the zip), then the share sheet with
+    /// the zip; closing it ends the export and the row can start another.
+    @MainActor
+    func testExportAsMarkdown() {
+        let app = launch(["-uitest-demo-journal", "-uitest-export-hold"])
+        openSettings(app)
+        let row = app.buttons["exportRow"]
+        app.swipeUp()
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["The export holds your entries as plain text. Keep it in a safe place."].exists)
+        row.tap()
+        XCTAssertTrue(waitForText(app, "Preparing export…", timeout: 3))
+        XCTAssertFalse(row.isEnabled)
+
+        // The share sheet offers the zip, named for the journal day.
+        let shareSheet = app.otherElements["ActivityListView"]
+        XCTAssertTrue(shareSheet.waitForExistence(timeout: 15))
+        XCTAssertEqual(app.otherElements["LP.CaptionBar.TopCaption"].label, "OpenJournal-export-2026-12-18")
+        app.buttons["header.closeButton"].tap()
+        XCTAssertTrue(shareSheet.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(row.isEnabled)
+        XCTAssertFalse(app.staticTexts["Preparing export…"].exists)
+    }
+
+    /// An export that fails says so, and the row can try again.
+    @MainActor
+    func testExportFailure() {
+        let app = launch(["-uitest-demo-journal", "-uitest-export-fails"])
+        openSettings(app)
+        let row = app.buttons["exportRow"]
+        app.swipeUp()
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        row.tap()
+        XCTAssertTrue(waitForText(app, "Could not make the export.", timeout: 5))
+        XCTAssertTrue(row.isEnabled)
+        XCTAssertFalse(app.otherElements["ActivityListView"].exists)
+    }
+
     /// Face ID is locked after too many tries: the lock screen says how to get it back.
     @MainActor
     func testFaceIDLockoutMessage() {
