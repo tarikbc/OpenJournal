@@ -20,12 +20,22 @@ struct RealInputs {
         return env["OJ_REAL_EXPORT"] != nil && env["OJ_REAL_OUT"] != nil
     }
 
+    /// The parent folder of every temp folder that holds real data: `TMPDIR` when it is set, else
+    /// the user's temp folder. (On macOS, `FileManager.temporaryDirectory` ignores `TMPDIR`, so a
+    /// caller could not choose where the copies go.)
+    static var tempRoot: URL {
+        if let path = ProcessInfo.processInfo.environment["TMPDIR"], !path.isEmpty {
+            return URL(fileURLWithPath: path, isDirectory: true)
+        }
+        return FileManager.default.temporaryDirectory
+    }
+
     /// Nil (with a recorded issue when the variables are set) when an input cannot be read.
     static func load() -> RealInputs? {
         let env = ProcessInfo.processInfo.environment
         guard let exportPath = env["OJ_REAL_EXPORT"], let outPath = env["OJ_REAL_OUT"] else { return nil }
         let fm = FileManager.default
-        let temp = fm.temporaryDirectory.appendingPathComponent(
+        let temp = tempRoot.appendingPathComponent(
             "oj-real-inputs-\(UUID().uuidString.lowercased())", isDirectory: true)
         guard
             (try? fm.createDirectory(

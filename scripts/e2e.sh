@@ -1,8 +1,15 @@
 #!/usr/bin/env bash
 # End-to-end test: real Go server plus the Swift client.
+#   scripts/e2e.sh          the Core suite (E2ETests) against a temp server.
+#   scripts/e2e.sh import   the import suite (ImportE2ETests of Tools/openjournal-migrate) against a
+#                           temp server. OJ_REAL_EXPORT and OJ_REAL_OUT, when set, pass through: the
+#                           real-data test then imports the real export into this temp server only.
+# The temp folder (server data, ports, log) is made with mktemp (mode 700, under $TMPDIR when it is
+# set) and removed on exit, also on failure or Ctrl-C.
 # The sync E2E test calls this script back through OJ_E2E_SNAPSHOT_CMD and OJ_E2E_RESTORE_CMD
 # ("e2e.sh snapshot <work dir>", "e2e.sh restore <work dir>") to copy the live database as a nightly
-# snapshot would, and to restart the server on that copy, as a restore would.
+# snapshot would, and to restart the server on that copy, as a restore would. The import suite
+# calls it back through OJ_E2E_INVITE_CMD ("e2e.sh invite <work dir>") for each new invite.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -67,25 +74,41 @@ restore() {
   start_server
 }
 
+# Prints a new single-use invite of the server (the code only).
+invite() {
+  "$TMP/openjournal" invite
+}
+
+MODE=core
 case "${1:-}" in
-  snapshot | restore)
+  snapshot | restore | invite)
     setup "${2:?work dir}"
     "$1"
     exit 0
     ;;
   "") ;;
+  import) MODE=import ;;
   *)
-    echo "usage: scripts/e2e.sh" >&2
+    echo "usage: scripts/e2e.sh [import]" >&2
     exit 2
     ;;
 esac
 
-TMP="$(mktemp -d)"
+# Under $TMPDIR when it is set: mktemp -d without a template may ignore it (macOS uses the
+# user's temp folder).
+if [ -n "${TMPDIR:-}" ]; then
+  TMP="$(mktemp -d "${TMPDIR%/}/openjournal-e2e.XXXXXXXX")"
+else
+  TMP="$(mktemp -d)"
+fi
 cleanup() {
   stop_server || true
   rm -rf "$TMP"
 }
 trap cleanup EXIT
+# A signal ends the script through exit, so the EXIT trap removes the temp folder.
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 (cd "$ROOT/server" && go build -o "$TMP/openjournal" ./cmd/openjournal)
 
@@ -101,11 +124,20 @@ setup "$TMP"
 mkdir -p "$OPENJOURNAL_DATA"
 start_server
 
+SELF="$ROOT/scripts/e2e.sh"
+
+if [ "$MODE" = import ]; then
+  # Each test makes the invites it needs, so none is shared or spent twice.
+  OJ_E2E_URL="$URL" \
+    OJ_E2E_INVITE_CMD="$(printf '%q invite %q' "$SELF" "$TMP")" \
+    swift test --package-path "$ROOT/Tools/openjournal-migrate" --filter ImportE2ETests
+  exit 0
+fi
+
 # One invite for E2ETests, two for the two devices of SyncE2ETests.
 INVITE="$("$TMP/openjournal" invite)"
 INVITE2="$("$TMP/openjournal" invite)"
 INVITE3="$("$TMP/openjournal" invite)"
-SELF="$ROOT/scripts/e2e.sh"
 
 OJ_E2E_URL="$URL" OJ_E2E_HOME_URL="$HOME_URL" \
   OJ_E2E_INVITE="$INVITE" OJ_E2E_INVITE2="$INVITE2" OJ_E2E_INVITE3="$INVITE3" \
