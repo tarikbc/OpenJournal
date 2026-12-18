@@ -769,6 +769,36 @@ func todaySource(_ a: [ImmichAsset]) -> FakeSource { FakeSource([dayString: a]) 
         #expect(r4[0].status == .review && r4[0].note == "compare failed" && r4[0].suggested == nil)
     }
 
+    @Test func duplicateKeyGetsOneResult() async throws {
+        var h = Harness()
+        let a = h.asset("a"), twin = h.asset("a2")
+        let again = ExportAsset(id: "a", kind: twin.kind, file: twin.file, sidecar: twin.sidecar)
+        let entry = h.entry([a, again])
+        let cmp = FakeComparer()
+        let r = try await h.run([entry], source: todaySource([immich("I1")]), comparer: cmp)
+        // The first asset with a key is matched; the parser reports the second.
+        #expect(r.count == 1 && r[0].file == "a.heic")
+        #expect(cmp.calls == ["a.heic|I1"])
+        let summary = RunSummary(
+            export: ExportParseResult(root: h.folder, entries: [entry], issues: []), results: r,
+            missingThumbnails: 0)
+        #expect(summary.counts.total == 1 && summary.results.count == 1)
+        // The runner saves one result per key.
+        let infos = h.infos
+        let out = tempFolder("oj-out")
+        let runner = MatchRunner(
+            matcher: Matcher(source: todaySource([immich("I1")]), comparer: FakeComparer(), config: testConfig()),
+            out: out,
+            probe: { url in
+                guard let i = infos[url.lastPathComponent] else { throw MediaProbeError.unreadable("") }
+                return i
+            })
+        let export = ExportParseResult(root: h.folder, entries: [entry, entry], issues: [])
+        let run = try await runner.run(export, entries: export.entries, progress: { _ in })
+        let saved = try #require(try MatchStore.load(out: out)).results
+        #expect(run.results.count == 1 && saved.count == 1 && saved[0].file == "a.heic")
+    }
+
     @Test func resultRecordsExportFile() async throws {
         var h = Harness()
         let a = h.asset("a"), m = h.asset("m", kind: .multiPinMap, ext: "png"), g = h.asset("g", create: false)

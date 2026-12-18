@@ -26,10 +26,11 @@ public struct RunSummary: Sendable {
         let byKey = MatchStore.index(results)
         var mine: [MatchResult] = []
         var undated = 0
+        var used = Set<String>()
         for entry in export.entries {
             for asset in entry.assets {
-                guard let r = byKey[Matcher.key(entryFile: entry.sourceFile, assetId: asset.id)]
-                else { continue }
+                let key = Matcher.key(entryFile: entry.sourceFile, assetId: asset.id)
+                guard used.insert(key).inserted, let r = byKey[key] else { continue }
                 mine.append(r)
                 if r.status != .skipped, asset.sidecar?.date == nil { undated += 1 }
             }

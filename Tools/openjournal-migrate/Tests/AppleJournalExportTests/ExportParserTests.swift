@@ -220,6 +220,28 @@ private func photoBody(id: String, file: String) -> String {
         #expect(Set(e.issues.map(\.kind)) == [.assetWithoutIdOrFile, .gridItemOutsideGrid])
     }
 
+    @Test func emptyAndDuplicateAssetIdsAreReported() throws {
+        func item(_ id: String?, _ file: String) -> String {
+            let attr = id.map { #" id="\#($0)""# } ?? ""
+            return #"<div class="gridItem assetType_photo"\#(attr)><img class="asset_image" src="../Resources/\#(file)"></div>"#
+        }
+        let html = #"<html><body><div class="assetGrid">"#
+            + item("A", "A.heic") + item("A", "A2.heic") + item(nil, "E.heic") + item(nil, "F.heic")
+            + "</div></body></html>"
+        let e = ExportParser.parseEntry(
+            html: Data(html.utf8), fileName: "2026-01-02.html", sourceFile: "Entries/2026-01-02.html",
+            exportRoot: nil)
+        // Every asset is kept; the import decides. The problems are reported.
+        #expect(e.entry?.assets.map(\.id) == ["A", "A", "", ""])
+        #expect(e.issues.map(\.kind) == [.duplicateAssetId, .emptyAssetId, .emptyAssetId, .duplicateAssetId])
+        #expect(e.issues.map(\.detail) == ["A", "Resources/E.heic", "Resources/F.heic", "Resources/F.heic"])
+        // The same id in two entries is no problem: the key holds the entry file.
+        let other = ExportParser.parseEntry(
+            html: Data((#"<html><body><div class="assetGrid">"# + item("A", "A.heic") + "</div></body></html>").utf8),
+            fileName: "2026-01-03.html", sourceFile: "Entries/2026-01-03.html", exportRoot: nil)
+        #expect(other.issues.isEmpty)
+    }
+
     @Test func emptyAssetGridIsIgnored() throws {
         let e = ExportParser.parseEntry(
             html: Data(

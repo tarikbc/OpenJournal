@@ -30,10 +30,12 @@ public struct ReportWriter: Sendable {
         let byKey = MatchStore.index(results)
         var rows: [Row] = []
         for entry in entries {
+            // Each key once: the first asset with a key is the one matched.
+            var used = Set<String>()
             let items = entry.assets.compactMap { asset in
-                byKey[Matcher.key(entryFile: entry.sourceFile, assetId: asset.id)].map {
-                    (asset: asset, result: $0)
-                }
+                let key = Matcher.key(entryFile: entry.sourceFile, assetId: asset.id)
+                return used.insert(key).inserted
+                    ? byKey[key].map { (asset: asset, result: $0) } : nil
             }
             if !items.isEmpty { rows.append(Row(entry: entry, items: items)) }
         }

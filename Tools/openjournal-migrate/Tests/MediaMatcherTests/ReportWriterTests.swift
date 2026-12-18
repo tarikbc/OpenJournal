@@ -167,6 +167,16 @@ private func occurrences(of needle: String, in text: String) -> Int {
         #expect(occurrences(of: "<script", in: html) == 1)
     }
 
+    @Test func reportShowsEachKeyOnce() async throws {
+        let f = try ReportFixture(pictures: ["A", "B"], immich: [])
+        let file = "Entries/2026-12-11.html"
+        let twin = ExportAsset(id: "A", kind: .photo, file: "Resources/B.jpg", sidecar: nil)
+        let entries = [ExportEntry(sourceFile: file, day: "2026-12-11", title: nil, assets: [f.asset("A"), twin])]
+        let results = [MatchResult(entryFile: file, assetId: "A", status: .unmatched, file: "Resources/A.jpg")]
+        let html = try await f.write(entries, results)
+        #expect(occurrences(of: #"data-asset-id="A""#, in: html) == 1)
+    }
+
     @Test func rerunKeepsExistingThumbnails() async throws {
         let f = try ReportFixture(pictures: ["A"], immich: [])
         let file = "Entries/2026-12-11.html"

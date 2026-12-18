@@ -96,6 +96,19 @@ public enum ExportParser {
                     assets.append(asset)
                 }
             }
+            // An asset is known by (entry file, id): report what breaks that key.
+            var ids = Set<String>()
+            for asset in assets {
+                if asset.id.isEmpty {
+                    issues.append(ParseIssue(file: sourceFile, kind: .emptyAssetId, detail: asset.file))
+                }
+                if !ids.insert(asset.id).inserted {
+                    issues.append(
+                        ParseIssue(
+                            file: sourceFile, kind: .duplicateAssetId,
+                            detail: asset.id.isEmpty ? asset.file : asset.id))
+                }
+            }
         } catch {
             issues.append(ParseIssue(file: sourceFile, kind: .invalidHTML, detail: "\(error)"))
             return (nil, issues)

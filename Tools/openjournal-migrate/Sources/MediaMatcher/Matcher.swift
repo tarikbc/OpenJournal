@@ -196,11 +196,14 @@ public struct Matcher: Sendable {
         }
         defer { session.state.withLock { $0 = state } }
         var scored: [Scored] = []
+        var keys = Set<String>()
 
         for entry in entries {
             for asset in entry.assets {
                 try Task.checkCancellation()
                 let key = Matcher.key(entryFile: entry.sourceFile, assetId: asset.id)
+                // One result per key: a later asset with the same key (a parse issue) is left out.
+                guard keys.insert(key).inserted else { continue }
                 let file = asset.file.map { exportFolder.appendingPathComponent($0) }
                 if let prev = already[key], [.matched, .review].contains(prev.status), !prev.retry {
                     scored.append(

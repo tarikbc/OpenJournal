@@ -106,6 +106,11 @@ public struct ParseIssue: Codable, Sendable, Equatable {
     public enum Kind: String, Codable, Sendable {
         case invalidFileName, invalidHTML, assetWithoutIdOrFile, gridItemOutsideGrid
         case missingMediaFile, nonHTMLFile, badSidecar
+        /// A grid item with a file but no id. Kept; `detail` is the file.
+        case emptyAssetId
+        /// A second asset with the same id in one entry, so the same `(entry file, id)` key.
+        /// Kept; `detail` is the id (the file for an empty id). Matching uses the first one.
+        case duplicateAssetId
     }
 
     public let file: String
