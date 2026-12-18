@@ -241,6 +241,17 @@ private func photoBody(id: String, file: String) -> String {
         #expect(result.issues.contains { $0.kind == .nonHTMLFile })
     }
 
+    @Test func hiddenFilesInEntriesAreSkipped() throws {
+        let root = try makeExport(
+            entries: [
+                "2026-01-02.html": photoBody(id: "A", file: "A.heic"), ".DS_Store": "x", "._2026-01-02.html": "x",
+                ".hidden": "x",
+            ], resources: ["A.heic": "x"])
+        let result = try ExportParser.parse(folder: root)
+        #expect(result.entries.map(\.sourceFile) == ["Entries/2026-01-02.html"])
+        #expect(result.issues.isEmpty)
+    }
+
     @Test func missingMediaIsReported() throws {
         let root = try makeExport(
             entries: ["2026-01-02.html": photoBody(id: "A", file: "GONE.heic")])

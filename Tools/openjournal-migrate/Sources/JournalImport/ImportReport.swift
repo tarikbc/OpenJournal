@@ -128,7 +128,9 @@ public struct ImportReport: Codable, Equatable, Sendable, CustomStringConvertibl
             case .commit: lines.append("Import finished.")
             }
             lines.append("Entries: \(n(CountKey.entries))")
-            for outcome in EntryOutcome.allCases where n(outcome.rawValue) > 0 {
+            // A dry run always shows `updated`: a plain rerun must show `updated: 0`.
+            for outcome in EntryOutcome.allCases
+            where n(outcome.rawValue) > 0 || (mode == .dryRun && outcome == .updated) {
                 lines.append("  \(outcome.rawValue): \(n(outcome.rawValue))\(Self.note(outcome))")
             }
             lines.append(

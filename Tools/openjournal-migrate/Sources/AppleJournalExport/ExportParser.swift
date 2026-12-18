@@ -21,7 +21,8 @@ public enum ExportParser {
         var entries: [ExportEntry] = []
         var issues: [ParseIssue] = []
         for name in names {
-            if name.hasPrefix("._") { continue }
+            // Hidden files (`.DS_Store` from Finder, `._*` resource forks) are not entries.
+            if name.hasPrefix(".") { continue }
             let source = "Entries/\(name)"
             guard name.lowercased().hasSuffix(".html") else {
                 issues.append(ParseIssue(file: source, kind: .nonHTMLFile))

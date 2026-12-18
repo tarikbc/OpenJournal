@@ -221,19 +221,22 @@ nothing and shows what would happen, and a **commit run** (`--commit`), which st
    Keychain (service `OpenJournal import device`), so a rerun needs no invite. It prints a
    count-only line every 50 entries (`Imported 150 of 845`) and every 10 uploads.
 5. **Check the journal in the app.**
-6. **Clean up.** Revoke **every** device named "Mac import" on the server (`openjournal devices`,
-   then `openjournal revoke <id>` for each; the commit run prints the id, and a pairing whose
-   answer was lost, for example in a network drop, can leave an extra one). Delete the Keychain
-   item (`security delete-generic-password -s "OpenJournal import device"`). Then read the last
-   line of the commit run. **Only when it says to delete the export folder and the out folder**,
-   delete them: the export is your whole journal in plain text and pictures, and the out folder
-   holds the titles of your entries. When some items of the export are stored nowhere else (on
-   the server or in Immich), the last line is instead
-   `Keep the export folder: N items are stored nowhere else (see import-report.json)`. These
-   are the items `notInImmich`, `duplicateInTrash` (also in the Locked Folder), `undecided`,
-   `attachmentTooLarge` and `unknownKind`, and the entries `tooLarge`, `conflict` and
-   `cannotOpen`. Keep the export folder and the out folder until you have dealt with them (see
-   "Uploads"), then run the import again.
+6. **Clean up, in this order.** First read the last two lines of the commit run.
+   - **Only when it says to delete the export folder and the out folder**, delete them: the
+     export is your whole journal in plain text and pictures, and the out folder holds the
+     titles of your entries. Then revoke **every** device named "Mac import" on the server
+     (`openjournal devices`, then `openjournal revoke <id>` for each; the commit run prints the
+     id, and a pairing whose answer was lost, for example in a network drop, can leave an extra
+     one), and delete the device token
+     (`security delete-generic-password -s "OpenJournal import device"`).
+   - When it says instead
+     `Keep the export folder: N items are stored nowhere else (see import-report.json)`, some
+     items of the export are not on the server or in Immich: the items `notInImmich`,
+     `duplicateInTrash` (also in the Locked Folder), `undecided`, `attachmentTooLarge` and
+     `unknownKind`, and the entries `tooLarge`, `conflict` and `cannotOpen`. Keep the export
+     folder, the out folder, and **the device and the token for the next run**: that rerun then
+     needs no new invite and makes no new "Mac import" device. Deal with the items (see
+     "Uploads"), then run the import again.
 
 Options:
 

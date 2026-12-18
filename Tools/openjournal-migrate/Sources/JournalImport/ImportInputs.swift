@@ -51,9 +51,14 @@ public struct ImportInputs: Codable, Equatable, Sendable {
         try ImportHash.of(builder.build(resolved, uploaded: [:]).entry)
     }
 
+    /// A file in `Entries` that is not a page (`nonHTMLFile`): not part of any entry, so more of
+    /// them is no sign of a changed export.
+    static let ignoredIssue = ParseIssue.Kind.nonHTMLFile.rawValue
+
     /// Why a run with these inputs must not write without `--allow-content-change`, in this order:
     /// - `exportIssuesGrew` (once): the export has more parse issues of some kind than at the last
-    ///   commit run (for example `missingMediaFile`: files of the export are gone);
+    ///   commit run (for example `missingMediaFile`: files of the export are gone), `nonHTMLFile`
+    ///   aside;
     /// - `contentChanged` (one per entry): the entry's record was stored with these same inputs
     ///   (`digest`), yet the entry built now differs from it (`contentHash`).
     /// A record of other inputs (the user changed a choice or the time zone since) is not compared.
@@ -62,7 +67,9 @@ public struct ImportInputs: Codable, Equatable, Sendable {
         guard let state else { return [] }
         var problems: [PlanProblem] = []
         if let last = state.inputs,
-            exportIssues.contains(where: { kind, count in count > (last.exportIssues[kind] ?? 0) })
+            exportIssues.contains(where: { kind, count in
+                kind != Self.ignoredIssue && count > (last.exportIssues[kind] ?? 0)
+            })
         {
             problems.append(PlanProblem(kind: .exportIssuesGrew))
         }

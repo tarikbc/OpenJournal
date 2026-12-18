@@ -38,6 +38,15 @@ import Testing
         let readme = try Self.readme()
         let procedure = try Self.section("The procedure", in: readme)
         #expect(procedure.contains("**Only when it says to delete the export folder and the out folder**"))
+        // The devices and the token go only with the export; a needed rerun keeps them.
+        let delete = try #require(procedure.range(of: "**Only when it says to delete the export folder"))
+        let revoke = try #require(procedure.range(of: "Then revoke **every** device named \"Mac import\""))
+        let token = try #require(procedure.range(of: "delete the device token"))
+        #expect(delete.lowerBound < revoke.lowerBound && revoke.lowerBound < token.lowerBound)
+        #expect(
+            procedure.contains(
+                "Keep the export folder, the out folder, and **the device and the token for the next run**"))
+        #expect(!procedure.contains("Clean up.** Revoke"))
         #expect(
             procedure.contains("`Keep the export folder: N items are stored nowhere else (see import-report.json)`"))
         for name in [
@@ -90,7 +99,7 @@ import Testing
         #expect(readme.contains("**Give the same `--server` address on every rerun.**"))
         #expect(readme.contains("**same Immich user**"))
         #expect(readme.contains("**Import from one export only.**"))
-        #expect(readme.contains("Revoke **every** device named \"Mac import\""))
+        #expect(readme.contains("revoke **every** device named \"Mac import\""))
         #expect(readme.contains("**Never rerun the import after the journal key changed**"))
         #expect(readme.contains("The request's User-Agent is the macOS default, which names the tool"))
         #expect(readme.contains("Immich does not store it"))

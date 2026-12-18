@@ -98,19 +98,31 @@ public struct ImportRunner: Sendable {
     public static let deviceService = "OpenJournal import device"
     /// The device name the import pairs as.
     public static let deviceName = "Mac import"
-    /// The last console line of a commit run that left nothing only in the export.
-    public static let finalSteps =
-        "Check the journal in the app. Then revoke the device \"Mac import\" on the server (openjournal devices, then openjournal revoke <id>), and delete the export folder and the out folder."
-    /// The next to last console line of a commit run that left items only in the export.
-    public static let finalCheck =
-        "Check the journal in the app. Then revoke the device \"Mac import\" on the server (openjournal devices, then openjournal revoke <id>)."
-    /// The last console line of a commit run that left `count` items only in the export.
+    // The last two console lines of a commit run: first whether the export may be deleted, then
+    // the device and the token. They are revoked and deleted only with the export: a rerun that
+    // is still needed then needs no new invite and makes no new "Mac import" device.
+
+    /// The next to last line when nothing is stored only in the export.
+    public static let deleteExport =
+        "Every item is stored on the server or in Immich. Check the journal in the app, then delete the export folder and the out folder."
+    /// The last line after `deleteExport`, with the device token in the Keychain.
+    public static let revokeAndDeleteToken =
+        "Then revoke every \"Mac import\" device on the server (openjournal devices, then openjournal revoke <id> for each) and delete the device token: security delete-generic-password -s \"\(deviceService)\""
+    /// The last line after `deleteExport`, without a device token in the Keychain.
+    public static let revokeDevices =
+        "Then revoke every \"Mac import\" device on the server (openjournal devices, then openjournal revoke <id> for each)."
+    /// The next to last line when `count` items are stored only in the export.
     public static func keepExport(_ count: Int) -> String {
         "Keep the export folder: \(count) items are stored nowhere else (see import-report.json)"
     }
+    /// The last line after `keepExport`, with the device token in the Keychain.
+    public static let keepDevice =
+        "Check the journal in the app. Keep the device and the token for the next run: revoke every \"Mac import\" device and delete the token only when a run says the export can be deleted."
+    /// The last line after `keepExport`, without a device token in the Keychain.
+    public static let keepDeviceWithoutToken =
+        "Check the journal in the app. Revoke every \"Mac import\" device only when a run says the export can be deleted."
     /// The console line after a commit when the device token is in the Keychain.
-    public static let tokenStays =
-        "The device token stays in the Keychain (\(deviceService)) for a rerun. Delete it when you are done: security delete-generic-password -s \"\(deviceService)\""
+    public static let tokenStays = "The device token stays in the Keychain (\(deviceService)) for a rerun."
     public static let recoveryPrompt = "Recovery key: "
     public static let uploadKeyPrompt = "Immich API key with asset.upload and asset.read: "
     static let typo = "That is not a recovery key: check for a typo."
@@ -398,10 +410,11 @@ public struct ImportRunner: Sendable {
             if tokenKept { say(Self.tokenStays) }
             let kept = Self.keptOnlyInExport(report)
             if kept == 0 {
-                say(Self.finalSteps)
+                say(Self.deleteExport)
+                say(tokenKept ? Self.revokeAndDeleteToken : Self.revokeDevices)
             } else {
-                say(Self.finalCheck)
                 say(Self.keepExport(kept))
+                say(tokenKept ? Self.keepDevice : Self.keepDeviceWithoutToken)
             }
             return report
         } catch OpenJournalAPIError.unauthorized {

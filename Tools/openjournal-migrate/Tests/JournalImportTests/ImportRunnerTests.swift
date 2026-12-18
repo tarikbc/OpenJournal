@@ -222,6 +222,8 @@ private func review(_ assetId: String, _ immich: String?, picked: String? = nil)
         #expect(try rig.savedReport() == report)
         #expect(try ImportState.load(out: rig.f.out) == nil)
         #expect(rig.lines.first == "Dry run: nothing was sent. A commit run would do this:")
+        // A dry run always shows `updated`, also at 0.
+        #expect(rig.lines.contains("  updated: 0"))
         #expect(rig.lines.last?.contains("--commit --server") == true)
 
         // --upload-unmatched in a dry run counts the uploads; still no call.
@@ -281,14 +283,16 @@ private func review(_ assetId: String, _ immich: String?, picked: String? = nil)
         #expect(try ImportState.load(out: rig.f.out)?.server == serverURL)
         #expect(rig.lines.contains { $0.contains("openjournal revoke 0123456789abcdef0123456789abcdef") })
         #expect(rig.lines.contains("Import finished."))
-        #expect(rig.lines.contains(ImportRunner.tokenStays))
-        // P3 undecided, P4 not in Immich, X1 of a kind the import cannot carry: the export stays.
+        #expect(rig.lines.contains("The device token stays in the Keychain (OpenJournal import device) for a rerun."))
+        // P3 undecided, P4 not in Immich, X1 of a kind the import cannot carry: the export stays,
+        // and so do the device and the token, for the rerun that is still needed.
         #expect(
             rig.lines.suffix(2) == [
-                "Check the journal in the app. Then revoke the device \"Mac import\" on the server (openjournal devices, then openjournal revoke <id>).",
                 "Keep the export folder: 3 items are stored nowhere else (see import-report.json)",
+                "Check the journal in the app. Keep the device and the token for the next run: revoke every \"Mac import\" device and delete the token only when a run says the export can be deleted.",
             ])
         #expect(!rig.lines.contains { $0.contains("delete the export folder") })
+        #expect(!rig.lines.contains { $0.contains("delete-generic-password") })
     }
 
     @Test func exportDeleteAdviceOnlyWhenNothingIsLeft() async throws {
@@ -301,11 +305,14 @@ private func review(_ assetId: String, _ immich: String?, picked: String? = nil)
         ])
         let report = try await rig.run(commitArgs + ["--invite", invite], answers: [rig.recoveryText])
         #expect(ImportRunner.keptOnlyInExport(report) == 0)
+        // First the export, then the device and the token.
         #expect(
-            rig.lines.last
-                == "Check the journal in the app. Then revoke the device \"Mac import\" on the server (openjournal devices, then openjournal revoke <id>), and delete the export folder and the out folder."
-        )
+            rig.lines.suffix(2) == [
+                "Every item is stored on the server or in Immich. Check the journal in the app, then delete the export folder and the out folder.",
+                "Then revoke every \"Mac import\" device on the server (openjournal devices, then openjournal revoke <id> for each) and delete the device token: security delete-generic-password -s \"OpenJournal import device\"",
+            ])
         #expect(!rig.lines.contains { $0.hasPrefix("Keep the export folder") })
+        #expect(!rig.lines.contains { $0.contains("Keep the device") })
     }
 
     @Test func keptOnlyInExportCountsWhatOnlyTheExportHolds() {
@@ -374,7 +381,22 @@ private func review(_ assetId: String, _ immich: String?, picked: String? = nil)
         #expect(outcomes(report)[e1] == .created)
         #expect(rig.lines.contains("The device token cannot be kept in the Keychain: a later run needs a new invite."))
         #expect(!rig.lines.contains { $0.contains("stays in the Keychain") })
+        #expect(!rig.lines.contains { $0.contains("the token") || $0.contains("delete-generic-password") })
+        #expect(rig.lines.last == ImportRunner.keepDeviceWithoutToken)
         #expect(rig.secrets.count == 0)
+
+        // Nothing left only in the export: the devices are revoked, with no token to delete.
+        try rig.decide([
+            review("P2", "im-p2b"), review("P3", "im-p3"),
+            MediaDecision(kind: .omit, entryFile: e2, assetId: "P4", immichAssetId: nil),
+            MediaDecision(kind: .omit, entryFile: e3, assetId: "X1", immichAssetId: nil),
+        ])
+        try await rig.run(commitArgs + ["--invite", invite2], answers: [rig.recoveryText])
+        #expect(
+            rig.lines.suffix(2) == [
+                ImportRunner.deleteExport,
+                "Then revoke every \"Mac import\" device on the server (openjournal devices, then openjournal revoke <id> for each).",
+            ])
     }
 
     @Test func needsInviteWithoutToken() async throws {
@@ -607,6 +629,24 @@ private func review(_ assetId: String, _ immich: String?, picked: String? = nil)
         #expect(outcomes(stored) == [e1: .updated, e2: .unchanged, e3: .unchanged])
         let plain = try await rig.run(["--allow-undecided"])
         #expect(plain.count(.updated) == 0)
+        let start = try #require(rig.lines.lastIndex(of: "Dry run: nothing was sent. A commit run would do this:"))
+        #expect(rig.lines[start...].contains("  updated: 0"))
+    }
+
+    @Test func finderFilesDoNotRefuseARerun() async throws {
+        let rig = try RunnerRig()
+        defer { rig.remove() }
+        try await rig.run(commitArgs + ["--invite", invite], answers: [rig.recoveryText])
+        // Finder adds .DS_Store; a stray note is a nonHTMLFile issue: neither is an export change.
+        let entries = rig.f.exportFolder.appendingPathComponent("Entries")
+        for name in [".DS_Store", "notes.txt"] {
+            try Data("x".utf8).write(to: entries.appendingPathComponent(name))
+        }
+        let dry = try await rig.run(["--allow-undecided"])
+        #expect(dry.problems.isEmpty)
+        #expect(dry.count(.updated) == 0)
+        let rerun = try await rig.run(commitArgs, answers: [rig.recoveryText])
+        #expect(outcomes(rerun) == [e1: .unchanged, e2: .unchanged, e3: .unchanged])
     }
 
     @Test func choiceChangesAreNotRefused() async throws {
