@@ -36,6 +36,8 @@ final class AppModel {
     private(set) var media: ImmichMedia?
     /// Immich thumbnails and previews, for the life of the process. Its memory half is emptied on every lock.
     @ObservationIgnored let thumbnails: ThumbnailStore
+    /// The open video players. The lock stops them all, so no request with the Immich key goes out after it.
+    @ObservationIgnored let videoPlayback = VideoPlayback()
 
     @ObservationIgnored private let vault: KeyVault
     @ObservationIgnored private let config: AppConfig
@@ -198,6 +200,7 @@ final class AppModel {
         repository = nil
         // Decoded pictures go too. The files in Caches/thumbnails stay (protected while the iPhone is locked).
         thumbnails.clearMemory()
+        videoPlayback.stopAll()
         if screen == .journal { screen = .locked }
     }
 

@@ -16,6 +16,8 @@ protocol MediaLoading: Sendable {
     func exists(id: String) async throws -> Bool
     /// The video of the asset as AVFoundation streams it from Immich, with the API key in a header.
     func playbackAsset(id: String) async throws -> AVURLAsset
+    /// The network changes Immich's address follows. A video player picks the address again after each change.
+    var network: NetworkGeneration? { get }
 }
 
 extension MediaLoading {
@@ -65,6 +67,8 @@ actor ImmichMedia: MediaLoading {
         configuration.timeoutIntervalForRequest = 30
         return URLSession(configuration: configuration)
     }
+
+    nonisolated var network: NetworkGeneration? { endpoint.selector.network }
 
     // MARK: Pictures
 

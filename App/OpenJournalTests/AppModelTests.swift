@@ -210,6 +210,30 @@ struct AppModelTests {
         #expect(model.screen == .journal)
     }
 
+    @Test func lockStopsVideoPlayers() async throws {
+        let rig = try Rig()
+        let center = NotificationCenter()
+        let model = rig.model(notificationCenter: center)
+        await model.unlock()
+        let video = VideoModel(
+            assetId: UUID().uuidString,
+            media: FakeMedia(
+                picture: .failure(URLError(.notConnectedToInternet)), video: URL(string: "https://example.test/v")!))
+        model.videoPlayback.add(video)
+        await video.load()
+        guard case .ready(let player) = video.state else {
+            Issue.record("expected a player, got \(video.state)")
+            return
+        }
+        #expect(model.videoPlayback.count == 1)
+
+        // The iPhone locks: the player stops and drops its item, so no request with the key goes out after it.
+        center.post(name: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil)
+        #expect(model.screen == .locked)
+        #expect(player.currentItem == nil)
+        #expect(video.state == .loading)
+    }
+
     @Test func restoreRouteWithLocalEntriesNeverCreatesJournal() async throws {
         let rig = try Rig()
         // Paired and Immich set, but no journal key (Face ID changed): the restore step.

@@ -1,5 +1,6 @@
 import AVFoundation
 import AVKit
+import Combine
 import OpenJournalCore
 import SwiftUI
 
@@ -95,7 +96,15 @@ private struct MediaViewerPage: View {
 
 // MARK: Video
 
-/// Loads the player for one Immich video.
+/// Loads the player for one Immich video, and keeps it on an address that is allowed now.
+///
+/// AVFoundation keeps the URL it was given and sends the key with every request it makes for it, also after the
+/// iPhone moves to another network. So on every network change (`media.network`, the signal Immich's selector
+/// follows) the player is stopped at once and its item removed, so nothing more goes to the old address. Then it is
+/// built again through `playbackSource`, which asks the selector again: the home address only while the server's
+/// home proof holds on the new network, else the away address. It continues where it stopped. `tearDown()` stops it
+/// for good (the page went away, or the journal locked). External playback (AirPlay video) is off: the receiver would
+/// load the URL itself and get the key.
 @MainActor @Observable
 final class VideoModel {
     enum State: Equatable {
@@ -105,44 +114,170 @@ final class VideoModel {
         case offline
     }
 
+    /// Where a player that was built again continues.
+    struct ResumePoint: Equatable {
+        let time: CMTime
+        let wasPlaying: Bool
+    }
+
     let assetId: String
     private(set) var state: State = .loading
     @ObservationIgnored private let media: (any MediaLoading)?
+    /// The build that runs now, if any.
+    @ObservationIgnored private(set) var building: Task<Void, Never>?
+    @ObservationIgnored private(set) var resumePoint: ResumePoint?
+    /// Bumped by every teardown: a build or a resume that started before it changes nothing.
+    @ObservationIgnored private var generation = 0
 
     init(assetId: String, media: (any MediaLoading)?) {
         self.assetId = assetId
         self.media = media
     }
 
+    /// The URL the player streams now, or nil.
+    var streamURL: URL? {
+        guard case .ready(let player) = state else { return nil }
+        return (player.currentItem?.asset as? AVURLAsset)?.url
+    }
+
+    /// Builds the player, then follows the network until the task is cancelled.
+    func run() async {
+        // Listen before the first build, so a change during it is not missed.
+        let changes = media?.network?.changes()
+        await load()
+        guard let changes else { return }
+        for await _ in changes {
+            networkChanged()
+        }
+    }
+
+    /// Builds the first player and waits for it.
     func load() async {
-        guard case .loading = state else { return }
+        guard case .loading = state, building == nil else { return }
+        let task = startBuild()
+        await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
+    }
+
+    /// The network changed: stop now, then build again on the address the selector picks now.
+    func networkChanged() {
+        if case .missing = state { return }
+        tearDown()
+        startBuild()
+    }
+
+    /// Stops the player and removes its item, so AVFoundation sends no more requests. A running build is dropped.
+    func tearDown() {
+        generation += 1
+        building?.cancel()
+        building = nil
+        if case .ready(let player) = state {
+            // A player that was built again and has not continued yet keeps the first point.
+            if resumePoint == nil {
+                resumePoint = ResumePoint(time: player.currentTime(), wasPlaying: player.timeControlStatus != .paused)
+            }
+            player.pause()
+            player.replaceCurrentItem(with: nil)
+        }
+        if state != .missing { state = .loading }
+    }
+
+    func pause() {
+        if case .ready(let player) = state { player.pause() }
+    }
+
+    /// Every player made here: no external playback.
+    static func makePlayer(_ item: AVPlayerItem) -> AVPlayer {
+        let player = AVPlayer(playerItem: item)
+        player.allowsExternalPlayback = false
+        return player
+    }
+
+    @discardableResult
+    private func startBuild() -> Task<Void, Never> {
+        let generation = generation
+        let task = Task { [weak self] in
+            guard let self else { return }
+            await build(generation: generation)
+        }
+        building = task
+        return task
+    }
+
+    private func build(generation: Int) async {
+        defer { if generation == self.generation { building = nil } }
         guard let media else {
             state = .offline
             return
         }
         do {
             let item = try await media.playerItem(id: assetId)
-            guard !Task.isCancelled else { return }
+            guard generation == self.generation, !Task.isCancelled else { return }
             // Sound plays with the silent switch on, as in Photos.
             try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
-            state = .ready(AVPlayer(playerItem: item))
+            let player = Self.makePlayer(item)
+            state = .ready(player)
+            if let point = resumePoint { await resume(player, at: point, generation: generation) }
         } catch {
-            guard let failure = await MediaFailure.classify(error, id: assetId, media: media), !Task.isCancelled else {
-                return
-            }
+            guard let failure = await MediaFailure.classify(error, id: assetId, media: media),
+                generation == self.generation, !Task.isCancelled
+            else { return }
             state = failure == .missing ? .missing : .offline
         }
     }
 
-    func pause() {
-        if case .ready(let player) = state { player.pause() }
+    /// Seeks a rebuilt player to where the old one stopped once it can, and plays on if it played.
+    private func resume(_ player: AVPlayer, at point: ResumePoint, generation: Int) async {
+        guard let item = player.currentItem else { return }
+        for await status in item.publisher(for: \.status, options: [.initial, .new]).values {
+            if status == .readyToPlay { break }
+            if status == .failed { return }
+        }
+        guard generation == self.generation, player.currentItem === item else { return }
+        _ = await player.seek(to: point.time, toleranceBefore: .zero, toleranceAfter: .zero)
+        guard generation == self.generation, player.currentItem === item else { return }
+        resumePoint = nil
+        if point.wasPlaying { player.play() }
     }
+}
+
+/// The video players that are open. The app stops them all when the journal locks.
+@MainActor
+final class VideoPlayback {
+    private struct Entry {
+        weak var model: VideoModel?
+    }
+
+    private var entries: [Entry] = []
+
+    nonisolated init() {}
+
+    var count: Int { entries.count { $0.model != nil } }
+
+    func add(_ model: VideoModel) {
+        entries.removeAll { $0.model == nil }
+        entries.append(Entry(model: model))
+    }
+
+    func stopAll() {
+        entries.forEach { $0.model?.tearDown() }
+        entries.removeAll { $0.model == nil }
+    }
+}
+
+extension EnvironmentValues {
+    /// The app's open video players, so a lock stops them.
+    @Entry var videoPlayback: VideoPlayback? = nil
 }
 
 private struct VideoPage: View {
     let assetId: String
     let isCurrent: Bool
     @Environment(\.mediaLoader) private var media
+    @Environment(\.videoPlayback) private var playback
     @State private var model: VideoModel?
 
     var body: some View {
@@ -172,13 +307,14 @@ private struct VideoPage: View {
         }
         .task(id: VideoKey(assetId: assetId, hasMedia: media != nil)) {
             let model = VideoModel(assetId: assetId, media: media)
+            playback?.add(model)
             self.model = model
-            await model.load()
+            await model.run()
         }
         .onChange(of: isCurrent) { _, current in
             if !current { model?.pause() }
         }
-        .onDisappear { model?.pause() }
+        .onDisappear { model?.tearDown() }
     }
 
     private struct VideoKey: Equatable {

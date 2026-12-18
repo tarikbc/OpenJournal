@@ -91,16 +91,20 @@ final class FakeMedia: MediaLoading, @unchecked Sendable {
     private let existence: Result<Bool, Error>
     private let memory: UIImage?
     private let disk: [ImmichMediaSize: UIImage]
+    private let video: URL?
+    let network: NetworkGeneration?
     private var _existsCalls = 0
 
     init(
         picture: Result<UIImage, Error>, existence: Result<Bool, Error> = .success(true), memory: UIImage? = nil,
-        disk: [ImmichMediaSize: UIImage] = [:]
+        disk: [ImmichMediaSize: UIImage] = [:], video: URL? = nil, network: NetworkGeneration? = nil
     ) {
         self.picture = picture
         self.existence = existence
         self.memory = memory
         self.disk = disk
+        self.video = video
+        self.network = network
     }
 
     var existsCalls: Int { lock.withLock { _existsCalls } }
@@ -114,7 +118,30 @@ final class FakeMedia: MediaLoading, @unchecked Sendable {
         return try existence.get()
     }
 
-    func playbackAsset(id: String) async throws -> AVURLAsset { throw URLError(.notConnectedToInternet) }
+    func playbackAsset(id: String) async throws -> AVURLAsset {
+        guard let video else { throw URLError(.notConnectedToInternet) }
+        return AVURLAsset(url: video)
+    }
+}
+
+/// Polls `condition` on the main actor until it holds, for up to two seconds.
+@MainActor func eventually(_ condition: () -> Bool) async -> Bool {
+    for _ in 0..<400 {
+        if condition() { return true }
+        try? await Task.sleep(for: .milliseconds(5))
+    }
+    return condition()
+}
+
+/// A switch the fakes read from any thread.
+final class Flag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _value: Bool
+    init(_ value: Bool) { _value = value }
+    var value: Bool {
+        get { lock.withLock { _value } }
+        set { lock.withLock { _value = newValue } }
+    }
 }
 
 /// A fake photo library for pending links.
