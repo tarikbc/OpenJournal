@@ -234,6 +234,73 @@ struct PhotoPositionsTests {
         #expect(source.idCalls == [aid(1), aid(2)])
     }
 
+    /// The lock stops a day's single reads part way: the read in flight ends as cancelled, and no other GET goes out
+    /// with the key.
+    @Test func clearCancelsSingleReads() async {
+        let gate = TestGate()
+        let source = FakePositionSource(
+            assets: [asset(1, point: P), asset(2, point: Q)], gates: [aid(1): gate], answersWhenCancelled: false)
+        let positions = PhotoPositions(source: source)
+
+        // Two photos on a day: read one by one.
+        let load = Task { await positions.load([mapEntry("2026-12-01", photos: [1, 2])]) }
+        #expect(await eventually { source.idCalls == [aid(1)] })
+        positions.clear()
+        gate.open()
+        await load.value
+        #expect(source.idCalls == [aid(1)])
+        #expect(source.dayCalls.isEmpty)
+        #expect(positions.positions.isEmpty)
+        #expect(positions.state == .idle)
+    }
+
+    /// `clear()` is final: a page that still holds the store after the lock reads nothing from Immich with it.
+    @Test func clearedStoreNeverReadsAgain() async {
+        let third = [asset(3, on: "2026-12-03", point: R), asset(4, on: "2026-12-03"), asset(5, on: "2026-12-03")]
+        let source = FakePositionSource(
+            days: ["2026-12-03": third], assets: [asset(1, point: P), asset(2, on: "2026-12-02", point: Q)])
+        let positions = PhotoPositions(source: source)
+        await positions.load([mapEntry("2026-12-01", photos: [1])])
+        #expect(positions.positions == [aid(1): P])
+
+        positions.clear()
+        await positions.load([mapEntry("2026-12-02", photos: [2]), mapEntry("2026-12-03", photos: [3, 4, 5])])
+        #expect(source.idCalls == [aid(1)])
+        #expect(source.dayCalls.isEmpty)
+        #expect(positions.positions.isEmpty)
+        #expect(positions.state == .idle)
+
+        // The photo read before the lock is not read again either, and nothing comes back.
+        await positions.load([mapEntry("2026-12-01", photos: [1])])
+        #expect(source.idCalls == [aid(1)])
+        #expect(positions.positions.isEmpty)
+        #expect(positions.state == .idle)
+    }
+
+    /// Days with one or two photos read them one by one: across days, still at most 4 reads at a time.
+    @Test func singleReadsKeepTheReadLimit() async {
+        let days = (0..<40).map { CalendarDay("2026-09-01")!.adding(days: $0).text }
+        var entries: [Entry] = []
+        var assets: [ImmichAsset] = []
+        var next = 1
+        for (index, day) in days.enumerated() {
+            let numbers = Array(next..<(next + index % 2 + 1))
+            next += numbers.count
+            entries.append(mapEntry(day, photos: numbers))
+            assets += numbers.map { asset($0, on: day, point: north(P, Double($0))) }
+        }
+        let source = FakePositionSource(assets: assets)
+        let positions = PhotoPositions(source: source)
+
+        await positions.load(entries)
+        #expect(source.dayCalls.isEmpty)
+        #expect(source.idCalls.count == 60)
+        #expect(source.mostInFlight <= 4)
+        #expect(source.mostInFlight > 1)
+        #expect(positions.positions.count == 60)
+        #expect(positions.state == .finished)
+    }
+
     /// SwiftUI cancels the Places page's task when an entry is pushed: what was read shows, the rest is read next time.
     @Test func cancelKeepsWhatWasRead() async {
         let gate = TestGate()

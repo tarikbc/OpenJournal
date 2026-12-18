@@ -4,7 +4,8 @@ import SwiftUI
 /// The reading view (screen 4): the collage to the top edge (tap a photo to see it full screen), the system's glass
 /// Back, a grouped Edit and More (Delete); the journal day and the time it was written, chips (mood, "Imported", the
 /// sync badges), the conflict banner of a conflict copy, the not-sent note, the title, the Markdown text, the places
-/// (a card with a small Apple map for the first, chips for the rest) and the Apple Journal extras.
+/// (a map card for the first valid place, chips for the rest) and the Apple Journal extras. An entry with no valid
+/// place gets a "Places from photos" card once Immich gives its photos' positions. Either card opens the entry map.
 ///
 /// It shows the entry with `entryID` as the repository holds it now, so an edit or a sync shows at once. Delete uses
 /// the entry as shown when Delete was chosen; the repository refuses it when the entry changed since.
@@ -25,6 +26,8 @@ struct EntryView: View {
     }
 
     @Environment(\.dismiss) private var dismiss
+    /// The open journal's photo positions: where the photos of an entry with no valid place were taken.
+    @Environment(\.photoPositions) private var positions
     @State private var viewer: ViewerTarget?
     /// The entry as shown when Delete was chosen.
     @State private var deleteTarget: Entry?
@@ -48,9 +51,7 @@ struct EntryView: View {
             if let entry {
                 content(entry)
             } else if !didDelete {
-                ContentUnavailableView(
-                    "Entry deleted", systemImage: "trash",
-                    description: Text("This entry is no longer in your journal."))
+                EntryDeletedView()
             }
         }
         .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.top } action: { topInset = $0 }
@@ -123,6 +124,11 @@ struct EntryView: View {
         .scrollEdgeEffectHidden(hasCollage, for: .top)
         .background(Color(.systemBackground))
         .accessibilityIdentifier("entryView")
+        // No valid place: read where the entry's Immich photos were taken, for the "Places from photos" card.
+        .task(id: EntryPhotoRead(entry: entry, store: positions)) {
+            guard EntryPhotoRead(entry: entry, store: positions) != nil, let positions else { return }
+            await positions.load([entry])
+        }
     }
 
     private func article(_ entry: Entry) -> some View {
@@ -162,12 +168,20 @@ struct EntryView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityIdentifier("entryBody")
             }
-            if let first = entry.places.first {
-                PlaceCard(place: first)
-                    .padding(.top, 6)
+            let card = EntryMapCard.card(for: entry, positions: positions?.positions ?? [:])
+            if let card {
+                NavigationLink(value: TimelineRoute.entryMap(entry.id)) {
+                    MapCardView(card: card)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(card.accessibilityLabel)
+                .accessibilityHint("Shows the places on a map")
+                .accessibilityIdentifier(card.identifier)
+                .padding(.top, 6)
             }
-            if entry.places.count > 1 {
-                otherPlaces(Array(entry.places.dropFirst()))
+            let others = Self.otherPlaces(entry.places, card: card)
+            if !others.isEmpty {
+                otherPlaces(others)
             }
             let extras = entry.extras.filter { $0.kind != "mood" }
             if !extras.isEmpty {
@@ -199,6 +213,14 @@ struct EntryView: View {
     }
 
     static let notSentNote = "The server did not take this version. OpenJournal tries again at each sync."
+
+    /// The places shown as chips: all but the one on the map card.
+    static func otherPlaces(_ places: [Place], card: EntryMapCard?) -> [Place] {
+        guard case .place(let shown) = card, let index = places.firstIndex(of: shown) else { return places }
+        var others = places
+        others.remove(at: index)
+        return others
+    }
 
     private func otherPlaces(_ places: [Place]) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
@@ -271,31 +293,43 @@ struct EntryView: View {
     }
 }
 
-/// The first place: a small Apple map, the name and the address.
-private struct PlaceCard: View {
-    let place: Place
+/// The reading view's state for an entry that is no longer in the journal (deleted here, or by a sync).
+struct EntryDeletedView: View {
+    var body: some View {
+        ContentUnavailableView(
+            "Entry deleted", systemImage: "trash", description: Text("This entry is no longer in your journal."))
+    }
+}
+
+/// The map card (`EntryMapCard`): a small Apple map at the card's point, the title (the place, or "Places from
+/// photos") and the detail (the address, or the number of places).
+private struct MapCardView: View {
+    let card: EntryMapCard
 
     var body: some View {
         HStack(spacing: 12) {
-            MapTile(point: GeoPoint(latitude: place.latitude, longitude: place.longitude))
+            MapTile(point: card.point)
                 .frame(width: 72, height: 72)
                 .clipShape(.rect(cornerRadius: 20, style: .continuous))
             VStack(alignment: .leading, spacing: 2) {
-                Text(place.name)
+                Text(card.title)
                     .font(.callout.weight(.semibold))
-                if let address = place.address, !address.isEmpty {
-                    Text(address)
+                if let detail = card.detail {
+                    Text(detail)
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
             }
             Spacer(minLength: 0)
+            Image(systemName: "chevron.forward")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.tertiary)
+                .padding(.trailing, 8)
         }
         .padding(8)
         .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: 26, style: .continuous))
+        .contentShape(.rect(cornerRadius: 26, style: .continuous))
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(["Place", place.name, place.address].compactMap { $0 }.joined(separator: ", "))
-        .accessibilityIdentifier("entryPlaceCard")
     }
 }
 

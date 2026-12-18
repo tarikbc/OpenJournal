@@ -276,6 +276,10 @@ struct JournalListView: View {
                     entryID: id, repository: repository, edit: { openEditor($0) }, changed: { model.startSync() },
                     deleted: { model.startSync() })
             }
+        case .entryMap(let id):
+            if let repository = model.repository {
+                EntryMapView(entryID: id, repository: repository)
+            }
         case .calendar:
             if let calendar = model.calendar {
                 CalendarView(model: calendar, open: open, showDaysToFill: { path.append(.daysToFill) })

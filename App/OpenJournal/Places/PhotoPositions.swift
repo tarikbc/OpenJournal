@@ -25,8 +25,8 @@ extension FailoverEndpoint: PhotoPositionReading where Client == ImmichClient {}
 /// that is cancelled publishes the batches it finished and leaves the rest for the next load.
 ///
 /// Points live in memory only, while the journal is open: never on disk, in logs or in UserDefaults. The app makes
-/// this store at unlock; the lock calls `clear()` and drops it. Nothing here logs asset ids or points, and it only
-/// reads from Immich.
+/// this store at unlock; the lock calls `clear()` and drops it. `clear()` is final: a page that still holds the store
+/// after the lock reads nothing more with it. Nothing here logs asset ids or points, and it only reads from Immich.
 @MainActor @Observable
 final class PhotoPositions {
     enum State: Equatable {
@@ -63,6 +63,8 @@ final class PhotoPositions {
     @ObservationIgnored private var nextLoadID = 0
     /// Advanced by `clear()`: a load or a batch of an older generation stores nothing.
     @ObservationIgnored private var generation = 0
+    /// Set by `clear()`: the store never reads again.
+    @ObservationIgnored private var isCleared = false
 
     /// `source` nil (no Immich address or key): every load ends `.unavailable`.
     init(source: (any PhotoPositionReading)?, maxConcurrentReads: Int = PhotoPositions.maxConcurrentReads) {
@@ -72,8 +74,9 @@ final class PhotoPositions {
 
     /// Reads the points of the Immich photos of `entries` that this store has not checked yet. One load runs at a
     /// time: a call during a load waits for it, then reads what is still unchecked. Cancelling the caller ends the load
-    /// quietly (`.idle`) and keeps what it finished.
+    /// quietly (`.idle`) and keeps what it finished. After `clear()`, it reads nothing and returns.
     func load(_ entries: [Entry]) async {
+        guard !isCleared else { return }
         guard source != nil else {
             state = .unavailable
             return
@@ -99,8 +102,10 @@ final class PhotoPositions {
     }
 
     /// The journal locked (or Immich's key changed): stops the load, and empties the points, the checked ids and the
-    /// buffer. A read that ends after this stores nothing.
+    /// buffer. A read that ends after this stores nothing, and no read starts after it: the store is done (the app
+    /// makes a new one at the next unlock).
     func clear() {
+        isCleared = true
         generation += 1
         loads.values.forEach { $0.cancel() }
         loads = [:]

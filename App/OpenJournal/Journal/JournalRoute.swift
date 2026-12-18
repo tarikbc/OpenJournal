@@ -23,6 +23,8 @@ enum JournalRoute: Equatable, Identifiable {
 enum TimelineRoute: Hashable {
     /// The reading view (screen 4).
     case entry(UUID)
+    /// The map of one entry's places, or of its photo spots when it has no place (from the reading view's map card).
+    case entryMap(UUID)
     /// The calendar with the streaks.
     case calendar
     /// The entries of one journal day ("yyyy-MM-dd").
