@@ -35,6 +35,10 @@ type proofRequest struct {
 // device computes the same key from the token it holds, and checks the proof against the address it asked, so a
 // proof made under another name never verifies. Unknown, revoked and malformed requests all get the same 404, with
 // no detail, and count toward the client's failure limit; good proofs do not.
+//
+// Only the home listener gives proofs (see Home). The Host header is the client's, so on the main (away) listener
+// anyone who reaches it could ask under the home name and relay the proof to a fake home address on a network they
+// control, then receive the token the device sends "home". There every request gets the unknown device's answer.
 func (s *server) proof(w http.ResponseWriter, r *http.Request) {
 	client, now := clientKey(r), time.Now()
 	if !s.proofLimit.allow(client, now) {
@@ -48,6 +52,12 @@ func (s *server) proof(w http.ResponseWriter, r *http.Request) {
 	var req proofRequest
 	err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxProofBody)).Decode(&req)
 	if err != nil || !hex32Re.MatchString(req.DeviceID) || !hex32Re.MatchString(req.Nonce) {
+		refuse()
+		return
+	}
+	// After the same body checks, so the main listener's answer is the unknown device's in every way. It never
+	// looks the device up, so known and unknown devices take the same path there.
+	if !onHomeListener(r) {
 		refuse()
 		return
 	}

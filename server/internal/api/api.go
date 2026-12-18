@@ -2,6 +2,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -28,7 +29,8 @@ type server struct {
 	proofLimit *rateLimiter
 }
 
-// New returns the HTTP handler for the OpenJournal API.
+// New returns the HTTP handler for the OpenJournal API, as the main listener (OPENJOURNAL_LISTEN) serves it: every
+// route, but POST /v1/proof never gives a proof there. Wrap it with Home for the home listener.
 func New(st *store.Store, version string) http.Handler {
 	s := &server{store: st, version: version, proofLimit: newRateLimiter(proofFailuresPerMinute, time.Minute, maxTrackedClients)}
 	mux := http.NewServeMux()
@@ -42,6 +44,28 @@ func New(st *store.Store, version string) http.Handler {
 	mux.HandleFunc("PUT /v1/attachments/{id}", s.putAttachment)
 	mux.HandleFunc("GET /v1/attachments/{id}", s.getAttachment)
 	return s.auth(mux)
+}
+
+// homeListenerKey marks, in a request's context, a request that reached the home listener.
+type homeListenerKey struct{}
+
+// Home returns the handler for the home listener (OPENJOURNAL_HOME_LISTEN): h, the handler New returned for the main
+// listener, with the same routes, where POST /v1/proof also gives proofs. Serve the same h on the main listener, so
+// both listeners share one store, one proof failure limit and one pairing lock.
+//
+// Only this wrapper tells a request that it reached the home listener. The Host header, the other headers and the
+// remote address are the client's, so they never decide it: someone who reaches the main (away) listener must not get
+// a proof by naming the home address.
+func Home(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), homeListenerKey{}, true)))
+	})
+}
+
+// onHomeListener reports whether r reached the home listener (see Home).
+func onHomeListener(r *http.Request) bool {
+	home, _ := r.Context().Value(homeListenerKey{}).(bool)
+	return home
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
