@@ -6,6 +6,8 @@ public struct PhotoQuestion: Equatable, Sendable {
     public let entryFile: String
     public let assetId: String
     public let day: String
+    /// The capture time from the export sidecar, when there is one.
+    public let date: Date?
     public let title: String?
     /// The export file, relative to the export root.
     public let file: String?
@@ -64,7 +66,8 @@ public enum ReviewError: Error, Equatable, Sendable {
 /// that are none of its options (written into `decisions.json` by another tool, for example a check of
 /// whole runs of days) reads as `other`: it counts as answered, and a click on the page replaces it.
 /// The review items and the choices made so far. Choices are strings, as the page sends them:
-/// a photo takes `c0`…`c4` (a candidate), `none` (not in Immich) or `omit` (leave out); a
+/// a photo takes `c0`…`c4` (a candidate), `x` with an Immich id (an asset from "Show more from
+/// Immich", saved with `picked: "search"`), `none` (not in Immich) or `omit` (leave out); a
 /// move takes `move` or `keep`; a which-one question takes `e0`… (the entry for the empty
 /// day) or `keep` (keep all).
 public struct ReviewState: Sendable {
@@ -110,7 +113,7 @@ public struct ReviewState: Sendable {
                     .photo(
                         PhotoQuestion(
                             entryFile: entry.sourceFile, assetId: asset.id, day: entry.day,
-                            title: entry.title, file: asset.file,
+                            date: asset.sidecar?.date, title: entry.title, file: asset.file,
                             isVideo: asset.kind == .video || Matcher.videoExtensions.contains(ext),
                             candidates: Array(r.candidates.prefix(Matcher.maxReviewCandidates)),
                             suggested: r.suggested.flatMap { r.candidates.contains($0) ? $0 : nil },
@@ -147,7 +150,8 @@ public struct ReviewState: Sendable {
             guard let d = decisions.media.last(where: { $0.key == p.key }) else { return nil }
             if d.kind == .omit { return "omit" }
             guard let id = d.immichAssetId else { return "none" }
-            return p.candidates.firstIndex(of: id).map { "c\($0)" }
+            if let n = p.candidates.firstIndex(of: id) { return "c\(n)" }
+            return d.kind == .review && d.picked == MediaDecision.searchPick ? "x" : nil
         case .move(let m):
             guard let d = decisions.days.last(where: { $0.entryFile == m.entryFile && $0.from == m.from })
             else { return nil }
@@ -167,9 +171,16 @@ public struct ReviewState: Sendable {
         }
     }
 
+    /// The Immich id of the "Show more" pick `decisions.json` holds for photo item `item`.
+    public func searchPick(for item: Int) -> String? {
+        guard choice(for: item) == "x", case .photo(let p) = items[item].kind else { return nil }
+        return decisions.media.last { $0.key == p.key }?.immichAssetId
+    }
+
     /// Records `choice` for `item`, replacing an earlier choice. Throws for an unknown item or
-    /// a choice the item does not offer; nothing changes then.
-    public mutating func decide(item: Int, choice: String) throws {
+    /// a choice the item does not offer; nothing changes then. `immichAssetId` goes with `x`
+    /// only: the caller checks that the page was offered it.
+    public mutating func decide(item: Int, choice: String, immichAssetId: String? = nil) throws {
         guard items.indices.contains(item) else { throw ReviewError.unknownItem }
         func number(_ prefix: String, below count: Int) -> Int? {
             guard choice.hasPrefix(prefix), let n = Int(choice.dropFirst(prefix.count)),
@@ -182,6 +193,12 @@ public struct ReviewState: Sendable {
             let decision: MediaDecision
             if let n = number("c", below: p.candidates.count) {
                 decision = MediaDecision(kind: .review, entryFile: p.entryFile, assetId: p.assetId, immichAssetId: p.candidates[n])
+            } else if choice == "x" {
+                guard let id = immichAssetId, !id.isEmpty else { throw ReviewError.badChoice }
+                // One of the candidates is an ordinary pick.
+                decision = MediaDecision(
+                    kind: .review, entryFile: p.entryFile, assetId: p.assetId, immichAssetId: id,
+                    picked: p.candidates.contains(id) ? nil : MediaDecision.searchPick)
             } else if choice == "none" {
                 decision = MediaDecision(kind: .review, entryFile: p.entryFile, assetId: p.assetId, immichAssetId: nil)
             } else if choice == "omit" {

@@ -96,6 +96,55 @@ private struct Book {
         #expect(s.decisions == before)
     }
 
+    @Test func aPickFromShowMoreIsChoiceX() throws {
+        var s = Book().state()
+        let walk = "Entries/2026-03-04_Walk.html"
+        try s.decide(item: 1, choice: "x", immichAssetId: "Q9")
+        #expect(s.decisions.media == [
+            MediaDecision(kind: .review, entryFile: walk, assetId: "W1", immichAssetId: "Q9", picked: "search"),
+        ])
+        #expect(s.choice(for: 1) == "x" && s.searchPick(for: 1) == "Q9")
+        #expect(s.counts.photosLeft == 1)
+        // A candidate sent as an extra is an ordinary pick.
+        try s.decide(item: 1, choice: "x", immichAssetId: "S3")
+        #expect(s.decisions.media == [MediaDecision(kind: .review, entryFile: walk, assetId: "W1", immichAssetId: "S3")])
+        #expect(s.choice(for: 1) == "c2" && s.searchPick(for: 1) == nil)
+        // x needs an id; a date item takes none.
+        let before = s.decisions
+        for (item, id) in [(1, nil), (1, ""), (0, "Q9")] as [(Int, String?)] {
+            #expect(throws: ReviewError.self) { try s.decide(item: item, choice: "x", immichAssetId: id) }
+        }
+        #expect(s.decisions == before)
+        // An id outside the candidates without the search mark is not an answer.
+        let unmarked = Book().state(DecisionsFile(matches: "sha", media: [
+            MediaDecision(kind: .review, entryFile: walk, assetId: "W1", immichAssetId: "Q9"),
+        ]))
+        #expect(unmarked.choice(for: 1) == nil)
+    }
+
+    @Test func aSearchPickIsSavedLoadedAndOldFilesStillLoad() throws {
+        let out = tempFolder("oj-review")
+        var s = Book().state(DecisionsFile(matches: "abc"))
+        try s.decide(item: 1, choice: "x", immichAssetId: "Q9")
+        try s.decide(item: 2, choice: "c0")
+        try DecisionStore.save(s.decisions, out: out)
+        let json = try #require(
+            try JSONSerialization.jsonObject(with: Data(contentsOf: DecisionStore.file(out: out))) as? [String: Any])
+        #expect(json["schema"] as? Int == 2)
+        let media = try #require(json["media"] as? [[String: Any]])
+        #expect(media[0]["picked"] as? String == "search" && media[0]["immichAssetId"] as? String == "Q9")
+        // `picked` is left out of every other choice.
+        #expect(!media[1].keys.contains("picked"))
+        let loaded = try DecisionStore.load(out: out, matches: "abc")
+        #expect(loaded.decisions == s.decisions)
+        #expect(Book().state(loaded.decisions).choice(for: 1) == "x")
+        // A file written before `picked` existed loads as before.
+        let old = #"{"schema": 2, "matches": "abc", "days": [], "media": [{"kind": "review", "assetId": "W1", "entryFile": "Entries/2026-03-04_Walk.html", "immichAssetId": "S2"}]}"#
+        try Data(old.utf8).write(to: DecisionStore.file(out: out))
+        let again = try DecisionStore.load(out: out, matches: "abc").decisions
+        #expect(again.media.first?.picked == nil && Book().state(again).choice(for: 1) == "c1")
+    }
+
     @Test func whichOneQuestion() throws {
         // 03-03 has two entries without photos; 03-02 is empty.
         let a = ExportEntry(sourceFile: "Entries/2026-03-03_A.html", day: "2026-03-03", title: "A", assets: [])
@@ -250,6 +299,25 @@ private struct Book {
         #expect(kept.days.isEmpty)
         // Without the earlier matches.json nothing can be compared: nothing is kept.
         #expect(DecisionStore.fitting(old, previous: nil, results: current) == DecisionsFile(matches: "new"))
+    }
+
+    @Test func carryOverKeepsASearchPickWhileTheItemIsInReview() throws {
+        let file = "Entries/2026-03-04_Walk.html"
+        func review(_ id: String, _ candidates: [String]) -> MatchResult {
+            MatchResult(entryFile: file, assetId: id, status: .review, candidates: candidates)
+        }
+        func pick(_ id: String, _ asset: String) -> MediaDecision {
+            MediaDecision(kind: .review, entryFile: file, assetId: id, immichAssetId: asset, picked: "search")
+        }
+        let previous = [review("K1", ["A"]), review("K2", ["A"]), review("K3", ["A"])]
+        let current = [
+            review("K1", ["A"]),  // the same question
+            review("K2", ["B", "C"]),  // other candidates: the pick still names the asset
+            MatchResult(entryFile: file, assetId: "K3", status: .matched, immichAssetId: "A", method: .time),
+        ]
+        let old = DecisionsFile(matches: "new", media: [pick("K1", "X1"), pick("K2", "X2"), pick("K3", "X3"), pick("K4", "X4")])
+        let kept = DecisionStore.fitting(old, previous: previous, results: current)
+        #expect(kept.media == [pick("K1", "X1"), pick("K2", "X2")])
     }
 
     @Test func decisionsForAnotherMatchesFileAreKeptAside() throws {

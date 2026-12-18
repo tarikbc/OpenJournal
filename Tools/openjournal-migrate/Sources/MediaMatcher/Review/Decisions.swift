@@ -4,22 +4,31 @@ import Foundation
 /// One choice about a journal photo or video. `review`: the Immich asset of a review item
 /// (`immichAssetId` nil for "Not in Immich"); `override`: a corrected match (from the
 /// report); `omit`: the item is left out (neither linked nor uploaded).
+///
+/// `picked` is `"search"` for a `review` choice of an asset from "Show more from Immich": that
+/// asset is not among the result's `candidates`, and the import links it all the same. It is
+/// left out of the file for every other choice.
 public struct MediaDecision: Codable, Equatable, Hashable, Sendable {
     public enum Kind: String, Codable, Sendable { case review, override, omit }
+
+    /// The `picked` value of a pick from "Show more from Immich".
+    public static let searchPick = "search"
 
     public var kind: Kind
     public var entryFile: String
     public var assetId: String
     public var immichAssetId: String?
+    public var picked: String?
 
-    public init(kind: Kind, entryFile: String, assetId: String, immichAssetId: String?) {
+    public init(kind: Kind, entryFile: String, assetId: String, immichAssetId: String?, picked: String? = nil) {
         self.kind = kind
         self.entryFile = entryFile
         self.assetId = assetId
         self.immichAssetId = immichAssetId
+        self.picked = picked
     }
 
-    private enum Keys: String, CodingKey { case kind, entryFile, assetId, immichAssetId }
+    private enum Keys: String, CodingKey { case kind, entryFile, assetId, immichAssetId, picked }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
@@ -27,16 +36,22 @@ public struct MediaDecision: Codable, Equatable, Hashable, Sendable {
         entryFile = try c.decode(String.self, forKey: .entryFile)
         assetId = try c.decode(String.self, forKey: .assetId)
         immichAssetId = try c.decodeIfPresent(String.self, forKey: .immichAssetId)
+        picked = try c.decodeIfPresent(String.self, forKey: .picked)
     }
 
-    /// `immichAssetId` is always written, as null for "Not in Immich" and for `omit`.
+    /// `immichAssetId` is always written, as null for "Not in Immich" and for `omit`; `picked`
+    /// only when set.
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: Keys.self)
         try c.encode(kind, forKey: .kind)
         try c.encode(entryFile, forKey: .entryFile)
         try c.encode(assetId, forKey: .assetId)
         try c.encode(immichAssetId, forKey: .immichAssetId)
+        try c.encodeIfPresent(picked, forKey: .picked)
     }
+
+    /// A pick from "Show more from Immich".
+    var isSearchPick: Bool { kind == .review && picked == Self.searchPick && immichAssetId != nil }
 
     var key: String { Matcher.key(entryFile: entryFile, assetId: assetId) }
 }
@@ -156,8 +171,10 @@ public enum DecisionStore {
     /// The choices for an earlier `matches.json` that still answer the same question, given
     /// its results (`previous`, from its snapshot) and the current ones. A photo choice stays only
     /// when its item has the same status, and for a review item the same candidates (in any
-    /// order), for a match the same Immich asset. Day choices never stay: the day questions
-    /// depend on every entry's photos, so they are asked again. Without `previous` nothing stays.
+    /// order), for a match the same Immich asset. A pick from "Show more from Immich" names the
+    /// asset whatever the candidates are: it stays while the item is still in review. Day choices
+    /// never stay: the day questions depend on every entry's photos, so they are asked again.
+    /// Without `previous` nothing stays.
     public static func fitting(
         _ decisions: DecisionsFile, previous: [MatchResult]?, results: [MatchResult]
     ) -> DecisionsFile {
@@ -165,6 +182,7 @@ public enum DecisionStore {
         let before = MatchStore.index(previous)
         let now = MatchStore.index(results)
         let media = decisions.media.filter { d in
+            if d.isSearchPick { return now[d.key]?.status == .review }
             guard let o = before[d.key], let r = now[d.key], o.status == r.status else { return false }
             switch r.status {
             case .review:

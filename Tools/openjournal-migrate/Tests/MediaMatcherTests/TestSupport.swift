@@ -15,6 +15,8 @@ struct StubReply: Sendable {
     var error: URLError.Code?
     /// Answer after this many seconds.
     var delay: TimeInterval = 0
+    /// More response headers (they replace the default `Content-Type`).
+    var headers: [String: String] = [:]
 
     static func json(_ text: String) -> StubReply { StubReply(status: 200, body: Data(text.utf8)) }
 }
@@ -61,7 +63,7 @@ final class StubURLProtocol: URLProtocol, @unchecked Sendable {
         }
         let http = HTTPURLResponse(
             url: request.url!, statusCode: reply.status, httpVersion: "HTTP/1.1",
-            headerFields: ["Content-Type": "application/octet-stream"])!
+            headerFields: ["Content-Type": "application/octet-stream"].merging(reply.headers) { $1 })!
         client?.urlProtocol(self, didReceive: http, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: reply.body)
         client?.urlProtocolDidFinishLoading(self)

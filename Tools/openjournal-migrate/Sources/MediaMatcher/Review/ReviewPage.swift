@@ -1,7 +1,8 @@
 /// The review page: static text in the binary. The page loads its items from `api/state`,
-/// shows one item per screen, and sends each choice to `api/decide`. It uses only its own
-/// script, style and pictures (the server's Content-Security-Policy allows nothing else), and
-/// sets all text with `textContent`.
+/// shows one item per screen, and sends each choice to `api/decide`. "Show more from Immich"
+/// asks `api/more` for more candidates; a video plays from `vid/…` when its play control is
+/// pressed (never before). It uses only its own script, style, pictures and videos (the
+/// server's Content-Security-Policy allows nothing else), and sets all text with `textContent`.
 enum ReviewPage {
     static let html = #"""
         <!DOCTYPE html>
@@ -23,6 +24,7 @@ enum ReviewPage {
         </header>
         <main id="main"><p class="loading">Loading…</p></main>
         <div class="zoom" id="zoom" hidden></div>
+        <div class="player" id="player" role="dialog" aria-label="Video" hidden></div>
         <div class="toast" id="toast" role="status" aria-live="polite"></div>
         </body>
         </html>
@@ -126,6 +128,28 @@ enum ReviewPage {
         background:var(--fg);color:var(--bg);opacity:0;transition:opacity .2s;pointer-events:none}
         .toast.show{opacity:1}
         .toast.error{background:#c0392b;color:#fff}
+        .play{position:absolute;left:50%;top:50%;z-index:2;width:64px;height:64px;margin:-32px 0 0 -32px;border-radius:50%;
+        display:flex;align-items:center;justify-content:center;padding-left:4px;font-size:24px;line-height:1;
+        background:rgba(0,0,0,.6);color:#fff;box-shadow:0 2px 14px rgba(0,0,0,.35);cursor:pointer;
+        transition:background .12s ease,transform .08s ease}
+        .play:hover{background:var(--accent)}
+        .play:active{transform:scale(.94)}
+        .tiles.more{overflow-y:auto;overscroll-behavior:contain;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));
+        grid-auto-rows:auto;align-content:start;padding:3px}
+        .tiles.more .tile{height:190px}
+        .tiles.more .play{width:44px;height:44px;margin:-22px 0 0 -22px;font-size:17px}
+        .tile .tag{left:10px;bottom:10px}
+        .divider{grid-column:1/-1;padding-top:8px;font-size:12px;font-weight:700;letter-spacing:.07em;text-transform:uppercase;
+        color:var(--muted)}
+        .player{position:fixed;inset:0;z-index:20;display:flex;flex-direction:column;align-items:center;justify-content:center;
+        gap:12px;padding:24px;background:rgba(0,0,0,.92)}
+        .player[hidden]{display:none}
+        .reel{display:flex;gap:16px;align-items:center;justify-content:center;max-width:100%}
+        .reel figure{margin:0;display:flex;flex-direction:column;align-items:center;gap:8px;color:#fff;font-size:13px}
+        .reel video{display:block;max-width:calc(50vw - 40px);max-height:calc(100vh - 150px);border-radius:8px;background:#000}
+        .reel.one video{max-width:calc(100vw - 48px)}
+        .reel .none{min-width:320px;min-height:180px;color:#ccc}
+        .player .actions{padding-top:0}
         @media (max-width:820px){.photo{grid-template-columns:1fr;grid-template-rows:minmax(0,.8fr) minmax(0,1.2fr)}
         .left{display:none}}
 
@@ -135,10 +159,13 @@ enum ReviewPage {
         (function () {
           'use strict';
           var items = [], counts = null, current = 0, busy = false, finished = false;
+          // search: the server can look in Immich for more candidates (it has the API key).
+          var search = false, searching = false;
           // The items shown before, so Back returns to them even after a jump ahead.
           var shown = [];
           var main = document.getElementById('main');
           var zoom = document.getElementById('zoom');
+          var player = document.getElementById('player');
           var toastNode = document.getElementById('toast');
           // Pictures are fetched once into memory (blob: URLs): the server sends no-store, so the
           // browser keeps no copy on disk, and a picture fetched ahead shows at once.
@@ -247,6 +274,101 @@ enum ReviewPage {
           }
           function hideZoom() { zoom.hidden = true; zoom.textContent = ''; }
 
+          function videoSrc(kind, n) { return 'vid/' + kind + '/' + n; }
+          function hasJournal(it) { return it.journal !== undefined && it.journal !== null; }
+
+          // A play control on a picture. Pressing it never picks the picture or zooms it.
+          function playButton(label, run) {
+            var b = el('span', 'play', '\u25B6\uFE0E');
+            b.setAttribute('role', 'button');
+            b.setAttribute('aria-label', label);
+            b.title = label;
+            b.addEventListener('pointerdown', function (ev) { ev.stopPropagation(); });
+            b.addEventListener('click', function (ev) { ev.preventDefault(); ev.stopPropagation(); run(); });
+            return b;
+          }
+
+          // Videos play large over the page. A video loads only now, never ahead; closing the
+          // player stops it and its download.
+          function openPlayer(list, pick) {
+            hideZoom();
+            closePlayer();
+            var row = el('div', 'reel' + (list.length === 1 ? ' one' : ''));
+            list.forEach(function (v) {
+              var f = el('figure');
+              var video = el('video');
+              video.controls = true;
+              video.playsInline = true;
+              video.preload = 'auto';
+              video.muted = !!v.muted;
+              video.addEventListener('error', function () {
+                if (video.parentNode && !player.hidden) {
+                  video.parentNode.replaceChild(el('div', 'none', 'This video cannot play here'), video);
+                }
+              });
+              video.src = v.src;
+              f.appendChild(video);
+              f.appendChild(el('figcaption', null, v.label));
+              row.appendChild(f);
+              var started = video.play();
+              if (started && started.catch) { started.catch(function () {}); }
+            });
+            player.appendChild(row);
+            var buttons = [];
+            if (pick) { buttons.push({ label: 'Pick this one', key: null, cls: 'primary', run: function () { closePlayer(); pick(); } }); }
+            buttons.push({ label: 'Close', key: 'Esc', run: closePlayer });
+            player.appendChild(actions(buttons));
+            player.hidden = false;
+          }
+          function closePlayer() {
+            if (player.hidden) { return; }
+            player.hidden = true;
+            Array.prototype.forEach.call(player.querySelectorAll('video'), function (v) {
+              v.pause();
+              v.removeAttribute('src');
+              v.load();
+            });
+            player.textContent = '';
+          }
+          player.addEventListener('click', function (ev) { if (ev.target === player) { closePlayer(); } });
+
+          // A candidate's video next to the journal video (muted, so only one is heard).
+          function compare(it, src, label, pick) {
+            var list = [];
+            if (it.video && hasJournal(it)) { list.push({ src: videoSrc('j', it.journal), label: 'Journal video', muted: true }); }
+            list.push({ src: src, label: label });
+            openPlayer(list, pick);
+          }
+
+          // "Show more from Immich": the next page of candidates near the photo's time.
+          function moreLabel(it) {
+            if (!it.extra) { return 'Show more from Immich'; }
+            return it.more ? 'Show more' : null;
+          }
+          function more(it) {
+            if (searching || finished) { return; }
+            if (!search) { toast('Show more needs IMMICH_API_KEY. Start the review with the key.', true); return; }
+            searching = true;
+            var have = it.extra ? it.extra.length : 0;
+            toast('Looking in Immich…');
+            post('api/more', { item: it.id, offset: have }).then(function (res) {
+              searching = false;
+              var found = res.candidates || [];
+              found.forEach(function (c) {
+                c.title = res.title;
+                if (c.picked) { it.pick = c.id; }
+              });
+              it.extra = (it.extra || []).concat(found);
+              it.more = !!res.more;
+              if (found.length) { it.firstNew = have; toastNode.className = 'toast'; }
+              else { toast(have ? 'Nothing more in Immich.' : 'Nothing more in Immich near this photo.'); }
+              if (current < items.length && items[current] === it) { show(current); }
+            }).catch(function (err) {
+              searching = false;
+              toast(err && err.message === 'HTTP 503' ? 'Show more needs IMMICH_API_KEY.' : 'Could not search Immich. Try again.', true);
+            });
+          }
+
           function actions(list) {
             var bar = el('div', 'actions');
             list.forEach(function (a) {
@@ -268,13 +390,20 @@ enum ReviewPage {
           }
 
           function renderPhoto(it) {
-            var box = el('section', 'photo' + (it.candidates.length >= 4 ? ' many' : ''));
+            var extra = it.extra || [];
+            var box = el('section', 'photo' + (it.candidates.length >= 4 || extra.length ? ' many' : ''));
             var mine = el('div', 'mine');
             var frame = el('div', 'frame');
-            var ours = it.journal !== undefined && it.journal !== null ? journalSrc(it.journal) : null;
+            var ours = hasJournal(it) ? journalSrc(it.journal) : null;
+            var videos = !!it.video;
             if (ours) {
               frame.appendChild(picture(ours, 'Journal photo'));
               holdable(frame, function () { return [{ src: ours, label: 'Journal' }]; });
+              if (it.video) {
+                frame.appendChild(playButton('Play the journal video', function () {
+                  openPlayer([{ src: videoSrc('j', it.journal), label: 'Journal video' }], null);
+                }));
+              }
             } else {
               frame.appendChild(el('div', 'none', 'No picture'));
             }
@@ -286,10 +415,13 @@ enum ReviewPage {
             about.appendChild(el('p', null, [it.day, it.context ? 'candidate 1: ' + it.context : null]
               .filter(Boolean).join(' · ')));
             if (it.hint) { about.appendChild(el('p', 'hint', it.hint)); }
+            if (it.choice === 'x' && !extra.some(function (e) { return e.id === it.pick; })) {
+              about.appendChild(el('p', 'hint', '✓ Your pick is one from “Show more from Immich”. Press Show more to see it.'));
+            }
             mine.appendChild(about);
             box.appendChild(mine);
 
-            var tiles = el('div', 'tiles n' + it.candidates.length);
+            var tiles = el('div', 'tiles ' + (extra.length ? 'more' : 'n' + it.candidates.length));
             it.candidates.forEach(function (n, i) {
               var t = el('button', 'tile');
               t.type = 'button';
@@ -300,6 +432,12 @@ enum ReviewPage {
               t.appendChild(el('span', 'num', String(i + 1)));
               if (it.choice === 'c' + i) { t.appendChild(el('span', 'chip', '✓ Your pick')); }
               else if (i === it.suggested) { t.appendChild(el('span', 'chip', 'Suggested')); }
+              if (it.candidateTypes && it.candidateTypes[i] === 'VIDEO') {
+                videos = true;
+                t.appendChild(playButton('Play candidate ' + (i + 1), function () {
+                  compare(it, videoSrc('i', n), 'Candidate ' + (i + 1), function () { decide('c' + i); });
+                }));
+              }
               holdable(t, function () {
                 var list = ours ? [{ src: ours, label: 'Journal' }] : [];
                 return list.concat([{ src: immichSrc(n), label: 'Candidate ' + (i + 1) }]);
@@ -307,15 +445,51 @@ enum ReviewPage {
               t.addEventListener('click', function () { decide('c' + i); });
               tiles.appendChild(t);
             });
+            // The extra candidates, under a line for each search ("Within 3 hours", …).
+            var heading = null, first = null;
+            extra.forEach(function (e, k) {
+              var line = null;
+              if (e.title !== heading) {
+                heading = e.title;
+                line = el('div', 'divider', 'More from Immich · ' + e.title);
+                tiles.appendChild(line);
+              }
+              var picked = it.choice === 'x' && it.pick === e.id;
+              var t = el('button', 'tile extra' + (picked ? ' chosen' : ''));
+              t.type = 'button';
+              t.setAttribute('aria-label', 'From Immich, ' + e.label);
+              t.appendChild(picture(immichSrc(e.n), 'From Immich, ' + e.label));
+              t.appendChild(el('span', 'tag', e.label));
+              if (picked) { t.appendChild(el('span', 'chip', '✓ Your pick')); }
+              if (e.video) {
+                videos = true;
+                t.appendChild(playButton('Play this video', function () {
+                  compare(it, videoSrc('i', e.n), e.label, function () { decide('x', e.id); });
+                }));
+              }
+              holdable(t, function () {
+                var list = ours ? [{ src: ours, label: 'Journal' }] : [];
+                return list.concat([{ src: immichSrc(e.n), label: e.label }]);
+              });
+              t.addEventListener('click', function () { decide('x', e.id); });
+              if (k === it.firstNew) { first = line || t; }
+              tiles.appendChild(t);
+            });
             box.appendChild(tiles);
             main.appendChild(box);
-            var bar = actions([
+            if (first && first.scrollIntoView) { first.scrollIntoView({ block: 'start' }); }
+            delete it.firstNew;
+            var buttons = [
               { label: 'Not in Immich', key: 'N', run: function () { decide('none'); }, cls: it.choice === 'none' ? 'chosen' : null },
               { label: 'Leave out', key: 'L', run: function () { decide('omit'); }, cls: it.choice === 'omit' ? 'chosen' : null }
-            ].concat(nav()));
-            main.appendChild(bar);
-            main.appendChild(el('p', 'keys', 'Click the same photo to pick it · Hold a photo to see it large · Keys 1–' +
-              it.candidates.length + (it.suggested !== undefined && it.suggested !== null ? ' · Enter picks the suggested one' : '')));
+            ];
+            var moreText = moreLabel(it);
+            if (moreText) { buttons.push({ label: moreText, key: 'M', run: function () { more(it); } }); }
+            main.appendChild(actions(buttons.concat(nav())));
+            main.appendChild(el('p', 'keys', 'Click the same photo to pick it · Hold a photo to see it large' +
+              (videos ? ' · \u25B6\uFE0E plays a video' : '') + ' · Keys 1–' + it.candidates.length +
+              (it.suggested !== undefined && it.suggested !== null ? ' · Enter picks the suggested one' : '') +
+              (moreText ? ' · M shows more' : '')));
           }
 
           function strip(photos, alt) {
@@ -423,6 +597,7 @@ enum ReviewPage {
             if (it.type === 'photo') {
               if (it.journal !== undefined && it.journal !== null) { srcs.push(journalSrc(it.journal)); }
               it.candidates.forEach(function (n) { srcs.push(immichSrc(n)); });
+              (it.extra || []).forEach(function (e) { srcs.push(immichSrc(e.n)); });
             } else if (it.type === 'move') {
               (it.photos || []).forEach(function (n) { srcs.push(journalSrc(n)); });
             } else {
@@ -449,6 +624,7 @@ enum ReviewPage {
 
           function show(i) {
             hideZoom();
+            closePlayer();
             main.textContent = '';
             if (i === null || i === undefined || i >= items.length) { renderEnd(); return; }
             current = Math.max(0, i);
@@ -493,13 +669,17 @@ enum ReviewPage {
             });
           }
 
-          // One click: save the choice, then go to the next open item.
-          function decide(choice) {
+          // One click: save the choice, then go to the next open item. id: the Immich id of an
+          // extra candidate (choice x).
+          function decide(choice, id) {
             if (busy || finished || current >= items.length) { return; }
             busy = true;
             var it = items[current];
-            post('api/decide', { item: it.id, choice: choice }).then(function (res) {
+            var body = { item: it.id, choice: choice };
+            if (id !== undefined) { body.immichAssetId = id; }
+            post('api/decide', body).then(function (res) {
               it.choice = res.choice;
+              if (res.choice === 'x') { it.pick = id; }
               counts = res.counts;
               header();
               busy = false;
@@ -526,6 +706,11 @@ enum ReviewPage {
 
           document.addEventListener('keydown', function (ev) {
             if (ev.metaKey || ev.ctrlKey || ev.altKey || finished || !counts) { return; }
+            // While a video plays, keys belong to it; Esc closes it.
+            if (!player.hidden) {
+              if (ev.key === 'Escape') { ev.preventDefault(); closePlayer(); }
+              return;
+            }
             var k = ev.key, handled = true;
             // Enter on a focused button is that button's own click.
             var focus = document.activeElement;
@@ -542,6 +727,7 @@ enum ReviewPage {
               else if (k === 'Enter' && it.suggested !== undefined && it.suggested !== null) { decide('c' + it.suggested); }
               else if (k === 'n' || k === 'N') { decide('none'); }
               else if (k === 'l' || k === 'L') { decide('omit'); }
+              else if ((k === 'm' || k === 'M') && moreLabel(it)) { more(it); }
               else { handled = false; }
             } else if (it.type === 'move') {
               if (k === 'Enter' || k === 'm' || k === 'M' || k === '1') { decide('move'); }
@@ -563,6 +749,7 @@ enum ReviewPage {
           }).then(function (data) {
             items = data.items;
             counts = data.counts;
+            search = !!data.search;
             header();
             show(data.start === null ? items.length : data.start);
           }).catch(function () {
