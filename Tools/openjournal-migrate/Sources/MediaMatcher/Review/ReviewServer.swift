@@ -38,10 +38,20 @@ public final class ReviewServer: Sendable {
     let ready = Mutex<CheckedContinuation<UInt16, Error>?>(nil)
     let doneStream: AsyncStream<Void>
     let doneContinuation: AsyncStream<Void>.Continuation
-    /// Seconds a connection may take to send its request.
-    static let readTimeout: TimeInterval = 30
+    /// Seconds a connection may take to send its whole request. Serving it (a picture from a
+    /// slow Immich) has no such limit.
+    let readTimeout: TimeInterval
 
-    public init(state: ReviewState, out: URL, pictures: ReviewPictures, token: String = RequestGuard.newToken()) throws {
+    /// Set when a connection's request is read, so the read time limit no longer applies.
+    final class Reading: Sendable {
+        let done = Mutex(false)
+    }
+
+    public init(
+        state: ReviewState, out: URL, pictures: ReviewPictures, token: String = RequestGuard.newToken(),
+        readTimeout: TimeInterval = 30
+    ) throws {
+        self.readTimeout = readTimeout
         book = ReviewBook(state: state, out: out)
         catalog = ReviewCatalog(state: state)
         self.pictures = pictures
@@ -77,9 +87,12 @@ public final class ReviewServer: Sendable {
                     connection.cancel()
                     return
                 }
+                let reading = Reading()
                 connection.start(queue: self.queue)
-                self.queue.asyncAfter(deadline: .now() + Self.readTimeout) { connection.cancel() }
-                Task { await self.serve(connection) }
+                self.queue.asyncAfter(deadline: .now() + self.readTimeout) {
+                    if !reading.done.withLock({ $0 }) { connection.cancel() }
+                }
+                Task { await self.serve(connection, reading) }
             }
             listener.start(queue: queue)
         }
@@ -104,7 +117,7 @@ public final class ReviewServer: Sendable {
 
     // MARK: Connections
 
-    private func serve(_ connection: NWConnection) async {
+    private func serve(_ connection: NWConnection, _ reading: Reading) async {
         var buffer = Data()
         while true {
             guard let chunk = await receive(connection) else {
@@ -116,9 +129,11 @@ public final class ReviewServer: Sendable {
             case .incomplete:
                 continue
             case .invalid(let status):
+                reading.done.withLock { $0 = true }
                 await send(connection, .text(status))
                 return
             case .complete(let request, _):
+                reading.done.withLock { $0 = true }
                 let guardian = RequestGuard(port: port.withLock { $0 }, token: token)
                 switch guardian.check(request) {
                 case .reject(let status):

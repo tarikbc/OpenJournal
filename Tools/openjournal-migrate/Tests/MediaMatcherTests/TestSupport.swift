@@ -11,6 +11,10 @@ import UniformTypeIdentifiers
 struct StubReply: Sendable {
     var status: Int
     var body: Data = Data()
+    /// Fail with this transport error instead of answering.
+    var error: URLError.Code?
+    /// Answer after this many seconds.
+    var delay: TimeInterval = 0
 
     static func json(_ text: String) -> StubReply { StubReply(status: 200, body: Data(text.utf8)) }
 }
@@ -50,6 +54,11 @@ final class StubURLProtocol: URLProtocol, @unchecked Sendable {
             return Self.handlers[host]
         }
         let reply = handler?(request) ?? StubReply(status: 500)
+        if reply.delay > 0 { Thread.sleep(forTimeInterval: reply.delay) }
+        if let code = reply.error {
+            client?.urlProtocol(self, didFailWithError: URLError(code))
+            return
+        }
         let http = HTTPURLResponse(
             url: request.url!, statusCode: reply.status, httpVersion: "HTTP/1.1",
             headerFields: ["Content-Type": "application/octet-stream"])!

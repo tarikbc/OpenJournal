@@ -9,10 +9,16 @@ import OpenJournalCore
 /// - an Immich candidate: its `preview`, fetched from the user's Immich with the API key and
 ///   cached as `<out>/cache/preview/<id>.jpg`. Without a key, when Immich refuses it, or when
 ///   the fetch fails, the small thumbnail from the match run (`<out>/cache/immich/<id>.jpg`).
+///   After a transport error or a timeout, Immich is not asked for a minute: a hanging server
+///   never holds the page back.
 ///
 /// Nothing goes anywhere except the user's own Immich.
 public actor ReviewPictures {
     public static let journalPixels = 1200
+    /// How long Immich is left alone after a transport error or a timeout.
+    public static let pause: TimeInterval = 60
+    /// Seconds one preview request may take.
+    static let requestTimeout: TimeInterval = 10
 
     nonisolated let exportRoot: URL
     nonisolated let out: URL
@@ -20,12 +26,18 @@ public actor ReviewPictures {
     nonisolated let session: URLSession
     nonisolated let downloads = DownloadGate(limit: 4)
     nonisolated let decodes = DownloadGate(limit: 4)
+    nonisolated let now: @Sendable () -> Date
     /// Immich answered 401 or 403: no more preview requests in this review.
     public private(set) var keyRefused = false
     private var failed: Set<String> = []
+    private var pausedUntil: Date?
 
     /// `client` is nil without an API key: only the cached thumbnails are shown then.
-    public init(exportRoot: URL, out: URL, client: ImmichClient?, session: URLSession) {
+    public init(
+        exportRoot: URL, out: URL, client: ImmichClient?, session: URLSession,
+        now: @escaping @Sendable () -> Date = { Date() }
+    ) {
+        self.now = now
         self.exportRoot = exportRoot
         self.out = out
         self.client = client
@@ -71,16 +83,28 @@ public actor ReviewPictures {
         return nil
     }
 
-    private func shouldAsk(_ id: String) -> Bool { !keyRefused && !failed.contains(id) }
+    private func shouldAsk(_ id: String) -> Bool {
+        if let until = pausedUntil, now() < until { return false }
+        return !keyRefused && !failed.contains(id)
+    }
     private func refuse() { keyRefused = true }
+    private func pauseImmich() { pausedUntil = now().addingTimeInterval(Self.pause) }
     private func markFailed(_ id: String) { failed.insert(id) }
 
     private nonisolated func fetch(_ id: String, _ client: ImmichClient, to target: URL) async -> (Data, String)? {
         guard (try? await downloads.acquire()) != nil else { return nil }
-        let result = try? await session.data(for: client.thumbnailRequest(id: id, size: .preview))
+        // Asked again after the wait: Immich may have failed meanwhile.
+        guard await shouldAsk(id) else {
+            await downloads.release()
+            return nil
+        }
+        var request = client.thumbnailRequest(id: id, size: .preview)
+        request.timeoutInterval = Self.requestTimeout
+        let result = try? await session.data(for: request)
         await downloads.release()
         guard let (data, response) = result else {
-            await markFailed(id)
+            // A transport error or a timeout: leave Immich alone for a while.
+            await pauseImmich()
             return nil
         }
         switch (response as? HTTPURLResponse)?.statusCode ?? 0 {

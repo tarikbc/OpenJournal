@@ -1,6 +1,7 @@
 import AppleJournalExport
 import Foundation
 import Network
+import OpenJournalCore
 import Testing
 
 @testable import MediaMatcher
@@ -15,7 +16,7 @@ private struct LiveReview {
     let port: UInt16
     let session = URLSession(configuration: .ephemeral)
 
-    init() async throws {
+    init(readTimeout: TimeInterval = 30, client: ImmichClient? = nil, imageSession: URLSession? = nil) async throws {
         let fm = FileManager.default
         try fm.createDirectory(at: root.appendingPathComponent("Resources"), withIntermediateDirectories: true)
         for (i, id) in ["L1", "S1", "W1"].enumerated() {
@@ -41,8 +42,9 @@ private struct LiveReview {
             MatchResult(entryFile: walk, assetId: "W1", status: .review, candidates: ["C1", "C2"], timeDiff: 0, suggested: "C1"),
         ]
         let state = ReviewState(entries: entries, results: results, decisions: DecisionsFile(matches: "sha"))
-        let pictures = ReviewPictures(exportRoot: root, out: out, client: nil, session: URLSession(configuration: .ephemeral))
-        server = try ReviewServer(state: state, out: out, pictures: pictures)
+        let pictures = ReviewPictures(
+            exportRoot: root, out: out, client: client, session: imageSession ?? URLSession(configuration: .ephemeral))
+        server = try ReviewServer(state: state, out: out, pictures: pictures, readTimeout: readTimeout)
         url = try await server.start()
         port = UInt16(url.port!)
     }
@@ -116,6 +118,8 @@ private final class Received: @unchecked Sendable {
         // Text only ever goes in as text.
         #expect(!script.contains("innerHTML") && !script.contains("outerHTML") && !script.contains("insertAdjacentHTML"))
         #expect(!script.contains("eval(") && !script.contains("document.write") && !script.contains("new Function"))
+        // Back follows the items shown; a held key decides once; a failed picture is retried once.
+        #expect(script.contains("shown.pop()") && script.contains("ev.repeat") && script.contains("old.failed && !old.retried"))
         // No inline script or handler the policy would have to allow.
         #expect(html.components(separatedBy: "<script").count == 2)
         #expect(html.range(of: #"\son[a-z]+="#, options: .regularExpression) == nil)
@@ -194,11 +198,33 @@ private final class Received: @unchecked Sendable {
         // Candidate C1 has a thumbnail from the match run; C2 has no picture at all.
         let (_, c1) = try await live.get("img/i/0")
         #expect(c1.statusCode == 200)
-        for path in ["img/i/1", "img/j/99", "img/i/-1", "img/j/01", "img/x/0", "img/j/0/x", "img/j/", "../run.json"] {
+        for path in ["img/i/1", "img/j/99", "img/i/-1", "img/j/01", "img/x/0", "img/j/0/x", "img/j/"] {
             let (_, nope) = try await live.get(path)
             #expect(nope.statusCode == 404, "\(path)")
         }
+        // Dot segments reach the router as sent (a browser would fold them first): nothing.
+        let token = live.server.token
+        for path in ["/\(token)/../run.json", "/\(token)/img/j/../../run.json", "/\(token)/img/../matches.json", "/\(token)/./app.js"] {
+            let answer = await live.raw("GET \(path) HTTP/1.1\r\nHost: 127.0.0.1:\(live.port)\r\n\r\n")
+            #expect(answer.hasPrefix("HTTP/1.1 404"), "\(path)")
+        }
         #expect(FileManager.default.fileExists(atPath: live.out.appendingPathComponent("cache/review").path))
+    }
+
+    @Test(.timeLimit(.minutes(1))) func theTimeLimitIsOnlyForReadingTheRequest() async throws {
+        // Immich answers after 1 s; the server allows 0.5 s to read a request.
+        let preview = TestPictures.jpeg(seed: 0, width: 1440, height: 1080)
+        let (host, session) = StubURLProtocol.install { _ in StubReply(status: 200, body: preview, delay: 1) }
+        let client = ImmichClient(baseURL: URL(string: "https://\(host)")!, apiKey: "test-key", session: session)
+        let live = try await LiveReview(readTimeout: 0.5, client: client, imageSession: session)
+        defer { live.server.stop() }
+        // Serving may take longer than reading: the slow preview still arrives.
+        let (data, r) = try await live.get("img/i/0")
+        #expect(r.statusCode == 200 && data == preview)
+        // A connection that sends nothing is closed.
+        let start = Date()
+        let idle = await live.raw("")
+        #expect(idle.isEmpty && Date().timeIntervalSince(start) < 10)
     }
 
     @Test func doneEndsTheReview() async throws {

@@ -17,7 +17,46 @@ private func files(_ folder: URL) -> [String] {
     ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).sorted()
 }
 
+/// A clock the test moves by hand.
+private final class TestClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = Date(timeIntervalSince1970: 1_800_000_000)
+    var now: Date { lock.withLock { value } }
+    func advance(_ seconds: TimeInterval) { lock.withLock { value += seconds } }
+}
+
 @Suite struct ReviewPicturesTests {
+    @Test func aHangingImmichIsLeftAloneForAMinute() async throws {
+        let out = tempFolder("oj-review-out")
+        let thumb = TestPictures.jpeg(seed: 1, width: 250, height: 188)
+        for id in ["T1", "T2", "T3"] {
+            let url = VisionComparer.thumbnailFile(cache: out.appendingPathComponent("cache"), immichAssetId: id)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try thumb.write(to: url)
+        }
+        let preview = TestPictures.jpeg(seed: 0, width: 1440, height: 1080)
+        let (host, session) = StubURLProtocol.install { request in
+            request.url?.path == "/api/assets/T1/thumbnail"
+                ? StubReply(status: 0, error: .timedOut) : StubReply(status: 200, body: preview)
+        }
+        let client = ImmichClient(baseURL: URL(string: "https://\(host)")!, apiKey: "test-key", session: session)
+        let clock = TestClock()
+        let pictures = ReviewPictures(exportRoot: out, out: out, client: client, session: session, now: { clock.now })
+        // The first request times out: the thumbnail is shown ...
+        #expect(await pictures.immich(id: "T1")?.0 == thumb)
+        // ... and for a minute Immich is not asked again: thumbnails at once.
+        #expect(await pictures.immich(id: "T2")?.0 == thumb)
+        #expect(StubURLProtocol.requests(host).count == 1)
+        clock.advance(59)
+        #expect(await pictures.immich(id: "T2")?.0 == thumb)
+        #expect(StubURLProtocol.requests(host).count == 1)
+        // After the minute it is asked again.
+        clock.advance(2)
+        #expect(await pictures.immich(id: "T3")?.0 == preview)
+        #expect(StubURLProtocol.requests(host).count == 2)
+        #expect(await !pictures.keyRefused)
+    }
+
     @Test func journalPictureIsAtMost1200PixelsAndCached() async throws {
         let root = tempFolder("oj-review-export"), out = tempFolder("oj-review-out")
         try FileManager.default.createDirectory(at: root.appendingPathComponent("Resources"), withIntermediateDirectories: true)
