@@ -13,6 +13,11 @@ func d(_ text: String) -> CalendarDay {
     return day
 }
 
+/// The month `month` of `year` (1 = January).
+func month(_ year: Int, _ month: Int) -> StatsMonth {
+    StatsMonth(year: year, month: month)
+}
+
 /// The day strings from `first` through `last`, without the days in `except`.
 func daily(_ first: String, _ last: String, except: Set<String> = []) -> [String] {
     var days: [String] = []
@@ -74,13 +79,20 @@ func moment(_ text: String, zone: String = "America/Sao_Paulo") -> Date {
 }
 
 /// An entry on the journal day `day`, written at `created` on the clocks of `zone` (its `timeZone`), with `media`
-/// (photos, in this order) and `places`.
+/// (photos, in this order), `places`, a `title`, a `body`, `extras` and a `source` (nil: written in OpenJournal).
 func entry(
     _ day: String, created: String = "2026-12-14 21:00", zone: String = "America/Sao_Paulo",
-    media: [MediaLink] = [], places: [Place] = [], conflictOf: UUID? = nil, id: UUID = UUID()
+    media: [MediaLink] = [], places: [Place] = [], title: String? = nil, body: String = "", extras: [Extra] = [],
+    source: String? = nil, conflictOf: UUID? = nil, id: UUID = UUID()
 ) -> Entry {
     let createdAt = moment(created, zone: zone)
     return Entry(
-        id: id, day: day, timeZone: zone, createdAt: createdAt, updatedAt: createdAt, body: "",
-        media: media.map { MediaRef(link: $0, type: .photo) }, places: places, conflictOf: conflictOf)
+        id: id, day: day, timeZone: zone, createdAt: createdAt, updatedAt: createdAt, title: title, body: body,
+        media: media.map { MediaRef(link: $0, type: .photo) }, places: places, extras: extras, source: source,
+        conflictOf: conflictOf)
+}
+
+/// A mood as the Apple Journal import writes it: "<states> · <context>".
+func mood(_ text: String) -> Extra {
+    Extra(kind: "mood", text: text)
 }

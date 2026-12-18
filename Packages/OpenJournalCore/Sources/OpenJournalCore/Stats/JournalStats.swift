@@ -8,6 +8,8 @@ public struct JournalStats: Equatable, Sendable {
     /// The calendar's numbers: the streaks, the habit start and the entries per day (conflict copies fill their day).
     public let habit: HabitStats
     public let consistency: ConsistencyStats
+    /// Writing time, words, places, moods, photos and "on this day" (conflict copies count nowhere here).
+    public let content: ContentStats
 
     /// `habitStart`: the chosen start of the habit; nil for the automatic one (`HabitStats.automaticStart`).
     public init(entries: [Entry], today: CalendarDay, habitStart: CalendarDay? = nil) {
@@ -15,6 +17,7 @@ public struct JournalStats: Equatable, Sendable {
         self.today = today
         self.habit = habit
         consistency = ConsistencyStats(habit: habit)
+        content = ContentStats(entries: entries, today: today)
     }
 
     /// The heat map of `year`, or of the last 12 months (365 days up to today) when `year` is nil. Weeks start on

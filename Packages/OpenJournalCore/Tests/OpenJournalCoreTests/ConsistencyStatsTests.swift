@@ -6,10 +6,6 @@ import Testing
 /// The consistency numbers of the Stats page: journaled days per month, year and weekday from the habit start, and the
 /// heat map. Every count uses journal days (`Entry.day`), never the time an entry was written.
 struct ConsistencyStatsTests {
-    private func month(_ year: Int, _ month: Int) -> StatsMonth {
-        StatsMonth(year: year, month: month)
-    }
-
     /// The cell of `day` in `map`, nil when the grid has none.
     private func cell(_ day: CalendarDay, in map: HeatMap) -> HeatCell? {
         map.weeks.joined().compactMap { $0 }.first { $0.day == day }

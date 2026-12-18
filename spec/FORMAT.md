@@ -106,7 +106,7 @@ Fields:
 | `places` | array of Place | |
 | `attachments` | array of AttachmentRef | |
 | `extras` | array of Extra | |
-| `source` | string | Optional. `apple-journal:<entry file>` marks an entry made by the Apple Journal import; clients show it as Imported. The import derives its entry and attachment ids from the journal key (see the import tool's README); no new field, `schemaVersion` stays 1. |
+| `source` | string | Optional. `apple-journal:<entry file>` marks an entry made by the Apple Journal import; clients show it as Imported. The import derives its entry and attachment ids from the journal key (see the import tool's README); no new field, `schemaVersion` stays 1. Imports always set `source`; entries written in the app have none. |
 | `conflictOf` | UUID | Optional. Set on the copy that a client keeps after a sync conflict: the id of the entry it conflicted with. Omitted when nil. |
 | `schemaVersion` | integer | Always `1`. |
 
