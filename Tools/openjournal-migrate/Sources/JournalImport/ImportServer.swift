@@ -27,17 +27,27 @@ public protocol MediaUploading: Sendable {
     /// content (a duplicate). `.inTrash`: Immich answered with a duplicate that is in its trash, or
     /// that it does not find: it is not linked.
     func upload(file: URL, createdAt: Date) async throws -> UploadedMedia
-    /// Looks up (read only) an asset that an upload got as a duplicate in the trash: true when it
-    /// is in Immich and not in the trash (the user restored it).
-    func isLive(assetId: String) async throws -> Bool
+    /// Looks up (read only) an asset that an upload got as a duplicate in the trash.
+    func assetState(id: String) async throws -> ImmichAssetState
+}
+
+/// Where an Immich asset is, as a read-only lookup sees it.
+public enum ImmichAssetState: Equatable, Sendable {
+    /// In Immich and not in the trash (for example restored by the user).
+    case live
+    /// In the Immich trash.
+    case inTrash
+    /// Not found: purged from the trash, or never there.
+    case gone
 }
 
 /// The result of one upload.
 public enum UploadedMedia: Equatable, Sendable {
     /// Link this Immich id.
     case asset(String)
-    /// A duplicate in the Immich trash (or gone): not linked, not restored. The import records the
-    /// id and reports the asset (`ReportReason.duplicateInTrash`); a rerun looks it up again and
-    /// links it once it is live. It never uploads the file again.
+    /// A duplicate in the Immich trash (or not found right after the answer): not linked, not
+    /// restored. The import records the id and reports the asset (`ReportReason.duplicateInTrash`).
+    /// A rerun looks it up again instead of uploading: live → linked; still in the trash → reported
+    /// again; gone (purged) → the file is uploaded again.
     case inTrash(String)
 }

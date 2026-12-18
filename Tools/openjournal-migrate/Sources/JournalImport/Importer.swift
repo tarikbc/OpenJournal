@@ -143,9 +143,10 @@ public struct Importer: Sendable {
             uploader == nil
             ? [] : UploadQueue.pending(resolved, uploaded: state.immichUploads, exportRoot: builder.exportRoot)
         if let uploader, !pending.isEmpty {
-            // The entry gains links (a duplicate in the trash is looked up again, not uploaded:
-            // it gains a link once the user restored it). A server copy equal to the entry
-            // without them is the import's version (also when the state was lost): it is updated.
+            // The entry gains links (a recorded duplicate in the trash is looked up first: it is
+            // linked once restored, and uploaded again once purged). A server copy equal to the
+            // entry without them is the import's version (also when the state was lost): it is
+            // updated.
             if case .adopt(let revision) = step { step = Self.update(revision) }
             if case .skip(let skipped) = step { return EntryResult(outcome: skipped, built: built) }
             // The size first, with stand-in ids as long as Immich ids: the media of an entry that
@@ -158,16 +159,24 @@ public struct Importer: Sendable {
             }
             for upload in pending {
                 if let trashed = state.trashedDuplicates[upload.key] {
-                    // Read only: still in the trash (or gone) → no change, no upload.
-                    guard try await uploader.isLive(assetId: trashed) else { continue }
-                    state.trashedDuplicates[upload.key] = nil
-                    state.immichUploads[upload.key] = trashed
-                } else {
-                    let createdAt = builder.uploadDate(for: upload.asset, day: resolved.day)
-                    switch try await uploader.upload(file: upload.file, createdAt: createdAt) {
-                    case .asset(let immichId): state.immichUploads[upload.key] = immichId
-                    case .inTrash(let immichId): state.trashedDuplicates[upload.key] = immichId
+                    // A read-only lookup first: still in the trash → no change, no upload.
+                    switch try await uploader.assetState(id: trashed) {
+                    case .inTrash: continue
+                    case .live:
+                        state.trashedDuplicates[upload.key] = nil
+                        state.immichUploads[upload.key] = trashed
+                        try state.save(out: out)
+                        continue
+                    case .gone:
+                        // Purged from the trash: upload the file again (below).
+                        state.trashedDuplicates[upload.key] = nil
+                        try state.save(out: out)
                     }
+                }
+                let createdAt = builder.uploadDate(for: upload.asset, day: resolved.day)
+                switch try await uploader.upload(file: upload.file, createdAt: createdAt) {
+                case .asset(let immichId): state.immichUploads[upload.key] = immichId
+                case .inTrash(let immichId): state.trashedDuplicates[upload.key] = immichId
                 }
                 try state.save(out: out)
             }

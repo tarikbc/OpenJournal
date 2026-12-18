@@ -31,7 +31,8 @@ public struct ImportState: Codable, Equatable, Sendable, CustomStringConvertible
     /// `AssetRef.key` → the Immich id of an asset the import uploaded.
     public var immichUploads: [String: String]
     /// `AssetRef.key` → the Immich id of a duplicate in the Immich trash that an upload got. Not
-    /// linked; a rerun looks it up instead of uploading again. A key is never in both maps.
+    /// linked; a rerun looks it up first. The key leaves this map once resolved: restored (moved
+    /// to `immichUploads`) or purged (uploaded again). A key is never in both maps.
     public var trashedDuplicates: [String: String]
 
     /// One stored entry: its id, the revision the import stored or adopted, and the

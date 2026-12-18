@@ -23,13 +23,13 @@ public struct ImmichMediaUploader: MediaUploading {
     public func upload(file: URL, createdAt: Date) async throws -> UploadedMedia {
         let result = try await client.uploadAsset(file: file, filename: file.lastPathComponent, createdAt: createdAt)
         guard result.isDuplicate else { return .asset(result.id) }
-        return try await isLive(assetId: result.id) ? .asset(result.id) : .inTrash(result.id)
+        return try await assetState(id: result.id) == .live ? .asset(result.id) : .inTrash(result.id)
     }
 
-    /// False when the asset is in the trash or Immich does not find it (404, or 400 for an id it
-    /// does not accept). A key without `asset.read` throws `ImmichError.forbidden`.
-    public func isLive(assetId: String) async throws -> Bool {
-        guard let asset = try await client.asset(id: assetId) else { return false }
-        return !asset.isTrashed
+    /// `.gone` when Immich does not find the asset (404, or 400 for an id it does not accept). A key
+    /// without `asset.read` throws `ImmichError.forbidden`.
+    public func assetState(id: String) async throws -> ImmichAssetState {
+        guard let asset = try await client.asset(id: id) else { return .gone }
+        return asset.isTrashed ? .inTrash : .live
     }
 }

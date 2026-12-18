@@ -267,11 +267,11 @@ private func p4Bytes(_ rig: ImportRig) throws -> Data {
         let (host, client) = UploadStub.client { library.handle($0) }
         let uploader = ImmichMediaUploader(client: client)
         #expect(try await uploader.upload(file: file.url, createdAt: createdAt) == .inTrash(trashed))
-        #expect(try await uploader.isLive(assetId: trashed) == false)
+        #expect(try await uploader.assetState(id: trashed) == .inTrash)
         library.restore(trashed)
-        #expect(try await uploader.isLive(assetId: trashed) == true)
+        #expect(try await uploader.assetState(id: trashed) == .live)
         library.purge(trashed)
-        #expect(try await uploader.isLive(assetId: trashed) == false)
+        #expect(try await uploader.assetState(id: trashed) == .gone)
         #expect(library.isTrashed(trashed) == nil)
         #expect(
             requestLines(host) == [
@@ -433,23 +433,47 @@ private func p4Bytes(_ rig: ImportRig) throws -> Data {
         #expect(library.count == 1)
     }
 
-    /// An asset deleted from the trash for good is never uploaded again (the user deleted it).
-    @Test func purgedDuplicateIsNotUploadedAgain() async throws {
-        let rig = try await ImportRig.make()
-        defer { rig.f.remove() }
-        let library = FakeLibrary()
-        let trashed = library.add(try p4Bytes(rig), trashed: true)
-        let (host, client) = UploadStub.client { library.handle($0) }
-        let uploader = ImmichMediaUploader(client: client)
-        _ = try await rig.commit(uploader: uploader)
-        library.purge(trashed)
+    /// Ruling: a recorded duplicate that Immich no longer has (purged from the trash) is uploaded
+    /// again. Immich takes it as new, or answers a duplicate for another live copy (linked as
+    /// usual). Either way the record leaves `trashedDuplicates`.
+    @Test func purgedTrashDuplicateIsUploadedAgain() async throws {
+        for anotherLiveCopy in [false, true] {
+            let rig = try await ImportRig.make()
+            defer { rig.f.remove() }
+            let library = FakeLibrary()
+            let bytes = try p4Bytes(rig)
+            let trashed = library.add(bytes, trashed: true)
+            let (host, client) = UploadStub.client { library.handle($0) }
+            let uploader = ImmichMediaUploader(client: client)
+            _ = try await rig.commit(uploader: uploader)
+            #expect(try rig.savedState()?.trashedDuplicates == [p4: trashed])
+            library.purge(trashed)
+            // The user uploaded the photo again from the phone: Immich has a live copy.
+            let copy = anotherLiveCopy ? library.add(bytes) : nil
 
-        let report = try await rig.commit(uploader: uploader)
-        #expect(outcomes(report)[e2] == .unchanged)
-        #expect(report.count(.duplicateInTrash) == 1)
-        #expect(requestLines(host) == ["POST /api/assets", "GET /api/assets/\(trashed)", "GET /api/assets/\(trashed)"])
-        #expect(library.count == 0)
-        #expect(try rig.savedState()?.trashedDuplicates == [p4: trashed])
+            let report = try await rig.commit(uploader: uploader)
+
+            let state = try #require(try rig.savedState())
+            let linked = try #require(state.immichUploads[p4], "\(anotherLiveCopy)")
+            #expect(state.trashedDuplicates.isEmpty)
+            #expect(linked != trashed)
+            if let copy { #expect(linked == copy) }
+            #expect(outcomes(report) == [e1: .unchanged, e2: .updated, e3: .unchanged], "\(anotherLiveCopy)")
+            #expect(immichIds(of: try await rig.serverEntry(e2)) == ["im-p2b", linked])
+            #expect(report.count(.duplicateInTrash) == 0)
+            #expect(report.items.contains(ReportItem(entryFile: e2, assetId: "P4", kind: "photo", reason: .uploaded)))
+            #expect(library.count == 1)
+            // Run 1: upload + lookup. Run 2: lookup (404), upload again, and a lookup of a duplicate.
+            let expected =
+                ["POST /api/assets", "GET /api/assets/\(trashed)", "GET /api/assets/\(trashed)", "POST /api/assets"]
+                + (anotherLiveCopy ? ["GET /api/assets/\(linked)"] : [])
+            #expect(requestLines(host) == expected, "\(anotherLiveCopy)")
+
+            // Resolved: the next run makes no Immich call.
+            let after = try await rig.commit(uploader: uploader)
+            #expect(outcomes(after)[e2] == .unchanged)
+            #expect(requestLines(host) == expected)
+        }
     }
 
     /// Without an uploader (no Immich call) and in the dry run, the recorded duplicate in the trash

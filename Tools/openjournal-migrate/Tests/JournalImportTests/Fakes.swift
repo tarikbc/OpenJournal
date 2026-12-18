@@ -200,9 +200,9 @@ actor FakeUploader: MediaUploading {
         return .asset("im-up-" + file.deletingPathExtension().lastPathComponent)
     }
 
-    func isLive(assetId: String) async throws -> Bool {
-        checks.append(assetId)
-        return true
+    func assetState(id: String) async throws -> ImmichAssetState {
+        checks.append(id)
+        return .live
     }
 
     /// The base names of the uploaded files, in order.
