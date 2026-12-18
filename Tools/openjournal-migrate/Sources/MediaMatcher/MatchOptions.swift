@@ -21,7 +21,7 @@ public struct MatchOptions: Sendable {
 
     public static let usage = """
         Usage: openjournal-migrate match --export <folder> --immich <https url> --out <folder> [--limit <entries>]
-               openjournal-migrate review --out <folder> [--export <folder>] [--no-open]
+               openjournal-migrate review --out <folder> [--export <folder>] [--immich <url>] [--no-open]
         The Immich API key comes from the IMMICH_API_KEY environment variable.
         """
 

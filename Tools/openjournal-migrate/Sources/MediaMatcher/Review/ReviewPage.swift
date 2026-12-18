@@ -135,6 +135,8 @@ enum ReviewPage {
         (function () {
           'use strict';
           var items = [], counts = null, current = 0, busy = false, finished = false;
+          // The items shown before, so Back returns to them even after a jump ahead.
+          var shown = [];
           var main = document.getElementById('main');
           var zoom = document.getElementById('zoom');
           var toastNode = document.getElementById('toast');
@@ -155,9 +157,11 @@ enum ReviewPage {
             if (k) { f.appendChild(el('kbd', null, k)); }
             return f;
           }
-          function load(src) {
-            if (!blobs[src]) {
-              var entry = { url: null };
+          // again: the picture is shown now, so a failed one is fetched once more (only once).
+          function load(src, again) {
+            var old = blobs[src];
+            if (!old || (again && old.failed && !old.retried)) {
+              var entry = { url: null, failed: false, retried: !!old };
               entry.promise = fetch(src, { cache: 'no-store', credentials: 'omit' }).then(function (r) {
                 if (!r.ok) { throw new Error('HTTP ' + r.status); }
                 return r.blob();
@@ -165,7 +169,7 @@ enum ReviewPage {
                 entry.url = URL.createObjectURL(b);
                 return entry.url;
               });
-              entry.promise.catch(function () {});
+              entry.promise.catch(function () { entry.failed = true; });
               blobs[src] = entry;
             }
             return blobs[src];
@@ -180,7 +184,7 @@ enum ReviewPage {
               if (img.parentNode) { img.parentNode.replaceChild(n, img); }
             }
             img.addEventListener('error', none);
-            var entry = load(src);
+            var entry = load(src, true);
             if (entry.url) { img.src = entry.url; }
             else { entry.promise.then(function (u) { img.src = u; }, function () { setTimeout(none, 0); }); }
             return img;
@@ -267,13 +271,14 @@ enum ReviewPage {
             var box = el('section', 'photo' + (it.candidates.length >= 4 ? ' many' : ''));
             var mine = el('div', 'mine');
             var frame = el('div', 'frame');
-            if (it.journal !== undefined && it.journal !== null) {
-              frame.appendChild(picture(journalSrc(it.journal), 'Journal photo'));
+            var ours = it.journal !== undefined && it.journal !== null ? journalSrc(it.journal) : null;
+            if (ours) {
+              frame.appendChild(picture(ours, 'Journal photo'));
+              holdable(frame, function () { return [{ src: ours, label: 'Journal' }]; });
             } else {
               frame.appendChild(el('div', 'none', 'No picture'));
             }
             frame.appendChild(el('span', 'tag', it.video ? 'Journal video' : 'Journal'));
-            holdable(frame, function () { return [{ src: journalSrc(it.journal), label: 'Journal' }]; });
             mine.appendChild(frame);
             var about = el('div', 'about');
             about.appendChild(el('div', 'kicker', 'Which one is this photo?'));
@@ -296,7 +301,8 @@ enum ReviewPage {
               if (it.choice === 'c' + i) { t.appendChild(el('span', 'chip', '✓ Your pick')); }
               else if (i === it.suggested) { t.appendChild(el('span', 'chip', 'Suggested')); }
               holdable(t, function () {
-                return [{ src: journalSrc(it.journal), label: 'Journal' }, { src: immichSrc(n), label: 'Candidate ' + (i + 1) }];
+                var list = ours ? [{ src: ours, label: 'Journal' }] : [];
+                return list.concat([{ src: immichSrc(n), label: 'Candidate ' + (i + 1) }]);
               });
               t.addEventListener('click', function () { decide('c' + i); });
               tiles.appendChild(t);
@@ -386,7 +392,7 @@ enum ReviewPage {
               var again = el('button');
               again.type = 'button';
               again.appendChild(key('Review the skipped ones', null));
-              again.addEventListener('click', function () { show(firstOpen(0)); });
+              again.addEventListener('click', function () { go(firstOpen(0)); });
               row.appendChild(again);
             }
             var fin = el('button', 'primary');
@@ -427,8 +433,11 @@ enum ReviewPage {
           function prefetch(at) {
             var keep = {};
             for (var i = Math.max(0, at - 1); i < Math.min(items.length, at + 4); i++) {
-              sources(items[i]).forEach(function (s) { keep[s] = true; load(s); });
+              sources(items[i]).forEach(function (s) { keep[s] = true; load(s, false); });
             }
+            // Keep the pictures Back goes to as well.
+            var before = shown.length ? items[shown[shown.length - 1]] : null;
+            if (before) { sources(before).forEach(function (s) { keep[s] = true; }); }
             Object.keys(blobs).forEach(function (s) {
               if (keep[s]) { return; }
               if (blobs[s].url) { URL.revokeObjectURL(blobs[s].url); }
@@ -455,8 +464,19 @@ enum ReviewPage {
             return null;
           }
 
-          function back() { show(current > 0 ? current - 1 : 0); }
-          function skip() { show(current + 1); }
+          // Forward: remember where we were. Back: return there (else to the item before).
+          function go(i) {
+            if (current < items.length) {
+              shown.push(current);
+              if (shown.length > 1000) { shown.shift(); }
+            }
+            show(i);
+          }
+          function back() {
+            if (shown.length) { show(shown.pop()); }
+            else { show(current > 0 ? current - 1 : 0); }
+          }
+          function skip() { go(current + 1); }
 
           function post(path, body) {
             return fetch(path, {
@@ -481,7 +501,7 @@ enum ReviewPage {
               counts = res.counts;
               header();
               busy = false;
-              show(firstOpen(current + 1));
+              go(firstOpen(current + 1));
             }).catch(function () {
               busy = false;
               toast('Could not save this choice. Is the review still running in Terminal?', true);
@@ -505,6 +525,11 @@ enum ReviewPage {
           document.addEventListener('keydown', function (ev) {
             if (ev.metaKey || ev.ctrlKey || ev.altKey || finished || !counts) { return; }
             var k = ev.key, handled = true;
+            // Enter on a focused button is that button's own click.
+            var focus = document.activeElement;
+            if (k === 'Enter' && focus && focus !== document.body) { return; }
+            // A held key decides once: auto-repeat only moves with the arrows.
+            if (ev.repeat && k !== 'ArrowLeft' && k !== 'ArrowRight') { ev.preventDefault(); return; }
             var it = current < items.length ? items[current] : null;
             if (k === 'ArrowLeft') { back(); }
             else if (k === 'ArrowRight' || k === 's' || k === 'S') { if (it) { skip(); } }
