@@ -28,18 +28,23 @@ extension EnvironmentValues {
 enum MediaFailure: Equatable, Sendable {
     /// Immich says the asset is not there (404) or it is in Immich's trash. The link stays in the entry.
     case missing
-    /// Immich cannot give it now: offline, a refused key, or an error on Immich's side. Never treated as missing.
+    /// Immich cannot give it now: offline, a refused key, or Immich cannot say whether it has the asset. Never treated
+    /// as missing.
     case offline
+    /// Immich has the asset but did not give this picture or video: a new upload whose thumbnail Immich has not made
+    /// yet, or an error on Immich's side for that one asset. Immich answers, so it is not offline.
+    case processing
 
     /// Sorts a load error. A transport error is offline at once. An answer from Immich that is not a picture asks
-    /// `exists(id:)`: only Immich's "not found" makes the asset missing. Nil when the load was cancelled.
+    /// `exists(id:)`: Immich's "not found" makes the asset missing; an asset that is there is processing. Nil when the
+    /// load was cancelled.
     static func classify(_ error: Error, id: String, media: any MediaLoading) async -> MediaFailure? {
         if error is CancellationError { return nil }
         if let error = error as? URLError { return error.code == .cancelled ? nil : .offline }
         if (error as? ImmichMediaError) == .notAnAssetId { return .missing }
         if let error = error as? ImmichError, error == .unauthorized || error == .forbidden { return .offline }
         do {
-            return try await media.exists(id: id) ? .offline : .missing
+            return try await media.exists(id: id) ? .processing : .missing
         } catch {
             return .offline
         }
@@ -58,10 +63,13 @@ final class MediaImageModel {
         case offline(UIImage?)
         /// A photo still on this iPhone that the library cannot show (yet).
         case onIPhone
+        /// "Processing in Immich": Immich has the asset but not its picture yet (a photo linked just after its upload).
+        case processing
     }
 
     static let missingText = "Not in Immich"
     static let onIPhoneText = "On iPhone"
+    static let processingText = "Processing in Immich"
 
     let ref: MediaRef
     let size: ImmichMediaSize
@@ -70,16 +78,19 @@ final class MediaImageModel {
     private(set) var state: State
     @ObservationIgnored private let media: (any MediaLoading)?
     @ObservationIgnored private let library: (any PendingPhotoLoading)?
+    /// How long a picture that Immich is still processing waits before the one more try.
+    @ObservationIgnored private let processingRetryDelay: Duration
 
     init(
         ref: MediaRef, size: ImmichMediaSize, fill: PixelSize? = nil, media: (any MediaLoading)?,
-        library: (any PendingPhotoLoading)? = nil
+        library: (any PendingPhotoLoading)? = nil, processingRetryDelay: Duration = .seconds(4)
     ) {
         self.ref = ref
         self.size = size
         self.fill = fill
         self.media = media
         self.library = library
+        self.processingRetryDelay = processingRetryDelay
         state = Self.initialState(ref: ref, size: size, fill: fill, media: media)
     }
 
@@ -100,26 +111,39 @@ final class MediaImageModel {
         }
     }
 
+    /// Immich's picture. When Immich has the asset but not the picture yet (`.processing`: a photo linked just after
+    /// its upload), it shows "Processing in Immich" and tries once more after `processingRetryDelay`; it stays there
+    /// when the picture is still not ready. Never "offline" for an Immich that answers.
     private func loadImmich(_ id: String) async {
         if case .image = state { return }
         guard let media else {
             state = .offline(nil)
             return
         }
-        do {
-            state = .image(try await media.image(id: id, size: size, fill: fill))
-        } catch {
-            guard let failure = await MediaFailure.classify(error, id: id, media: media), !Task.isCancelled else {
+        for attempt in 0..<2 {
+            do {
+                state = .image(try await media.image(id: id, size: size, fill: fill))
                 return
-            }
-            switch failure {
-            case .missing:
-                state = .missing
-            case .offline:
-                // Offline full screen still shows the thumbnail when this iPhone has it.
-                let fallback = size == .preview ? await media.storedImage(id: id, size: .thumbnail) : nil
-                guard !Task.isCancelled else { return }
-                state = .offline(fallback)
+            } catch {
+                guard let failure = await MediaFailure.classify(error, id: id, media: media), !Task.isCancelled else {
+                    return
+                }
+                switch failure {
+                case .missing:
+                    state = .missing
+                    return
+                case .offline:
+                    // Offline full screen still shows the thumbnail when this iPhone has it.
+                    let fallback = size == .preview ? await media.storedImage(id: id, size: .thumbnail) : nil
+                    guard !Task.isCancelled else { return }
+                    state = .offline(fallback)
+                    return
+                case .processing:
+                    state = .processing
+                    guard attempt == 0 else { return }
+                    try? await Task.sleep(for: processingRetryDelay)
+                    guard !Task.isCancelled else { return }
+                }
             }
         }
     }
@@ -141,7 +165,8 @@ final class MediaImageModel {
 }
 
 /// The picture of one media link: an Immich thumbnail or preview, a photo still on this iPhone, or a placeholder
-/// ("Not in Immich", blurred while Immich is offline). It fills the space it is given; give it a frame.
+/// ("Not in Immich", "Processing in Immich", blurred while Immich is offline). It fills the space it is given; give it
+/// a frame.
 struct MediaImageView: View {
     let ref: MediaRef
     var size: ImmichMediaSize = .thumbnail
@@ -196,6 +221,8 @@ struct MediaImageView: View {
             BlurredMediaPlaceholder()
         case .onIPhone:
             MediaPlaceholder(systemImage: "iphone", text: MediaImageModel.onIPhoneText)
+        case .processing:
+            MediaPlaceholder(systemImage: "hourglass", text: MediaImageModel.processingText)
         }
     }
 
@@ -211,6 +238,7 @@ struct MediaImageView: View {
             case .missing: MediaImageModel.missingText
             case .offline(.none): "Immich is offline"
             case .onIPhone: MediaImageModel.onIPhoneText
+            case .processing: MediaImageModel.processingText
             case .loading: "Loading"
             case .image, .offline(.some): nil
             }

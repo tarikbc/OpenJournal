@@ -53,16 +53,19 @@ struct MediaImageModelTests {
         // A transport error never asks whether the asset exists.
         #expect(immich.requests.count == 1)
 
-        // A refused key, or an Immich error for an asset that is there, is not "missing" either.
+        // A refused key, or an Immich error for an asset that is there, is not "missing" either. Immich answers for an
+        // asset that is there: "Processing in Immich", after one more try.
         let refused = FakeMedia(picture: .failure(ImmichError.unauthorized))
         let refusedModel = MediaImageModel(ref: immichRef(id), size: .thumbnail, media: refused)
         await refusedModel.load()
         #expect(refusedModel.state == .offline(nil))
         #expect(refused.existsCalls == 0)
         let broken = FakeMedia(picture: .failure(ImmichError.http(500)), existence: .success(true))
-        let brokenModel = MediaImageModel(ref: immichRef(id), size: .thumbnail, media: broken)
+        let brokenModel = MediaImageModel(
+            ref: immichRef(id), size: .thumbnail, media: broken, processingRetryDelay: .milliseconds(10))
         await brokenModel.load()
-        #expect(brokenModel.state == .offline(nil))
+        #expect(brokenModel.state == .processing)
+        #expect(broken.existsCalls == 2)
         let lookupFails = FakeMedia(
             picture: .failure(ImmichError.http(404)), existence: .failure(URLError(.timedOut)))
         let lookupModel = MediaImageModel(ref: immichRef(id), size: .thumbnail, media: lookupFails)
@@ -73,6 +76,52 @@ struct MediaImageModelTests {
         let none = MediaImageModel(ref: immichRef(id), size: .thumbnail, media: nil)
         await none.load()
         #expect(none.state == .offline(nil))
+    }
+
+    @Test func newAssetShowsProcessingThenItsPicture() async throws {
+        let folder = TemporaryFolder()
+        defer { folder.cleanUp() }
+        // Linked just after the upload: Immich has the asset, and makes its thumbnail a moment later.
+        let id = UUID().uuidString.lowercased()
+        let thumbnailRequests = RequestCount()
+        let picture = TestPictures.png(width: 8, height: 6)
+        let host = StubURLProtocol.add { request in
+            switch request.url?.path ?? "" {
+            case "/api/assets/\(id)/thumbnail":
+                return thumbnailRequests.next() == 1 ? StubReply(status: 404) : StubReply(status: 200, body: picture)
+            case "/api/assets/\(id)":
+                return StubReply(status: 200, body: FakeImmichServer.assetJSON(id, trashed: false))
+            default:
+                return StubReply(status: 404)
+            }
+        }
+        let media = ImmichMedia(
+            selector: EndpointSelector(away: URL(string: "https://\(host)")!, home: nil, probe: { _ in false }),
+            apiKey: "test-key", store: ThumbnailStore(directory: folder.url), session: StubURLProtocol.session())
+        let model = MediaImageModel(
+            ref: immichRef(id), size: .thumbnail, media: media, processingRetryDelay: .milliseconds(300))
+        let load = Task { await model.load() }
+
+        // "Processing in Immich" while it waits, never offline; then the picture.
+        #expect(await eventually { model.state == .processing })
+        #expect(MediaImageView.accessibilityLabel(ref: model.ref, state: model.state) == "Photo, Processing in Immich")
+        await load.value
+        guard case .image(let image) = model.state else {
+            Issue.record("expected the picture, got \(model.state)")
+            return
+        }
+        #expect(image.size == CGSize(width: 8, height: 6))
+        #expect(thumbnailRequests.value == 2)
+
+        // Still no thumbnail after the one more try: it stays "Processing in Immich".
+        let other = UUID().uuidString.lowercased()
+        let slow = FakeImmichServer(assets: [other])
+        let waiting = MediaImageModel(
+            ref: immichRef(other), size: .thumbnail, media: slow.media(store: ThumbnailStore(directory: folder.url)),
+            processingRetryDelay: .milliseconds(10))
+        await waiting.load()
+        #expect(waiting.state == .processing)
+        #expect(slow.requests.filter { $0.url?.path.hasSuffix("/thumbnail") == true }.count == 2)
     }
 
     @Test func offlinePreviewShowsCachedThumbnail() async throws {
@@ -183,5 +232,20 @@ struct ZoomStateTests {
         #expect(zoom.scale == ZoomState.doubleTapScale)
         zoom.toggle()
         #expect(zoom.scale == 1)
+    }
+}
+
+/// Counts the requests a stub answers, from any thread.
+private final class RequestCount: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    var value: Int { lock.withLock { count } }
+
+    /// Counts one more and returns the new count.
+    func next() -> Int {
+        lock.withLock {
+            count += 1
+            return count
+        }
     }
 }
