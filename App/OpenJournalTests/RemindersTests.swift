@@ -428,8 +428,8 @@ private struct ReminderRig {
         let api = api
         return AppModel(
             vault: vault, config: AppConfig(defaults: defaults), storeDirectory: directory,
-            makeAPI: { _, _ in api }, currentDate: currentDate, notificationCenter: NotificationCenter(),
-            notifications: notifications, marker: marker)
+            makeAPI: { _, _ in api }, makeKeyringServer: { _, _ in api }, currentDate: currentDate,
+            notificationCenter: NotificationCenter(), notifications: notifications, marker: marker)
     }
 }
 

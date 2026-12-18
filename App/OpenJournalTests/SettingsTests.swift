@@ -83,7 +83,8 @@ struct SettingsTests {
             let immich = immich
             return AppModel(
                 vault: vault, config: stored, storeDirectory: directory ?? self.directory, makeAPI: { _, _ in api },
-                immichProbe: { _, key in immich.client(key: key) }, endpoints: endpoints,
+                makeKeyringServer: { _, _ in api }, immichProbe: { _, key in immich.client(key: key) },
+                endpoints: endpoints,
                 biometryLockedOut: { false }, currentDate: currentDate, notificationCenter: NotificationCenter(),
                 notifications: FakeNotifications(), marker: .temporary())
         }

@@ -196,7 +196,8 @@ struct SearchModelTests {
         let api = InMemoryJournalAPI()
         let model = AppModel(
             vault: vault, config: config, storeDirectory: folder.url, makeAPI: { _, _ in api },
-            notificationCenter: NotificationCenter(), notifications: FakeNotifications(), marker: marker)
+            makeKeyringServer: { _, _ in api }, notificationCenter: NotificationCenter(),
+            notifications: FakeNotifications(), marker: marker)
         #expect(model.search == nil)
 
         await model.unlock()

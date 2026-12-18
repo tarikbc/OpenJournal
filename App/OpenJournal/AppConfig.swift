@@ -84,6 +84,14 @@ struct AppConfig {
         }
     }
 
+    /// This iPhone's copy of the keyring (the journal key wrapped with the recovery key), as the server had it, in the
+    /// server's JSON. It is not secret: only the recovery key opens it (`KeyringKeeper`). Never the journal key or the
+    /// recovery key. A stored value that is not a keyring reads as nil.
+    var cachedKeyring: Keyring? {
+        get { defaults.data(forKey: "oj.keyring").flatMap { try? JSONDecoder().decode(Keyring.self, from: $0) } }
+        set { defaults.set(newValue.flatMap { try? JSONEncoder().encode($0) }, forKey: "oj.keyring") }
+    }
+
     /// Server URL, device token and journal key are all present.
     func isSetUp(vault: KeyVault) -> Bool {
         guard serverURL != nil else { return false }

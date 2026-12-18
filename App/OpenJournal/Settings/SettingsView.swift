@@ -1,9 +1,9 @@
 import OpenJournalCore
 import SwiftUI
 
-/// Settings (screen 8): a sheet over the timeline (More › Settings) with the sync status and notices, the addresses
-/// and the Immich key, the lock, and the journal's appearance, habit start and reminders. The journal's lock closes it
-/// with the timeline, and every sheet and page on it.
+/// Settings (screen 8): a sheet over the timeline (More › Settings) with the sync status and notices, Pair again, the
+/// addresses and the Immich key, the lock and the recovery key check, and the journal's appearance, habit start and
+/// reminders. The journal's lock closes it with the timeline, and every sheet and page on it.
 struct SettingsView: View {
     let model: AppModel
 
@@ -11,6 +11,8 @@ struct SettingsView: View {
     @State private var status: SyncStatusModel
     /// The Addresses sheet over Settings.
     @State private var addresses: AddressesModel?
+    /// The Pair again sheet over Settings.
+    @State private var repair: RepairModel?
     @State private var isSyncing = false
 
     init(model: AppModel) {
@@ -38,6 +40,9 @@ struct SettingsView: View {
             .sheet(item: $addresses, onDismiss: refreshStatus) { addresses in
                 AddressesView(model: addresses)
             }
+            .sheet(item: $repair) { repair in
+                RepairView(model: repair)
+            }
         }
     }
 
@@ -51,6 +56,10 @@ struct SettingsView: View {
                     "OpenJournal server", value: SyncStatusModel.text(status.server, now: model.currentDate()))
             }
             .accessibilityIdentifier("serverStatusRow")
+            if status.server == .unpaired {
+                Button("Pair again") { repair = model.makeRepairModel() }
+                    .accessibilityIdentifier("pairAgainRow")
+            }
             notices
             LabeledContent {
                 Text(SyncStatusModel.text(status.immich))
@@ -116,6 +125,19 @@ struct SettingsView: View {
                 }
             }
             .accessibilityIdentifier("lockAfterPicker")
+            NavigationLink {
+                RecoveryCheckView(model: model)
+            } label: {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Check recovery key")
+                    if let note = RecoveryCheckCopy.statusNote(model.keyrings.status) {
+                        Text(note)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .accessibilityIdentifier("checkRecoveryKeyRow")
         } header: {
             Text("Security")
         } footer: {

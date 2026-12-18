@@ -242,6 +242,32 @@ struct SetupFlowTests {
         #expect(h.config.deviceId == "device-1")
     }
 
+    @Test func setupRemembersKeyring() async throws {
+        let h = make()
+        defer { h.cleanUp() }
+        await reachChoose(h)
+        _ = await h.flow.createNewJournal()
+        // Uploaded, but kept as the copy only once the recovery key is saved.
+        #expect(h.config.cachedKeyring == nil)
+        h.flow.confirmRecoveryKeySaved()
+        #expect(h.flow.step == .done)
+        #expect(h.server.uploads.count == 1)
+        #expect(h.config.cachedKeyring == h.server.uploads.first)
+    }
+
+    @Test func restoreRemembersKeyring() async throws {
+        let (keyring, recovery, _) = try existingKeyring()
+        let h = make { server, _, _ in server.keyringOnServer = keyring }
+        defer { h.cleanUp() }
+        await reachChoose(h)
+        h.flow.chooseRestore()
+        await h.flow.restore(recoveryText: RecoveryKey.generate().displayText)
+        #expect(h.config.cachedKeyring == nil)
+        await h.flow.restore(recoveryText: recovery.displayText)
+        #expect(h.flow.step == .done)
+        #expect(h.config.cachedKeyring == keyring)
+    }
+
     @Test func existingJournalAsksForRecoveryKey() async throws {
         let (keyring, recovery, key) = try existingKeyring()
         let h = make { server, _, _ in server.keyringOnServer = keyring }

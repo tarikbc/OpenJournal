@@ -6,10 +6,11 @@ import UIKit
 
 /// The app's top-level state: which screen shows, the lock, and the journal repository.
 ///
-/// One `LocalStore` and one `SyncEngine` live for the whole process (the store deletes unreferenced files when it
-/// opens, so a second instance on the same directory is a bug). Only the `JournalRepository`, which holds the
-/// key, is made on unlock and dropped on lock. The journal locks when the iPhone locks (protected data becomes
-/// unavailable), and after `lockAfter` in the background. Nothing here logs entry text, keys or tokens.
+/// One `LocalStore` lives for the whole process (the store deletes unreferenced files when it opens, so a second
+/// instance on the same directory is a bug). The `SyncEngine` on it lives until Pair again stores a new token
+/// (`replacePairing`). Only the `JournalRepository`, which holds the key, is made on unlock and dropped on lock. The
+/// journal locks when the iPhone locks (protected data becomes unavailable), and after `lockAfter` in the background.
+/// Nothing here logs entry text, keys or tokens.
 @MainActor @Observable
 final class AppModel {
     enum Screen: Equatable { case setup, locked, journal }
@@ -82,7 +83,7 @@ final class AppModel {
     @ObservationIgnored private var networkMonitor: NetworkMonitor?
     /// Advanced on every network change and every return from the background: a home choice from before is dropped.
     @ObservationIgnored let network: NetworkGeneration
-    @ObservationIgnored private var store: LocalStore?
+    @ObservationIgnored private(set) var store: LocalStore?
     @ObservationIgnored private var engine: SyncEngine?
     @ObservationIgnored private var wasBackgrounded = false
     @ObservationIgnored private var isOpening = false
@@ -125,12 +126,27 @@ final class AppModel {
     /// A Keychain read threw in `route()` (the iPhone was not unlocked yet after a restart, for example in a background
     /// launch for the bedtime check): the app stays locked and routes again at the next `.active` or unlock.
     @ObservationIgnored private(set) var needsRoute = false
+    /// The server's keyring: kept, put back when the server lost it, and checked with a typed recovery key.
+    let keyrings: KeyringKeeper
+    @ObservationIgnored private let makeKeyringServer: @Sendable (URL, String) -> any KeyringServer
+    /// The server for Settings › Pair again: the pairing, then the keyring with the new token.
+    @ObservationIgnored private let makeSetupServer: @Sendable (URL, String?) -> any SetupServer
+    /// The keyring was read after a good sync of this unlock. Later syncs read it again only after a restore.
+    @ObservationIgnored private var keyringChecked = false
+    /// Set while `replacePairing` runs: no unlock until the old syncs ended and the new pairing is stored.
+    @ObservationIgnored private var isReplacingPairing = false
 
     init(
         vault: KeyVault,
         config: AppConfig,
         storeDirectory: URL = AppModel.defaultStoreDirectory,
         makeAPI: @escaping @Sendable (URL, String) -> any JournalAPI = { OpenJournalClient(baseURL: $0, token: $1) },
+        makeKeyringServer: @escaping @Sendable (URL, String) -> any KeyringServer = {
+            OpenJournalClient(baseURL: $0, token: $1)
+        },
+        makeSetupServer: @escaping @Sendable (URL, String?) -> any SetupServer = {
+            OpenJournalClient(baseURL: $0, token: $1)
+        },
         immichProbe: @escaping @Sendable (URL, String) -> ImmichProbe = { ImmichClient(baseURL: $0, apiKey: $1) },
         endpoints: EndpointFactory = EndpointFactory(),
         network: NetworkGeneration = NetworkGeneration(),
@@ -156,6 +172,14 @@ final class AppModel {
         appearance = config.appearance
         self.storeDirectory = storeDirectory
         self.makeAPI = makeAPI
+        self.makeKeyringServer = makeKeyringServer
+        self.makeSetupServer = makeSetupServer
+        // The keeper calls the server on this model's selector; `owner` holds this model once it exists.
+        let owner = Owner()
+        keyrings = KeyringKeeper(config: config) {
+            guard let model = owner.model else { throw KeyVaultError.notFound }
+            return try model.keyringEndpoint()
+        }
         self.immichProbe = immichProbe
         self.endpoints = endpoints
         self.network = network
@@ -168,6 +192,7 @@ final class AppModel {
         self.mediaSession = mediaSession
         self.lock = AppLock(vault: vault, now: now, biometryLockedOut: biometryLockedOut)
         lock.lockAfter = Self.clampedLockAfter(config.lockAfter)
+        owner.model = self
         route()
         // The iPhone locks: save the open editor's draft, then drop the key and the decrypted entries now, not at the
         // next foreground.
@@ -264,7 +289,7 @@ final class AppModel {
     /// Reads the key (Face ID), opens the repository, loads, then syncs in the background.
     func unlock() async {
         // No Face ID prompt behind the recovery cover.
-        guard screen == .locked, repository == nil, recoveryFlow == nil else { return }
+        guard screen == .locked, repository == nil, recoveryFlow == nil, !isReplacingPairing else { return }
         // The Keychain could not be read at launch: pick the screen first (it may be setup).
         if needsRoute {
             route()
@@ -282,6 +307,7 @@ final class AppModel {
         isOpening = true
         defer { isOpening = false }
         lastSyncError = nil
+        keyringChecked = false
         do {
             let engine = try makeEngineIfNeeded()
             makeMediaIfNeeded()
@@ -466,6 +492,11 @@ final class AppModel {
         if error == nil { lastSyncedAt = currentDate() }
         // Immich may be reachable when the server is not: resolve after a failed sync too.
         if resolvesPending, !Task.isCancelled { resolvePending() }
+        // The server's keyring: after the first good sync of each unlock, and after a sync that found it restored.
+        if error == nil, !Task.isCancelled, !keyringChecked || repository.lastSync?.restored == true {
+            keyringChecked = true
+            await keyrings.ensureOnServer()
+        }
     }
 
     // MARK: Pending links
@@ -685,8 +716,7 @@ final class AppModel {
     /// A new Immich key is stored (Settings › Change Immich key): the video players stop, and the media layer is made
     /// again on the stored key.
     func immichKeyChanged() {
-        videoPlayback.stopAll()
-        media = nil
+        dropMedia()
         makeMediaIfNeeded()
     }
 
@@ -726,6 +756,48 @@ final class AppModel {
             onSaved: { [weak self] in self?.networkSettled() })
     }
 
+    /// Settings › Check recovery key, with the open journal's key (`KeyringKeeper.check`). Nil while it is locked.
+    func checkRecoveryKey(_ text: String, again: String?) async -> KeyringKeeper.CheckResult? {
+        guard let key = lock.key, lock.state == .unlocked else { return nil }
+        return await keyrings.check(recoveryText: text, again: again, journalKey: key)
+    }
+
+    // MARK: Pair again
+
+    /// The Pair again sheet, on the server's away address with this iPhone's keyring copy. Nil before setup.
+    func makeRepairModel() -> RepairModel? {
+        guard let url = config.serverURL else { return nil }
+        return RepairModel(
+            serverURL: url, deviceName: UIDevice.current.name, cachedKeyring: config.cachedKeyring,
+            makeServer: makeSetupServer, onPaired: { [weak self] in await self?.replacePairing($0) })
+    }
+
+    /// A new pairing replaces the old one (Pair again). The journal locks first; every sync and the pending-link run
+    /// are stopped and waited for; then the new token and device id are stored, and the selectors, the sync engine and
+    /// the media layer are dropped. The store stays: the next unlock makes the engine, the repository and its models
+    /// again on it, and its first sync sends the entries that were not synced. No unlock runs before that (the lock
+    /// screen's own unlock waits); then Face ID asks at once.
+    func replacePairing(_ result: PairResult) async {
+        isReplacingPairing = true
+        let running = Array(syncTasks.values) + [resolveTask].compactMap { $0 }
+        lockNow()
+        for task in running { await task.value }
+        do {
+            try vault.store(result.token, for: .deviceToken)
+        } catch {
+            isReplacingPairing = false
+            errorMessage = SetupFlow.vaultMessage
+            return
+        }
+        config.deviceId = result.deviceId
+        serverSelector = nil
+        immichSelector = nil
+        engine = nil
+        dropMedia()
+        isReplacingPairing = false
+        unlockRequest += 1
+    }
+
     // MARK: Helpers
 
     /// Makes the selectors from the stored addresses and pairing. Returns the server's selector.
@@ -743,6 +815,20 @@ final class AppModel {
         return server
     }
 
+    /// The server's keyring calls on the server's selector, with the stored token. Throws before setup.
+    private func keyringEndpoint() throws -> FailoverEndpoint<any KeyringServer> {
+        let selector = try selectorsIfNeeded()
+        guard let token = try vault.secret(.deviceToken), !token.isEmpty else { throw KeyVaultError.notFound }
+        let makeKeyringServer = self.makeKeyringServer
+        return FailoverEndpoint(selector: selector) { makeKeyringServer($0, token) }
+    }
+
+    /// Stops the video players and drops the media layer (a new Immich key, a new pairing).
+    private func dropMedia() {
+        videoPlayback.stopAll()
+        media = nil
+    }
+
     /// Makes the Immich media layer on Immich's selector. Without an Immich key the views show placeholders.
     private func makeMediaIfNeeded() {
         guard media == nil, let selector = immichSelector,
@@ -756,8 +842,14 @@ final class AppModel {
         if let engine { return engine }
         guard let token = (try vault.secret(.deviceToken)), !token.isEmpty else { throw KeyVaultError.notFound }
         let selector = try selectorsIfNeeded()
-        try FileManager.default.createDirectory(at: storeDirectory, withIntermediateDirectories: true)
-        let store = try LocalStore(directory: storeDirectory)
+        // One store for the folder: a new engine (after Pair again) works on the store that is open.
+        let store: LocalStore
+        if let open = self.store {
+            store = open
+        } else {
+            try FileManager.default.createDirectory(at: storeDirectory, withIntermediateDirectories: true)
+            store = try LocalStore(directory: storeDirectory)
+        }
         let makeAPI = self.makeAPI
         let api = FailoverJournalAPI(selector: selector) { makeAPI($0, token) }
         let engine = SyncEngine(api: api, store: store)
@@ -765,6 +857,11 @@ final class AppModel {
         self.engine = engine
         return engine
     }
+}
+
+/// The app model, once it exists, for closures made in its `init` (the keyring keeper's server).
+@MainActor private final class Owner {
+    weak var model: AppModel?
 }
 
 /// A main-queue block observer that is removed when this object goes away.

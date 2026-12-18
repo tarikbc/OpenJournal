@@ -5,19 +5,28 @@ import Security
 
 /// An in-memory server for tests and the `-uitest-memory` launch mode. It follows the wire rules of
 /// `spec/FORMAT.md`: a revision must be greater than the stored one, an identical retry succeeds, and the
-/// changes feed returns current rows by seq.
-actor InMemoryJournalAPI: JournalAPI {
+/// changes feed returns current rows by seq. It keeps one keyring, which it never replaces.
+actor InMemoryJournalAPI: JournalAPI, KeyringServer {
     static let feedId = "00112233445566778899aabbccddeeff"
 
     private var rows: [UUID: Change] = [:]
     private var seq: Int64 = 0
+    private var storedKeyring: Keyring?
 
-    /// `seed`: sealed entries the server holds from the start (revision 1).
-    init(seed: [(id: UUID, blob: Data)] = []) {
+    /// `seed`: sealed entries the server holds from the start (revision 1). `keyring`: the server's keyring.
+    init(seed: [(id: UUID, blob: Data)] = [], keyring: Keyring? = nil) {
         for (index, item) in seed.enumerated() {
             rows[item.id] = Change(id: item.id, revision: 1, seq: Int64(index + 1), blob: item.blob)
         }
         seq = Int64(seed.count)
+        storedKeyring = keyring
+    }
+
+    func keyring() async throws -> Keyring? { storedKeyring }
+
+    func createKeyring(_ keyring: Keyring) async throws {
+        guard storedKeyring == nil else { throw OpenJournalAPIError.exists }
+        storedKeyring = keyring
     }
 
     func allChanges(since: Int64, beforeNextPage: @Sendable () async throws -> Void) async throws
@@ -56,7 +65,7 @@ extension AppModel {
         let vault = MemoryVault()
         let key = JournalKey.generate()
         try? vault.storeJournalKey(key)
-        try? vault.store("uitest-device-token", for: .deviceToken)
+        try? vault.store(DemoPairing.firstToken, for: .deviceToken)
         try? vault.store("uitest-immich-key", for: .immichAPIKey)
         let defaults = UserDefaults(suiteName: "oj.uitest.\(UUID().uuidString)") ?? .standard
         var config = AppConfig(defaults: defaults)
@@ -96,8 +105,13 @@ extension AppModel {
             seed += DemoSyncNotices.serverSeed(key: key, now: currentDate())
             DemoSyncNotices.prepareStore(at: directory, key: key, now: currentDate())
         }
-        let memory = InMemoryJournalAPI(seed: seed)
+        // The server's keyring and this iPhone's copy ("-uitest-keyring-…", `DemoKeyring`).
+        let keyrings = DemoKeyring(arguments: arguments, key: key, config: &config)
+        let memory = InMemoryJournalAPI(seed: seed, keyring: keyrings.onServer)
+        let keyringServer: any KeyringServer = keyrings.isOffline ? OfflineKeyringServer() : memory
         let api: any JournalAPI = syncNotices ? RejectingJournalAPI(memory, refusing: DemoSyncNotices.refused) : memory
+        // "-uitest-unpaired": the server refuses this iPhone's first token; Pair again gives a new one (`DemoPairing`).
+        let unpaired = arguments.contains("-uitest-unpaired")
         let thumbnails = ThumbnailStore(
             directory: FileManager.default.temporaryDirectory
                 .appendingPathComponent("oj-uitest-thumbnails-\(UUID().uuidString)", isDirectory: true))
@@ -115,7 +129,10 @@ extension AppModel {
         // Settings' Immich check and the Immich key check go to the demo Immich too.
         let immichSession = DemoImmich.session()
         return AppModel(
-            vault: vault, config: config, storeDirectory: directory, makeAPI: { _, _ in api },
+            vault: vault, config: config, storeDirectory: directory,
+            makeAPI: { _, token in unpaired && token == DemoPairing.firstToken ? DemoPairing.RefusingAPI() : api },
+            makeKeyringServer: { _, _ in keyringServer },
+            makeSetupServer: { _, _ in DemoPairing.Server(keyrings: memory) },
             immichProbe: { ImmichClient(baseURL: $0, apiKey: $1, session: immichSession) }, thumbnails: thumbnails,
             library: library, placeNames: PlaceNames(naming: DemoPlaceNaming()), placeSearch: DemoPlaceSearch(),
             location: DemoLocation(), mediaSession: DemoImmich.session(), biometryLockedOut: { faceIDLocked },

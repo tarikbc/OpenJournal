@@ -45,7 +45,8 @@ struct AppModelTests {
             let clock = clock
             return AppModel(
                 vault: vault, config: config, storeDirectory: directory ?? self.directory,
-                makeAPI: { _, _ in api }, backgroundTime: backgroundTime, now: { clock.instant },
+                makeAPI: { _, _ in api }, makeKeyringServer: { _, _ in api }, backgroundTime: backgroundTime,
+                now: { clock.instant },
                 biometryLockedOut: { false }, currentDate: currentDate, notificationCenter: notificationCenter,
                 notifications: notifications, marker: marker)
         }
@@ -494,7 +495,7 @@ struct AppModelTests {
         let api = rig.api
         let model = AppModel(
             vault: rig.vault, config: rig.config, storeDirectory: rig.directory, makeAPI: { _, _ in api },
-            library: LibraryPhotos(
+            makeKeyringServer: { _, _ in api }, library: LibraryPhotos(
                 library: FakePhotoLibrary(access: .denied), cacheFile: folder.url.appendingPathComponent("c.json")),
             mediaSession: StubURLProtocol.session(), now: { rig.clock.instant }, notificationCenter: NotificationCenter(),
             notifications: FakeNotifications(), marker: .temporary())
@@ -541,7 +542,8 @@ struct AppModelTests {
         let api = rig.api
         let model = AppModel(
             vault: rig.vault, config: rig.config, storeDirectory: rig.directory, makeAPI: { _, _ in api },
-            placeNames: names, now: { rig.clock.instant }, notificationCenter: center,
+            makeKeyringServer: { _, _ in api }, placeNames: names, now: { rig.clock.instant },
+            notificationCenter: center,
             notifications: FakeNotifications(), marker: .temporary())
         await model.unlock()
         #expect(model.placeNames === names)
@@ -567,7 +569,8 @@ struct AppModelTests {
         let api = rig.api
         let model = AppModel(
             vault: rig.vault, config: rig.config, storeDirectory: rig.directory, makeAPI: { _, _ in api },
-            thumbnails: thumbnails, now: { rig.clock.instant }, notificationCenter: center,
+            makeKeyringServer: { _, _ in api }, thumbnails: thumbnails, now: { rig.clock.instant },
+            notificationCenter: center,
             notifications: FakeNotifications(), marker: .temporary())
         await model.unlock()
         await model.syncTask?.value
@@ -654,7 +657,7 @@ struct AppModelTests {
         let api = rig.api
         let model = AppModel(
             vault: rig.vault, config: rig.config, storeDirectory: rig.directory, makeAPI: { _, _ in api },
-            library: LibraryPhotos(
+            makeKeyringServer: { _, _ in api }, library: LibraryPhotos(
                 library: FakePhotoLibrary(access: .denied), cacheFile: folder.url.appendingPathComponent("c.json")),
             mediaSession: StubURLProtocol.session(), now: { rig.clock.instant }, notificationCenter: NotificationCenter(),
             notifications: FakeNotifications(), marker: .temporary())
@@ -1170,7 +1173,8 @@ struct AppModelTests {
             makeServerProof: { _, _ in { _ in log.proven } }, immichPing: { _ in true })
         return AppModel(
             vault: rig.vault, config: rig.config, storeDirectory: rig.directory,
-            makeAPI: { url, _ in log.append(url); return api }, endpoints: endpoints,
+            makeAPI: { url, _ in log.append(url); return api }, makeKeyringServer: { _, _ in api },
+            endpoints: endpoints,
             now: { rig.clock.instant }, notificationCenter: NotificationCenter(),
             notifications: FakeNotifications(), marker: .temporary())
     }
@@ -1305,7 +1309,8 @@ struct AppModelTests {
     private func countingModel(_ rig: Rig, api: CountingAPI, wall: WallClock) -> AppModel {
         AppModel(
             vault: rig.vault, config: rig.config, storeDirectory: rig.directory, makeAPI: { _, _ in api },
-            now: { rig.clock.instant }, biometryLockedOut: { false }, currentDate: { wall.now },
+            makeKeyringServer: { _, _ in InMemoryJournalAPI() }, now: { rig.clock.instant },
+            biometryLockedOut: { false }, currentDate: { wall.now },
             notificationCenter: NotificationCenter(),
             notifications: FakeNotifications(), marker: .temporary())
     }

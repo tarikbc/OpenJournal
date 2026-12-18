@@ -30,6 +30,8 @@ struct JournalListView: View {
     @State private var deleteProblem: EntryDeletion.Outcome?
     /// The search field is open (focused, or with text).
     @State private var isSearchPresented = false
+    /// The Pair again sheet, from the "Not paired" note.
+    @State private var repair: RepairModel?
 
     init(model: AppModel) {
         self.model = model
@@ -60,6 +62,9 @@ struct JournalListView: View {
             }
             .sheet(isPresented: $showsSettings, onDismiss: showHabitRoute) {
                 SettingsView(model: model)
+            }
+            .sheet(item: $repair, onDismiss: showHabitRoute) { repair in
+                RepairView(model: repair)
             }
             .sheet(
                 item: $todayPhotos,
@@ -179,6 +184,12 @@ struct JournalListView: View {
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 8)
                         .accessibilityIdentifier("syncNote")
+                    if note == .unpaired {
+                        Button("Pair again") { repair = model.makeRepairModel() }
+                            .font(.subheadline.weight(.semibold))
+                            .padding(.horizontal, 8)
+                            .accessibilityIdentifier("pairAgainButton")
+                    }
                 }
                 // Conflict copies of the last sync, entries that do not open.
                 ForEach(notices.timelineLines, id: \.self) { line in
@@ -292,7 +303,8 @@ struct JournalListView: View {
 
     /// Shows the app's `habitRoute` once no sheet is up or still closing (else it waits for that sheet's `onDismiss`).
     private func showHabitRoute() {
-        guard let route = model.habitRoute, !showsSettings, todayPhotos == nil, editorSheet.canOpen else { return }
+        guard let route = model.habitRoute, !showsSettings, repair == nil, todayPhotos == nil, editorSheet.canOpen
+        else { return }
         model.clearRoute()
         switch route {
         case .newEntry(let day): newEntry(on: day)

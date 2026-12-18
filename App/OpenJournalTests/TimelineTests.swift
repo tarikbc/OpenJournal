@@ -316,7 +316,7 @@ struct TimelineTests {
         let api = InMemoryJournalAPI()
         let model = AppModel(
             vault: vault, config: config, storeDirectory: folder.url, makeAPI: { _, _ in api },
-            notifications: FakeNotifications(), marker: .temporary())
+            makeKeyringServer: { _, _ in api }, notifications: FakeNotifications(), marker: .temporary())
         await model.unlock()
         await model.syncTask?.value
         let repository = try #require(model.repository)
@@ -384,7 +384,7 @@ struct TimelineTests {
         let api = InMemoryJournalAPI()
         let model = AppModel(
             vault: vault, config: config, storeDirectory: folder.url, makeAPI: { _, _ in api },
-            notifications: FakeNotifications(), marker: .temporary())
+            makeKeyringServer: { _, _ in api }, notifications: FakeNotifications(), marker: .temporary())
         await model.unlock()
         model.mapSnapshots.store(TestPictures.image(), for: key)
         #expect(model.mapSnapshots.cached(key) != nil)
