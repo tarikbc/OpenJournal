@@ -91,6 +91,21 @@ func (s *Store) DeviceForToken(token string, now time.Time) (Device, error) {
 	return d, nil
 }
 
+// TokenHashForDevice returns the stored token hash of an active device, for the server proof.
+// An unknown or revoked device gives ErrNotFound.
+func (s *Store) TokenHashForDevice(id string) ([]byte, error) {
+	var hash []byte
+	var revoked sql.NullInt64
+	err := s.db.QueryRow(`SELECT token_hash, revoked_at FROM devices WHERE id = ?`, id).Scan(&hash, &revoked)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && revoked.Valid) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return hash, nil
+}
+
 // ListDevices returns all devices, oldest first.
 func (s *Store) ListDevices() ([]Device, error) {
 	rows, err := s.db.Query(`SELECT id, name, created_at, last_seen_at, revoked_at FROM devices ORDER BY created_at, id`)

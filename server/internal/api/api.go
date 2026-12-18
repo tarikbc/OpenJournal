@@ -22,17 +22,19 @@ var uuidRe = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4
 func validID(id string) bool { return uuidRe.MatchString(id) }
 
 type server struct {
-	pairMu  sync.Mutex // serializes pair attempts so the lockout cannot be raced
-	store   *store.Store
-	version string
+	pairMu     sync.Mutex // serializes pair attempts so the lockout cannot be raced
+	store      *store.Store
+	version    string
+	proofLimit *rateLimiter
 }
 
 // New returns the HTTP handler for the OpenJournal API.
 func New(st *store.Store, version string) http.Handler {
-	s := &server{store: st, version: version}
+	s := &server{store: st, version: version, proofLimit: newRateLimiter(proofLimitPerMinute, time.Minute)}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/health", s.health)
 	mux.HandleFunc("POST /v1/pair", s.pair)
+	mux.HandleFunc("POST /v1/proof", s.proof)
 	mux.HandleFunc("GET /v1/keyring", s.getKeyring)
 	mux.HandleFunc("PUT /v1/keyring", s.putKeyring)
 	mux.HandleFunc("PUT /v1/entries/{id}", s.putEntry)
@@ -67,11 +69,12 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, v any) bool {
 	return true
 }
 
-// auth requires a valid device token on every /v1/ path except health and pair.
+// auth requires a valid device token on every /v1/ path except health, pair and proof.
 func (s *server) auth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
-		open := (r.Method == http.MethodGet && p == "/v1/health") || (r.Method == http.MethodPost && p == "/v1/pair")
+		open := (r.Method == http.MethodGet && p == "/v1/health") ||
+			(r.Method == http.MethodPost && (p == "/v1/pair" || p == "/v1/proof"))
 		if open || !strings.HasPrefix(p, "/v1/") {
 			next.ServeHTTP(w, r)
 			return
