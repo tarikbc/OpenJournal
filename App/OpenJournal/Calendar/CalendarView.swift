@@ -6,7 +6,8 @@ import SwiftUI
 /// timeline, the newest month comes first, so the calendar opens on the current month with no scrolling.
 ///
 /// A filled day is a disc in the accent color (with the count when it has two or more entries); a day to fill has a
-/// ring; today has an accent ring until it has an entry. A tap opens the day (`CalendarModel.route(for:)`).
+/// ring; today has an accent ring until it has an entry. A tap opens the day (`CalendarModel.route(for:)`). The Stats
+/// button in the top bar opens the Stats page.
 struct CalendarView: View {
     let model: CalendarModel
     /// Opens a tapped day.
@@ -41,6 +42,13 @@ struct CalendarView: View {
         .background(Color(.systemGroupedBackground))
         .navigationTitle("Calendar")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                NavigationLink(value: TimelineRoute.stats) { Image(systemName: "chart.bar.xaxis") }
+                    .accessibilityLabel("Stats")
+                    .accessibilityIdentifier("statsButton")
+            }
+        }
         .onAppear { model.refreshToday() }
     }
 }
@@ -75,8 +83,8 @@ struct CalendarStatsHeader: View {
     }
 }
 
-/// One number of the header.
-private struct StatTile: View {
+/// One number of the calendar's header and of the Stats page.
+struct StatTile: View {
     let title: String
     let value: String
     var detail: String?

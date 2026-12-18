@@ -659,6 +659,39 @@ struct AppModelTests {
         #expect(positions.state == .idle)
     }
 
+    /// Stats live while the journal is open, with the calendar's habit start: the lock empties the model, also for a
+    /// page that still holds it, and drops it.
+    @Test func lockDropsStats() async throws {
+        let rig = try Rig()
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .current
+        let now = calendar.date(from: DateComponents(year: 2026, month: 12, day: 18, hour: 21)) ?? Date()
+        let model = rig.model(currentDate: { now })
+        #expect(model.stats == nil)
+        await model.unlock()
+        await model.syncTask?.value
+        let repository = try #require(model.repository)
+        let saved = try await repository.save(draft("Snow"), original: nil)
+        model.calendar?.habitStart = "2026-12-01"
+        let stats = try #require(model.stats)
+        await stats.refresh()
+        guard case .ready(let counted) = stats.state else {
+            Issue.record("expected stats, got \(stats.state)")
+            return
+        }
+        #expect(counted.content.entryCount == 1)
+        #expect(counted.consistency.start == CalendarDay("2026-12-01"))
+        #expect(counted.today == CalendarDay("2026-12-18"))
+        #expect(stats.entry(saved.id)?.body == "Snow")
+
+        model.lockNow()
+        #expect(model.stats == nil)
+        #expect(stats.state == .idle)
+        #expect(stats.entry(saved.id) == nil)
+        await stats.refresh()
+        #expect(stats.state == .idle)
+    }
+
     /// A new Immich key: the store read with the old key is emptied, and a new one reads with the new key.
     @Test func newImmichKeyReplacesPhotoPositions() async throws {
         let rig = try Rig()

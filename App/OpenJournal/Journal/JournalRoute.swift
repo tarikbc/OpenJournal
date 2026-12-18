@@ -34,6 +34,8 @@ enum TimelineRoute: Hashable {
     case daysToFill
     /// Every entry on one map (G2); a focus opens on a place with its entries.
     case places(PlacesFocus?)
+    /// The Stats page (G4), from the calendar.
+    case stats
 }
 
 /// Where the Places page opens: a region around `center`, with the sheet of `entryIDs` open.

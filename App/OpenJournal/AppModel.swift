@@ -120,6 +120,8 @@ final class AppModel {
     /// Where the journal's Immich photos were taken (the maps), read through the media layer. Made at unlock; the lock
     /// clears it and drops it.
     private(set) var photoPositions: PhotoPositions?
+    /// The Stats page's numbers, in memory only. Made at unlock; the lock clears it and drops it.
+    private(set) var stats: StatsModel?
     /// The iPhone's local notifications (a fake in tests).
     @ObservationIgnored let notifications: any NotificationScheduling
     /// The plain day marker that the bedtime check reads. The lock never deletes it.
@@ -355,6 +357,8 @@ final class AppModel {
                 config: config, center: notifications, marker: marker, now: currentDate,
                 onChange: { [weak self] in self?.entriesChanged() })
             search = SearchModel(repository: repository)
+            stats = StatsModel(
+                repository: repository, habitStart: { [weak self] in self?.calendar?.habitStart }, now: currentDate)
             photoPositions = PhotoPositions(source: media?.endpoint)
             screen = .journal
             observeEntries(of: repository)
@@ -426,6 +430,9 @@ final class AppModel {
         // The search's query, results and index go too, also from a view that still holds the model.
         search?.clear()
         search = nil
+        // The stats go too, also from a page that still holds the model.
+        stats?.clear()
+        stats = nil
         // The photo points go too, also from a page that still holds the store.
         photoPositions?.clear()
         photoPositions = nil
