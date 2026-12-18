@@ -51,7 +51,7 @@ struct SetupView: View {
         } action: {
             guard let url = Self.url(from: serverURL) else { return flow.rejectAddress() }
             let home = HomeAddressInput(serverHomeURL)
-            if home == .invalid { return flow.rejectHomeAddress() }
+            if case .invalid(let error) = home { return flow.rejectHomeAddress(error) }
             let code = inviteCode
             await flow.connectServer(url: url, homeURL: home.url, inviteCode: code, deviceName: UIDevice.current.name)
             inviteCode = ""
@@ -73,7 +73,7 @@ struct SetupView: View {
         } action: {
             guard let url = Self.url(from: immichURL) else { return flow.rejectAddress() }
             let home = HomeAddressInput(immichHomeURL)
-            if home == .invalid { return flow.rejectHomeAddress() }
+            if case .invalid(let error) = home { return flow.rejectHomeAddress(error) }
             let key = immichKey
             await flow.connectImmich(url: url, homeURL: home.url, apiKey: key)
             immichKey = ""

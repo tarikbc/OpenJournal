@@ -463,7 +463,7 @@ struct AppModelTests {
         // The iPhone left home: the next proof fails. Within five minutes only a network change makes the app ask.
         log.proven = false
         let before = model.syncTask
-        await model.networkChanged()
+        model.networkChanged()
         let sync = try #require(model.syncTask)
         #expect(sync != before)
         await sync.value
@@ -471,11 +471,33 @@ struct AppModelTests {
 
         // Locked: the choice is dropped, but no sync starts.
         model.lockNow()
+        #expect(await model.serverSelector?.lastChoice == away)
         let count = log.urls.count
         let locked = model.syncTask
-        await model.networkChanged()
+        model.networkChanged()
+        #expect(await model.serverSelector?.lastChoice == nil)
         #expect(model.syncTask == locked)
         #expect(log.urls.count == count)
+    }
+
+    @Test func becomingActiveProvesAgain() async throws {
+        var rig = try Rig()
+        rig.config.serverHomeURL = home
+        rig.config.deviceId = "0123456789abcdef0123456789abcdef"
+        let log = AddressLog()
+        let model = homeModel(rig, log: log)
+        await model.unlock()
+        await model.syncTask?.value
+        #expect(log.urls.last == home)
+        // A short trip to the background keeps the journal open, but the iPhone may be on another network now.
+        log.proven = false
+        model.scenePhase(.background)
+        rig.clock.advance(5)
+        model.scenePhase(.active)
+        #expect(model.screen == .journal)
+        #expect(await model.serverSelector?.lastChoice == nil)
+        await model.refresh()
+        #expect(log.urls.last == away)
     }
 
     @Test func addressesSheetShowsTheStoredAddresses() async throws {

@@ -715,9 +715,14 @@ struct SetupFlowTests {
         #expect(h.server.urls.isEmpty)
         #expect(try h.vault.secret(.deviceToken) == nil)
         #expect(h.config.serverHomeURL == nil)
-        // Text that is not an address at all.
-        h.flow.rejectHomeAddress()
+        // Text with no scheme, and text that is not an address at all.
+        h.flow.rejectHomeAddress(.needsScheme)
+        #expect(h.flow.errorMessage == "Start the address with http://")
+        h.flow.rejectHomeAddress(.notLocal)
         #expect(h.flow.errorMessage == HomeAddress.refusedMessage)
+        await h.flow.connectServer(
+            url: serverURL, homeURL: URL(string: "ftp://journal.local")!, inviteCode: "X", deviceName: "d")
+        #expect(h.flow.errorMessage == "Start the address with http://")
 
         await h.flow.connectServer(url: serverURL, homeURL: URL(string: "http://192.168.1.20:8097")!, inviteCode: "X", deviceName: "d")
         #expect(h.flow.step == .immich)
@@ -727,6 +732,16 @@ struct SetupFlowTests {
         #expect(h.immichURLs.urls.isEmpty)
         #expect(try h.vault.secret(.immichAPIKey) == nil)
         #expect(h.config.immichHomeURL == nil)
+    }
+
+    @Test func homeAddressIsStoredLowercase() async throws {
+        let h = make()
+        defer { h.cleanUp() }
+        await h.flow.connectServer(
+            url: serverURL, homeURL: URL(string: "HTTP://Journal.LOCAL.:8097")!, inviteCode: "ABCD-1234", deviceName: "d")
+        #expect(h.flow.step == .immich)
+        #expect(h.config.serverHomeURL == serverHome)
+        #expect(h.server.urls == [serverURL, serverHome])
     }
 
     @Test func noHomeAddressNeverProbes() async throws {

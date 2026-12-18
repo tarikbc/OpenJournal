@@ -36,7 +36,9 @@ struct AddressesModelTests {
     private let serverAway = URL(string: "https://journal.example.com")!
     private let immichAway = URL(string: "https://photos.example.com")!
 
-    private func make(serverHome: URL? = nil, immichHome: URL? = nil) -> Rig {
+    private func make(
+        serverHome: URL? = nil, immichHome: URL? = nil, serverAwayCheck: (@Sendable (URL) async -> Bool)? = nil
+    ) -> Rig {
         let suite = "AddressesModelTests-\(UUID().uuidString)"
         var config = AppConfig(defaults: UserDefaults(suiteName: suite)!)
         config.serverURL = serverAway
@@ -51,7 +53,7 @@ struct AddressesModelTests {
             away: serverAway, home: serverHome, deviceId: "0123456789abcdef0123456789abcdef", token: "t")
         let immich = endpoints.immichSelector(away: immichAway, home: immichHome, server: server)
         let checks = AddressesModel.Checks(
-            serverAway: { answers.ask($0); return true },
+            serverAway: serverAwayCheck ?? { answers.ask($0); return true },
             serverHome: { answers.ask($0); return answers.proven },
             immich: { answers.ask($0); return answers.immichAnswers })
         let model = AddressesModel(config: config, server: server, immich: immich, checks: checks)
@@ -75,7 +77,7 @@ struct AddressesModelTests {
         rig.model.immichHome = "not an address"
         #expect(await rig.model.save() == .invalid)
         #expect(rig.model.errors[.serverHome] == "Use a home address on your local network (for example a .local name).")
-        #expect(rig.model.errors[.immichHome] == HomeAddress.refusedMessage)
+        #expect(rig.model.errors[.immichHome] == "Start the address with http://")
         #expect(rig.config.serverHomeURL == nil)
         #expect(rig.config.immichHomeURL == nil)
         #expect(await rig.server.home == nil)
@@ -157,6 +159,48 @@ struct AddressesModelTests {
         #expect(rig.model.immichHostNote == nil)
     }
 
+    @Test func homeAddressInput() {
+        #expect(HomeAddressInput("  ") == .empty)
+        #expect(HomeAddressInput("homeserver.local:8097") == .invalid(.needsScheme))
+        #expect(HomeAddressError.needsScheme.message == "Start the address with http://")
+        #expect(HomeAddressInput("ftp://journal.local").validated == .failure(.needsScheme))
+        #expect(HomeAddressInput("http://journal.example.com").validated == .failure(.notLocal))
+        #expect(HomeAddressError.notLocal.message == HomeAddress.refusedMessage)
+        #expect(
+            HomeAddressInput(" HTTP://HomeServer.LOCAL.:8097 ").validated
+                == .success(URL(string: "http://homeserver.local:8097")))
+    }
+
+    @Test func savesHomeAddressesLowercase() async {
+        let rig = make()
+        defer { rig.cleanUp() }
+        rig.model.serverHome = "homeserver.local:8097"
+        #expect(await rig.model.save() == .invalid)
+        #expect(rig.model.errors[.serverHome] == "Start the address with http://")
+        rig.model.serverHome = "http://Journal.LOCAL:8097"
+        #expect(await rig.model.save() == .saved)
+        #expect(rig.config.serverHomeURL == URL(string: "http://journal.local:8097"))
+        #expect(await rig.server.home == URL(string: "http://journal.local:8097"))
+    }
+
+    /// Tests answer out of order: a slow, older test never shows its result over a newer one.
+    @Test func olderTestResultNeverWins() async throws {
+        let held = HeldChecks(answers: [true, false])
+        let rig = make(serverAwayCheck: { _ in await held.check() })
+        defer { rig.cleanUp() }
+        let model = rig.model
+        let first = Task { await model.test(.serverAway) }
+        try await held.waitForCalls(1)
+        let second = Task { await model.test(.serverAway) }
+        try await held.waitForCalls(2)
+        await held.release(0)
+        await first.value
+        #expect(model.checks[.serverAway] == .testing)
+        await held.release(1)
+        await second.value
+        #expect(model.checks[.serverAway] == .unreachable)
+    }
+
     @Test func testButtons() async {
         let rig = make()
         defer { rig.cleanUp() }
@@ -186,5 +230,29 @@ struct AddressesModelTests {
         await rig.model.test(.immichAway)
         #expect(rig.model.checks[.immichAway] == .connected)
         #expect(rig.answers.asked.last == immichAway)
+    }
+}
+
+/// Checks that wait until the test releases them, each with its own answer.
+private actor HeldChecks {
+    private let answers: [Bool]
+    private var waiting: [Int: CheckedContinuation<Bool, Never>] = [:]
+    private var calls = 0
+
+    init(answers: [Bool]) { self.answers = answers }
+
+    func check() async -> Bool {
+        let index = calls
+        calls += 1
+        return await withCheckedContinuation { waiting[index] = $0 }
+    }
+
+    func release(_ index: Int) {
+        waiting.removeValue(forKey: index)?.resume(returning: answers[index])
+    }
+
+    /// `calls` counts a check once its continuation is stored (both happen in one actor turn).
+    func waitForCalls(_ count: Int) async throws {
+        for _ in 0..<1000 where calls < count { try await Task.sleep(for: .milliseconds(2)) }
     }
 }

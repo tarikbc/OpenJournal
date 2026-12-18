@@ -42,6 +42,8 @@ final class AppModel {
     @ObservationIgnored private(set) var serverSelector: EndpointSelector?
     @ObservationIgnored private(set) var immichSelector: EndpointSelector?
     @ObservationIgnored private var networkMonitor: NetworkMonitor?
+    /// Advanced on every network change and every return from the background: a home choice from before is dropped.
+    @ObservationIgnored let network: NetworkGeneration
     @ObservationIgnored private var store: LocalStore?
     @ObservationIgnored private var engine: SyncEngine?
     @ObservationIgnored private var wasBackgrounded = false
@@ -56,6 +58,7 @@ final class AppModel {
         storeDirectory: URL = AppModel.defaultStoreDirectory,
         makeAPI: @escaping @Sendable (URL, String) -> any JournalAPI = { OpenJournalClient(baseURL: $0, token: $1) },
         endpoints: EndpointFactory = EndpointFactory(),
+        network: NetworkGeneration = NetworkGeneration(),
         now: @escaping () -> ContinuousClock.Instant = { ContinuousClock.now },
         notificationCenter: NotificationCenter = .default
     ) {
@@ -64,6 +67,7 @@ final class AppModel {
         self.storeDirectory = storeDirectory
         self.makeAPI = makeAPI
         self.endpoints = endpoints
+        self.network = network
         self.lock = AppLock(vault: vault, now: now)
         lock.lockAfter = Self.clampedLockAfter(config.lockAfter)
         route()
@@ -186,6 +190,8 @@ final class AppModel {
             wasBackgrounded = true
             lock.didEnterBackground()
         case .active:
+            // The iPhone may be on another network now: no home choice from before the background is used.
+            if wasBackgrounded { network.advance() }
             lock.willEnterForeground()
             if lock.state == .locked, screen == .journal { lockNow() }
             if wasBackgrounded {
@@ -253,19 +259,24 @@ final class AppModel {
 
     // MARK: Network
 
-    /// Watches the network path (Wi-Fi joined or left, VPN up or down) for the life of the app.
+    /// Watches the network path (Wi-Fi joined or left, VPN up or down) for the life of the app. Each change drops the
+    /// home choices at once; the sync waits until the path settles.
     func startNetworkMonitor() {
         guard networkMonitor == nil else { return }
-        networkMonitor = NetworkMonitor { [weak self] in
-            Task { await self?.networkChanged() }
+        networkMonitor = NetworkMonitor(generation: network) { [weak self] in
+            self?.networkSettled()
         }
     }
 
-    /// The network changed: the home addresses must prove themselves again. An open journal syncs at once, on the
+    /// The network changed: the home addresses must prove themselves again, and an open journal syncs on the
     /// address that fits the new network.
-    func networkChanged() async {
-        await serverSelector?.invalidate()
-        await immichSelector?.invalidate()
+    func networkChanged() {
+        network.advance()
+        networkSettled()
+    }
+
+    /// After a network change: an open journal syncs (the next pick proves the home address again).
+    func networkSettled() {
         guard repository != nil, lock.state == .unlocked else { return }
         startSync()
     }
@@ -289,7 +300,7 @@ final class AppModel {
             throw KeyVaultError.notFound
         }
         let server = endpoints.serverSelector(
-            away: url, home: config.serverHomeURL, deviceId: config.deviceId, token: token)
+            away: url, home: config.serverHomeURL, deviceId: config.deviceId, token: token, network: network)
         serverSelector = server
         if let immichURL = config.immichURL {
             immichSelector = endpoints.immichSelector(away: immichURL, home: config.immichHomeURL, server: server)

@@ -132,7 +132,8 @@ final class SetupFlow {
         guard begin() else { return }
         defer { isWorking = false }
         guard Self.isAllowed(url) else { return fail("Use an https:// address.") }
-        if let homeURL, !HomeAddress.isAllowed(homeURL) { return fail(HomeAddress.refusedMessage) }
+        let homeURL = homeURL.map(HomeAddress.normalized)
+        if let homeURL, let error = HomeAddressError.check(homeURL) { return fail(error.message) }
         let code = inviteCode.trimmingCharacters(in: .whitespacesAndNewlines)
         do {
             // An invite works once. After a failed keyring read the retry must not pair again.
@@ -169,9 +170,9 @@ final class SetupFlow {
         errorMessage = "Use an https:// address."
     }
 
-    /// The home address field holds text that is not a URL.
-    func rejectHomeAddress() {
-        errorMessage = HomeAddress.refusedMessage
+    /// The home address field holds text that cannot be a home address.
+    func rejectHomeAddress(_ error: HomeAddressError) {
+        errorMessage = error.message
     }
 
     // MARK: Immich
@@ -182,7 +183,8 @@ final class SetupFlow {
         guard begin() else { return }
         defer { isWorking = false }
         guard Self.isAllowed(url) else { return fail("Use an https:// address.") }
-        if let homeURL, !HomeAddress.isAllowed(homeURL) { return fail(HomeAddress.refusedMessage) }
+        let homeURL = homeURL.map(HomeAddress.normalized)
+        if let homeURL, let error = HomeAddressError.check(homeURL) { return fail(error.message) }
         let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         let makeImmich = self.makeImmich
         let selector: EndpointSelector

@@ -13,15 +13,20 @@ struct EndpointFactory: Sendable {
     }
     var immichPing: @Sendable (URL) async -> Bool = HealthProbe.immich()
 
-    /// Without a device id and token nothing can prove itself, so the home address is never picked.
-    func serverSelector(away: URL, home: URL?, deviceId: String?, token: String?) -> EndpointSelector {
+    /// Without a device id and token nothing can prove itself, so the home address is never picked. With `network`,
+    /// a choice made on one network is never used on the next.
+    func serverSelector(
+        away: URL, home: URL?, deviceId: String?, token: String?, network: NetworkGeneration? = nil
+    ) -> EndpointSelector {
+        let home = home.map(HomeAddress.normalized)
         guard let deviceId, !deviceId.isEmpty, let token, !token.isEmpty else {
-            return EndpointSelector(away: away, home: home, probe: { _ in false })
+            return EndpointSelector(away: away, home: home, probe: { _ in false }, network: network)
         }
-        return EndpointSelector(away: away, home: home, probe: makeServerProof(deviceId, token))
+        return EndpointSelector(away: away, home: home, probe: makeServerProof(deviceId, token), network: network)
     }
 
+    /// Immich's home choice follows the server's network and never outlives the server's proof.
     func immichSelector(away: URL, home: URL?, server: EndpointSelector) -> EndpointSelector {
-        EndpointSelector(away: away, home: home, probe: HealthProbe.immichOnProvenServer(server, ping: immichPing))
+        EndpointSelector.immich(away: away, home: home.map(HomeAddress.normalized), server: server, ping: immichPing)
     }
 }

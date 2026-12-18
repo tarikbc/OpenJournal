@@ -66,6 +66,8 @@ final class AddressesModel: Identifiable {
     @ObservationIgnored private let server: EndpointSelector
     @ObservationIgnored private let immich: EndpointSelector?
     @ObservationIgnored private let tests: Checks
+    /// The latest test run of each field. A run that is not the latest drops its result.
+    @ObservationIgnored private var testRuns: [Field: Int] = [:]
 
     init(config: AppConfig, server: EndpointSelector, immich: EndpointSelector?, checks: Checks) {
         self.config = config
@@ -106,10 +108,11 @@ final class AddressesModel: Identifiable {
             guard let home = validatedHome(field), let home else { return }
             url = home
         }
+        let run = nextRun(field)
         checks[field] = .testing
         let answered = await check(field, url)
-        // The field may have changed while the test ran.
-        guard checks[field] == .testing else { return }
+        // A newer test, or an edit of the field, came after this one: its result is out of date.
+        guard testRuns[field] == run else { return }
         checks[field] = answered ? .connected : .unreachable
     }
 
@@ -162,8 +165,15 @@ final class AddressesModel: Identifiable {
     }
 
     private func edited(_ field: Field) {
+        _ = nextRun(field)
         errors[field] = nil
         checks[field] = nil
         note = nil
+    }
+
+    private func nextRun(_ field: Field) -> Int {
+        let run = (testRuns[field] ?? 0) + 1
+        testRuns[field] = run
+        return run
     }
 }
