@@ -28,6 +28,7 @@ private func throwawayBuilder(_ rig: ImportRig) -> EntryBuilder {
         #expect(report.entries.allSatisfy { $0.outcome == .created })
         #expect(await rig.server.calls.isEmpty)
         #expect(await uploader.calls.isEmpty)
+        #expect(await uploader.checks.isEmpty)
         // It writes nothing: no state file, no report (the caller saves the report).
         #expect(try FileManager.default.contentsOfDirectory(atPath: rig.out.path).sorted() == before)
         #expect(try ImportState.load(out: rig.out) == nil)

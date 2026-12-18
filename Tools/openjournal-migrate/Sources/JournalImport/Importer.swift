@@ -135,7 +135,7 @@ public struct Importer: Sendable {
         let file = resolved.entry.sourceFile
         let record = state.record(for: file).flatMap { $0.id == id ? $0 : nil }
 
-        var built = try builder.build(resolved, uploaded: state.immichUploads)
+        var built = try builder.build(resolved, uploaded: state.immichUploads, inTrash: state.trashedKeys)
         var hash = try ImportHash.of(built.entry)
         var step = Self.step(copy: copy, record: record, hash: hash)
 
@@ -143,8 +143,9 @@ public struct Importer: Sendable {
             uploader == nil
             ? [] : UploadQueue.pending(resolved, uploaded: state.immichUploads, exportRoot: builder.exportRoot)
         if let uploader, !pending.isEmpty {
-            // The entry gains links. A server copy equal to the entry without them is the
-            // import's version (also when the state was lost): it is updated.
+            // The entry gains links (a duplicate in the trash is looked up again, not uploaded:
+            // it gains a link once the user restored it). A server copy equal to the entry
+            // without them is the import's version (also when the state was lost): it is updated.
             if case .adopt(let revision) = step { step = Self.update(revision) }
             if case .skip(let skipped) = step { return EntryResult(outcome: skipped, built: built) }
             // The size first, with stand-in ids as long as Immich ids: the media of an entry that
@@ -156,11 +157,21 @@ public struct Importer: Sendable {
                 return EntryResult(outcome: .tooLarge, built: built)
             }
             for upload in pending {
-                let createdAt = builder.uploadDate(for: upload.asset, day: resolved.day)
-                state.immichUploads[upload.key] = try await uploader.upload(file: upload.file, createdAt: createdAt)
+                if let trashed = state.trashedDuplicates[upload.key] {
+                    // Read only: still in the trash (or gone) → no change, no upload.
+                    guard try await uploader.isLive(assetId: trashed) else { continue }
+                    state.trashedDuplicates[upload.key] = nil
+                    state.immichUploads[upload.key] = trashed
+                } else {
+                    let createdAt = builder.uploadDate(for: upload.asset, day: resolved.day)
+                    switch try await uploader.upload(file: upload.file, createdAt: createdAt) {
+                    case .asset(let immichId): state.immichUploads[upload.key] = immichId
+                    case .inTrash(let immichId): state.trashedDuplicates[upload.key] = immichId
+                    }
+                }
                 try state.save(out: out)
             }
-            built = try builder.build(resolved, uploaded: state.immichUploads)
+            built = try builder.build(resolved, uploaded: state.immichUploads, inTrash: state.trashedKeys)
             hash = try ImportHash.of(built.entry)
             // Immich can answer an upload with an asset the entry already links (a duplicate).
             if case .entry(let serverHash, let revision)? = copy, serverHash == hash {
@@ -305,7 +316,8 @@ public struct Importer: Sendable {
 }
 
 /// The media of an entry to upload: `.upload` assets without a recorded Immich id whose export
-/// file exists. (An asset without a file stays `notInImmich`.)
+/// file exists. (An asset without a file stays `notInImmich`.) It includes the assets recorded as
+/// a duplicate in the trash: the importer looks those up instead of uploading them.
 enum UploadQueue {
     struct Upload {
         let key: String

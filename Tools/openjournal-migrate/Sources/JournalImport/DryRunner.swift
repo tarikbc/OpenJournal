@@ -9,9 +9,12 @@ import OpenJournalCore
 ///
 /// Every entry is built with the state's recorded uploads (as a commit run does) and, with
 /// `uploadUnmatched`, a stand-in id for each asset still to upload (one per asset, so those count
-/// as `uploaded`; without it they count as `notInImmich`). Every entry is sealed with a throwaway
-/// key to check its size. Outcomes: over the size limit → `tooLarge`; no record → `created`; the
-/// record's hash equals → `unchanged`; else `updated`. The builder's ids may come from any key:
+/// as `uploaded`; without it they count as `notInImmich`). An asset the state records as a
+/// duplicate in the Immich trash gets no stand-in: it counts as `duplicateInTrash`, its last known
+/// state (a commit run with an uploader looks it up and links it if the user restored it). Every
+/// entry is sealed with a throwaway key to check its size. Outcomes: over the size limit →
+/// `tooLarge`; no record → `created`; the record's hash equals → `unchanged`; else `updated`. The
+/// builder's ids may come from any key:
 /// `ImportHash` does not depend on them. Two entries that give one id throw
 /// `ImporterError.duplicateEntryIds`, as in a commit run.
 public enum DryRunner {
@@ -23,16 +26,18 @@ public enum DryRunner {
         _ = try Importer.entryIds(plan, builder.ids)
         let key = JournalKey.generate()
         var uploaded = state?.immichUploads ?? [:]
+        let inTrash = state?.trashedKeys ?? []
         var placeholders = 0
         var tally = ReportTally(mode: .dryRun, plan: plan)
         for resolved in plan.entries {
             if uploadUnmatched {
-                for upload in UploadQueue.pending(resolved, uploaded: uploaded, exportRoot: builder.exportRoot) {
+                for upload in UploadQueue.pending(resolved, uploaded: uploaded, exportRoot: builder.exportRoot)
+                where !inTrash.contains(upload.key) {
                     placeholders += 1
                     uploaded[upload.key] = UploadQueue.placeholder(placeholders)
                 }
             }
-            let built = try builder.build(resolved, uploaded: uploaded)
+            let built = try builder.build(resolved, uploaded: uploaded, inTrash: inTrash)
             let hash = try ImportHash.of(built.entry)
             let blob = try EntryCipher.seal(.entry(built.entry), id: built.entry.id, revision: 1, key: key)
             let outcome: EntryOutcome

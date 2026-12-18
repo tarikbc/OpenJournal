@@ -66,8 +66,11 @@ public struct EntryBuilder: Sendable {
     }
 
     /// Builds the entry. `uploaded` maps `AssetRef.key` to the Immich id of an uploaded asset.
-    /// Throws `EntryBuildError` only.
-    public func build(_ resolved: ResolvedEntry, uploaded: [String: String]) throws -> BuiltEntry {
+    /// `inTrash` holds the keys of assets whose upload got a duplicate in the Immich trash: not
+    /// linked, they are noted `duplicateInTrash` (not `notInImmich`). Throws `EntryBuildError` only.
+    public func build(
+        _ resolved: ResolvedEntry, uploaded: [String: String], inTrash: Set<String> = []
+    ) throws -> BuiltEntry {
         let file = resolved.entry.sourceFile
         guard let html = try? Data(contentsOf: exportRoot.appendingPathComponent(file)) else {
             throw EntryBuildError.entryFileUnreadable
@@ -90,10 +93,11 @@ public struct EntryBuilder: Sendable {
                 if !parts.link(immichId, type) { parts.note(asset, .duplicateLink) }
             case .upload(let type):
                 carries(asset)
-                if let immichId = uploaded[AssetRef(entryFile: file, assetId: asset.id).key] {
+                let key = AssetRef(entryFile: file, assetId: asset.id).key
+                if let immichId = uploaded[key] {
                     parts.note(asset, parts.link(immichId, type) ? .uploaded : .duplicateLink)
                 } else {
-                    parts.note(asset, .notInImmich)
+                    parts.note(asset, inTrash.contains(key) ? .duplicateInTrash : .notInImmich)
                 }
             case .attachment:
                 carries(asset)

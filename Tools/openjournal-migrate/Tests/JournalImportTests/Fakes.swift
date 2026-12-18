@@ -180,7 +180,8 @@ actor FakeImportServer: ImportServer {
     }
 }
 
-/// Records each upload and answers `im-up-<file base name>`, or throws `failure`.
+/// Records each upload and answers `im-up-<file base name>`, or throws `failure`. Every looked-up
+/// asset is live.
 actor FakeUploader: MediaUploading {
     struct Upload: Equatable {
         let file: URL
@@ -188,14 +189,20 @@ actor FakeUploader: MediaUploading {
     }
 
     private(set) var calls: [Upload] = []
+    private(set) var checks: [String] = []
     private let failure: (any Error)?
 
     init(failure: (any Error)? = nil) { self.failure = failure }
 
-    func upload(file: URL, createdAt: Date) async throws -> String {
+    func upload(file: URL, createdAt: Date) async throws -> UploadedMedia {
         calls.append(Upload(file: file, createdAt: createdAt))
         if let failure { throw failure }
-        return "im-up-" + file.deletingPathExtension().lastPathComponent
+        return .asset("im-up-" + file.deletingPathExtension().lastPathComponent)
+    }
+
+    func isLive(assetId: String) async throws -> Bool {
+        checks.append(assetId)
+        return true
     }
 
     /// The base names of the uploaded files, in order.

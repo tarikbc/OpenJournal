@@ -137,7 +137,9 @@ public struct ImportReport: Codable, Equatable, Sendable, CustomStringConvertibl
             let reasons = ReportReason.allCases.filter { n($0.rawValue) > 0 }
             if !reasons.isEmpty {
                 lines.append("Items not carried in full:")
-                for reason in reasons { lines.append("  \(reason.rawValue): \(n(reason.rawValue))") }
+                for reason in reasons {
+                    lines.append("  \(reason.rawValue): \(n(reason.rawValue))\(Self.note(reason))")
+                }
             }
             if n(CountKey.searchPicksUnchecked) > 0 {
                 lines.append("Picks from \"Show more from Immich\" not checked: \(n(CountKey.searchPicksUnchecked))")
@@ -160,6 +162,10 @@ public struct ImportReport: Codable, Equatable, Sendable, CustomStringConvertibl
             counts[problem.kind, default: 0] += 1
         }
         return order.map { "  \($0.rawValue): \(counts[$0] ?? 0)" }
+    }
+
+    private static func note(_ reason: ReportReason) -> String {
+        reason == .duplicateInTrash ? " (in the Immich trash: restore them there, then run the import again)" : ""
     }
 
     private static func note(_ outcome: EntryOutcome) -> String {

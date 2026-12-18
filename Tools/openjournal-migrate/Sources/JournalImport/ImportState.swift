@@ -30,6 +30,9 @@ public struct ImportState: Codable, Equatable, Sendable, CustomStringConvertible
     public var entries: [String: Record]
     /// `AssetRef.key` → the Immich id of an asset the import uploaded.
     public var immichUploads: [String: String]
+    /// `AssetRef.key` → the Immich id of a duplicate in the Immich trash that an upload got. Not
+    /// linked; a rerun looks it up instead of uploading again. A key is never in both maps.
+    public var trashedDuplicates: [String: String]
 
     /// One stored entry: its id, the revision the import stored or adopted, and the
     /// `ImportHash` of that version.
@@ -66,13 +69,18 @@ public struct ImportState: Codable, Equatable, Sendable, CustomStringConvertible
     }
 
     public init(
-        server: String, feedId: String? = nil, entries: [String: Record] = [:], immichUploads: [String: String] = [:]
+        server: String, feedId: String? = nil, entries: [String: Record] = [:], immichUploads: [String: String] = [:],
+        trashedDuplicates: [String: String] = [:]
     ) {
         self.server = server
         self.feedId = feedId
         self.entries = entries
         self.immichUploads = immichUploads
+        self.trashedDuplicates = trashedDuplicates
     }
+
+    /// The keys of `trashedDuplicates`.
+    var trashedKeys: Set<String> { Set(trashedDuplicates.keys) }
 
     /// The record of the entry file (looked up by its NFC form).
     public func record(for entryFile: String) -> Record? { entries[ImportIDs.nfc(entryFile)] }
@@ -106,7 +114,7 @@ public struct ImportState: Codable, Equatable, Sendable, CustomStringConvertible
         try PrivateFile.write(data, to: Self.file(out: out))
     }
 
-    private enum Keys: String, CodingKey { case schema, server, feedId, entries, immichUploads }
+    private enum Keys: String, CodingKey { case schema, server, feedId, entries, immichUploads, trashedDuplicates }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
@@ -117,6 +125,8 @@ public struct ImportState: Codable, Equatable, Sendable, CustomStringConvertible
         feedId = try c.decodeIfPresent(String.self, forKey: .feedId)
         entries = try c.decode([String: Record].self, forKey: .entries)
         immichUploads = try c.decode([String: String].self, forKey: .immichUploads)
+        // Absent in a state file from before the field: none.
+        trashedDuplicates = try c.decodeIfPresent([String: String].self, forKey: .trashedDuplicates) ?? [:]
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -126,9 +136,12 @@ public struct ImportState: Codable, Equatable, Sendable, CustomStringConvertible
         try c.encode(feedId, forKey: .feedId)
         try c.encode(entries, forKey: .entries)
         try c.encode(immichUploads, forKey: .immichUploads)
+        try c.encode(trashedDuplicates, forKey: .trashedDuplicates)
     }
 
-    public var description: String { "ImportState(entries: \(entries.count), uploads: \(immichUploads.count))" }
+    public var description: String {
+        "ImportState(entries: \(entries.count), uploads: \(immichUploads.count), inTrash: \(trashedDuplicates.count))"
+    }
     public var debugDescription: String { description }
     public var customMirror: Mirror { Mirror(self, children: []) }
 }

@@ -34,6 +34,10 @@ public enum ReportReason: String, Codable, Sendable, CaseIterable {
     case notInImmich
     /// Uploaded to Immich by the import, then linked.
     case uploaded
+    /// Immich answered the upload with a duplicate that is in its trash (or gone): imported
+    /// without a link, and not restored. Restore it in Immich, then run the import again (with
+    /// `--upload-unmatched`) to link it.
+    case duplicateInTrash
     /// Left out by an `omit` choice.
     case omitted
     /// A second link to an Immich asset the entry already has: left out.

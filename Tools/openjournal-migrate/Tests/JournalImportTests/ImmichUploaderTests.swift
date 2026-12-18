@@ -137,10 +137,17 @@ private struct UploadForm {
     }
 }
 
-/// A fake Immich library: an upload of bytes it already has gets `duplicate` and the existing id.
+/// A fake Immich library. An upload of bytes it already has (also in its trash) gets `duplicate`
+/// and the existing id, as Immich 3.4.3 answers. `GET /api/assets/{id}` answers the asset with
+/// its `isTrashed`, or 404. Any other request is answered 500: the tests check that there is none.
 private final class FakeLibrary: @unchecked Sendable {
+    private struct Asset {
+        let bytes: Data
+        var trashed: Bool
+    }
+
     private let lock = NSLock()
-    private var assets: [Data: String] = [:]
+    private var assets: [String: Asset] = [:]
     /// Store the next upload, then drop the connection before the answer.
     private var dropNextAnswer = false
 
@@ -148,14 +155,45 @@ private final class FakeLibrary: @unchecked Sendable {
 
     func dropAnswerOnce() { lock.withLock { dropNextAnswer = true } }
 
+    /// Adds an asset with `bytes` (as the user's own upload from before) and returns its id.
+    func add(_ bytes: Data, trashed: Bool = false) -> String {
+        let id = UUID().uuidString.lowercased()
+        lock.withLock { assets[id] = Asset(bytes: bytes, trashed: trashed) }
+        return id
+    }
+
+    func isTrashed(_ id: String) -> Bool? { lock.withLock { assets[id]?.trashed } }
+
+    /// The user restores the asset from the trash in Immich.
+    func restore(_ id: String) { lock.withLock { assets[id]?.trashed = false } }
+
+    /// The user empties the trash: the asset is gone.
+    func purge(_ id: String) { lock.withLock { _ = assets.removeValue(forKey: id) } }
+
     func handle(_ request: SeenRequest) -> UploadReply {
+        let path = request.url.path
+        if request.method == "POST", path == "/api/assets" { return upload(request) }
+        if request.method == "GET", path.hasPrefix("/api/assets/") {
+            let id = String(path.dropFirst("/api/assets/".count))
+            guard let asset = lock.withLock({ assets[id] }) else {
+                return UploadReply(status: 404, body: #"{"message":"Not found"}"#)
+            }
+            return UploadReply(
+                status: 200,
+                body: #"{"id":"\#(id)","type":"IMAGE","localDateTime":"2026-03-02T22:10:00.000Z","#
+                    + #""fileCreatedAt":"2026-03-02T22:10:00.000Z","checksum":"c","isTrashed":\#(asset.trashed)}"#)
+        }
+        return UploadReply(status: 500, body: "{}")
+    }
+
+    private func upload(_ request: SeenRequest) -> UploadReply {
         guard let form = try? UploadForm(request), let file = form.file else {
             return UploadReply(status: 400, body: "{}")
         }
         return lock.withLock {
-            if let id = assets[file] { return .duplicate(id) }
+            if let id = assets.first(where: { $0.value.bytes == file })?.key { return .duplicate(id) }
             let id = UUID().uuidString.lowercased()
-            assets[file] = id
+            assets[id] = Asset(bytes: file, trashed: false)
             if dropNextAnswer {
                 dropNextAnswer = false
                 return UploadReply(status: 0, body: "", failure: .networkConnectionLost)
@@ -163,6 +201,11 @@ private final class FakeLibrary: @unchecked Sendable {
             return .created(id)
         }
     }
+}
+
+/// The requests the stub host saw, as `METHOD path` lines.
+private func requestLines(_ host: String) -> [String] {
+    UploadStub.requests(host).map { "\($0.method) \($0.url.path)" }
 }
 
 /// An export-like media file: a UUID name in a scratch folder.
@@ -184,21 +227,66 @@ private let createdAt = ISO8601DateFormatter().date(from: "2026-03-02T22:10:00Z"
 
 // MARK: Tests
 
+private let e1 = ImportFixtures.entry1
+private let e2 = ImportFixtures.entry2
+private let e3 = ImportFixtures.entry3
+private let p4 = AssetRef(entryFile: ImportFixtures.entry2, assetId: "P4").key
+
+/// The bytes of the fixture's P4 photo (the one `.upload` asset of the plan).
+private func p4Bytes(_ rig: ImportRig) throws -> Data {
+    try Data(contentsOf: rig.builder.exportRoot.appendingPathComponent("Resources/P4.jpeg"))
+}
+
 @Suite struct ImmichUploaderTests {
     @Test func uploaderReturnsIdForCreatedAndDuplicate() async throws {
         let file = try ExportFile()
         defer { file.remove() }
         let created = "0f0e0d0c-0b0a-4908-8706-050403020100"
-        let existing = "1a2b3c4d-5e6f-4071-8293-a4b5c6d7e8f9"
         let (host, client) = UploadStub.client { _ in .created(created) }
-        let uploader = ImmichMediaUploader(client: client)
-        #expect(try await uploader.upload(file: file.url, createdAt: createdAt) == created)
-
-        let (otherHost, otherClient) = UploadStub.client { _ in .duplicate(existing) }
         #expect(
-            try await ImmichMediaUploader(client: otherClient).upload(file: file.url, createdAt: createdAt) == existing)
-        #expect(UploadStub.requests(host).count == 1)
-        #expect(UploadStub.requests(otherHost).count == 1)
+            try await ImmichMediaUploader(client: client).upload(file: file.url, createdAt: createdAt)
+                == .asset(created))
+        #expect(requestLines(host) == ["POST /api/assets"])  // a new asset is not looked up
+
+        let library = FakeLibrary()
+        let existing = library.add(try Data(contentsOf: file.url))
+        let (otherHost, otherClient) = UploadStub.client { library.handle($0) }
+        #expect(
+            try await ImmichMediaUploader(client: otherClient).upload(file: file.url, createdAt: createdAt)
+                == .asset(existing))
+        #expect(requestLines(otherHost) == ["POST /api/assets", "GET /api/assets/\(existing)"])
+        #expect(library.count == 1)
+    }
+
+    /// A duplicate in the trash, or one Immich does not find, is not linked.
+    @Test func uploaderChecksDuplicateIsLive() async throws {
+        let file = try ExportFile()
+        defer { file.remove() }
+        let library = FakeLibrary()
+        let trashed = library.add(try Data(contentsOf: file.url), trashed: true)
+        let (host, client) = UploadStub.client { library.handle($0) }
+        let uploader = ImmichMediaUploader(client: client)
+        #expect(try await uploader.upload(file: file.url, createdAt: createdAt) == .inTrash(trashed))
+        #expect(try await uploader.isLive(assetId: trashed) == false)
+        library.restore(trashed)
+        #expect(try await uploader.isLive(assetId: trashed) == true)
+        library.purge(trashed)
+        #expect(try await uploader.isLive(assetId: trashed) == false)
+        #expect(library.isTrashed(trashed) == nil)
+        #expect(
+            requestLines(host) == [
+                "POST /api/assets", "GET /api/assets/\(trashed)", "GET /api/assets/\(trashed)",
+                "GET /api/assets/\(trashed)", "GET /api/assets/\(trashed)",
+            ])
+
+        // Immich answers a duplicate it then does not find.
+        let gone = "1a2b3c4d-5e6f-4071-8293-a4b5c6d7e8f9"
+        let (_, goneClient) = UploadStub.client { request in
+            request.method == "POST" ? .duplicate(gone) : UploadReply(status: 404, body: "{}")
+        }
+        #expect(
+            try await ImmichMediaUploader(client: goneClient).upload(file: file.url, createdAt: createdAt)
+                == .inTrash(gone))
     }
 
     @Test func uploaderSendsExportFileName() async throws {
@@ -235,6 +323,15 @@ private let createdAt = ISO8601DateFormatter().date(from: "2026-03-02T22:10:00Z"
         await #expect(throws: ImmichError.forbidden) {
             _ = try await ImmichMediaUploader(client: client).upload(file: file.url, createdAt: createdAt)
         }
+        // A key without asset.read cannot check a duplicate: the run stops.
+        let library = FakeLibrary()
+        _ = library.add(try Data(contentsOf: file.url))
+        let (_, readClient) = UploadStub.client { request in
+            request.method == "GET" ? UploadReply(status: 403, body: "{}") : library.handle(request)
+        }
+        await #expect(throws: ImmichError.forbidden) {
+            _ = try await ImmichMediaUploader(client: readClient).upload(file: file.url, createdAt: createdAt)
+        }
     }
 
     /// Review focus 5: an upload whose answer is lost (Immich stored the file) and a rerun.
@@ -247,26 +344,157 @@ private let createdAt = ISO8601DateFormatter().date(from: "2026-03-02T22:10:00Z"
         library.dropAnswerOnce()
         let (host, client) = UploadStub.client { library.handle($0) }
         let uploader = ImmichMediaUploader(client: client)
-        let e2 = ImportFixtures.entry2
-        let p4 = AssetRef(entryFile: e2, assetId: "P4").key
 
         await #expect(throws: URLError.self) { try await rig.commit(uploader: uploader) }
-        #expect(UploadStub.requests(host).count == 1)
+        #expect(requestLines(host) == ["POST /api/assets"])
         #expect(library.count == 1)
         #expect(try rig.savedState()?.immichUploads[p4] == nil)
         #expect(try await rig.serverEntry(e2) == nil)
 
         let report = try await rig.commit(uploader: uploader)
-        #expect(UploadStub.requests(host).count == 2)
-        #expect(library.count == 1)
         let linked = try #require(try rig.savedState()?.immichUploads[p4])
+        #expect(requestLines(host) == ["POST /api/assets", "POST /api/assets", "GET /api/assets/\(linked)"])
+        #expect(library.count == 1)
         #expect(outcomes(report)[e2] == .created)
-        #expect(immichIds(of: try await rig.serverEntry(e2)).contains(linked))
-        let forms = try UploadStub.requests(host).map(UploadForm.init)
+        #expect(immichIds(of: try await rig.serverEntry(e2)) == ["im-p2b", linked])
+        let forms = try UploadStub.requests(host).filter { $0.method == "POST" }.map(UploadForm.init)
         #expect(forms.map { $0.fields["filename"] } == ["P4.jpeg", "P4.jpeg"])
 
         let rerun = try await rig.commit(uploader: uploader)
-        #expect(UploadStub.requests(host).count == 2)
+        #expect(UploadStub.requests(host).count == 3)
         #expect(outcomes(rerun)[e2] == .unchanged)
+    }
+
+    /// Ruling on a duplicate in the Immich trash: not linked, not restored, reported; the entry is
+    /// stored without it, and the state keeps the id so a rerun looks it up instead of uploading.
+    @Test func duplicateOfTrashedAssetIsReported() async throws {
+        let rig = try await ImportRig.make()
+        defer { rig.f.remove() }
+        let library = FakeLibrary()
+        let trashed = library.add(try p4Bytes(rig), trashed: true)
+        let (host, client) = UploadStub.client { library.handle($0) }
+
+        let report = try await rig.commit(uploader: ImmichMediaUploader(client: client))
+
+        #expect(outcomes(report) == [e1: .created, e2: .created, e3: .created])
+        #expect(immichIds(of: try await rig.serverEntry(e2)) == ["im-p2b"])
+        #expect(
+            report.items.contains(ReportItem(entryFile: e2, assetId: "P4", kind: "photo", reason: .duplicateInTrash)))
+        #expect(!report.items.contains { $0.assetId == "P4" && $0.reason != .duplicateInTrash })
+        #expect(report.count(.duplicateInTrash) == 1)
+        #expect(report.count(.notInImmich) == 0)
+        #expect(report.count(.uploaded) == 0)
+        let state = try #require(try rig.savedState())
+        #expect(state.immichUploads.isEmpty)
+        #expect(state.trashedDuplicates == [p4: trashed])
+        // One upload and one read: no restore and no other write.
+        #expect(requestLines(host) == ["POST /api/assets", "GET /api/assets/\(trashed)"])
+        #expect(library.isTrashed(trashed) == true)
+        #expect(library.count == 1)
+        #expect(
+            report.summary.contains(
+                "  duplicateInTrash: 1 (in the Immich trash: restore them there, then run the import again)"))
+    }
+
+    @Test func rerunAfterRestoreLinksIt() async throws {
+        let rig = try await ImportRig.make()
+        defer { rig.f.remove() }
+        let library = FakeLibrary()
+        let trashed = library.add(try p4Bytes(rig), trashed: true)
+        let (host, client) = UploadStub.client { library.handle($0) }
+        let uploader = ImmichMediaUploader(client: client)
+        _ = try await rig.commit(uploader: uploader)
+
+        // Still in the trash: a lookup, no upload, nothing sent.
+        let still = try await rig.commit(uploader: uploader)
+        #expect(outcomes(still) == [e1: .unchanged, e2: .unchanged, e3: .unchanged])
+        #expect(still.count(.duplicateInTrash) == 1)
+        #expect(requestLines(host).dropFirst(2) == ["GET /api/assets/\(trashed)"])
+        #expect(await rig.server.entries[rig.id(e2)]?.revision == 1)
+
+        // The user restores it in Immich: the rerun links it (an update), with no upload.
+        library.restore(trashed)
+        let restored = try await rig.commit(uploader: uploader)
+        #expect(outcomes(restored) == [e1: .unchanged, e2: .updated, e3: .unchanged])
+        #expect(immichIds(of: try await rig.serverEntry(e2)) == ["im-p2b", trashed])
+        #expect(await rig.server.entries[rig.id(e2)]?.revision == 2)
+        #expect(restored.items.contains(ReportItem(entryFile: e2, assetId: "P4", kind: "photo", reason: .uploaded)))
+        #expect(restored.count(.duplicateInTrash) == 0)
+        let state = try #require(try rig.savedState())
+        #expect(state.immichUploads == [p4: trashed])
+        #expect(state.trashedDuplicates.isEmpty)
+        #expect(requestLines(host).dropFirst(3) == ["GET /api/assets/\(trashed)"])
+
+        // Linked now: no more Immich calls.
+        let after = try await rig.commit(uploader: uploader)
+        #expect(outcomes(after)[e2] == .unchanged)
+        #expect(UploadStub.requests(host).count == 4)
+        #expect(requestLines(host).allSatisfy { $0 == "POST /api/assets" || $0.hasPrefix("GET /api/assets/") })
+        #expect(library.count == 1)
+    }
+
+    /// An asset deleted from the trash for good is never uploaded again (the user deleted it).
+    @Test func purgedDuplicateIsNotUploadedAgain() async throws {
+        let rig = try await ImportRig.make()
+        defer { rig.f.remove() }
+        let library = FakeLibrary()
+        let trashed = library.add(try p4Bytes(rig), trashed: true)
+        let (host, client) = UploadStub.client { library.handle($0) }
+        let uploader = ImmichMediaUploader(client: client)
+        _ = try await rig.commit(uploader: uploader)
+        library.purge(trashed)
+
+        let report = try await rig.commit(uploader: uploader)
+        #expect(outcomes(report)[e2] == .unchanged)
+        #expect(report.count(.duplicateInTrash) == 1)
+        #expect(requestLines(host) == ["POST /api/assets", "GET /api/assets/\(trashed)", "GET /api/assets/\(trashed)"])
+        #expect(library.count == 0)
+        #expect(try rig.savedState()?.trashedDuplicates == [p4: trashed])
+    }
+
+    /// Without an uploader (no Immich call) and in the dry run, the recorded duplicate in the trash
+    /// is reported as such, and the dry run gives it no stand-in upload.
+    @Test func trashedDuplicateIsReportedWithoutLookup() async throws {
+        let rig = try await ImportRig.make()
+        defer { rig.f.remove() }
+        let library = FakeLibrary()
+        _ = library.add(try p4Bytes(rig), trashed: true)
+        let (host, client) = UploadStub.client { library.handle($0) }
+        _ = try await rig.commit(uploader: ImmichMediaUploader(client: client))
+        let state = try #require(try rig.savedState())
+
+        let plain = try await rig.commit()
+        #expect(outcomes(plain)[e2] == .unchanged)
+        #expect(plain.count(.duplicateInTrash) == 1)
+        #expect(plain.count(.notInImmich) == 0)
+        #expect(UploadStub.requests(host).count == 2)
+
+        let fake = FakeUploader()
+        for uploadUnmatched in [false, true] {
+            let dry = try DryRunner.run(
+                rig.plan, builder: rig.builder, state: state, uploadUnmatched: uploadUnmatched, uploader: fake)
+            #expect(outcomes(dry)[e2] == .unchanged, "\(uploadUnmatched)")
+            #expect(dry.count(.duplicateInTrash) == 1, "\(uploadUnmatched)")
+            #expect(dry.count(.uploaded) == 0, "\(uploadUnmatched)")
+        }
+        #expect(await fake.calls.isEmpty)
+        #expect(await fake.checks.isEmpty)
+    }
+
+    @Test func stateKeepsTrashedDuplicates() throws {
+        let out = FileManager.default.temporaryDirectory.appendingPathComponent("oj-state-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: out) }
+        let state = ImportState(
+            server: "https://journal.test", feedId: "ff", immichUploads: ["a": "im-a"], trashedDuplicates: ["b": "im-b"]
+        )
+        try state.save(out: out)
+        #expect(try ImportState.load(out: out) == state)
+        #expect(String(describing: state) == "ImportState(entries: 0, uploads: 1, inTrash: 1)")
+
+        // A state file from before this field: no duplicates in the trash.
+        let older = #"{"entries":{},"feedId":null,"immichUploads":{},"schema":1,"server":"https://journal.test"}"#
+        try Data(older.utf8).write(to: ImportState.file(out: out))
+        #expect(try ImportState.load(out: out)?.trashedDuplicates == [:])
     }
 }
