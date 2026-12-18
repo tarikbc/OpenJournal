@@ -152,6 +152,10 @@ asked again. The old `decisions.json` is kept as `decisions-<date>-<time>.json`.
 
 ## Day fixes
 
+The day of an entry is the date in its page header (`Friday, 20 June 2025`), which is the date
+Apple Journal shows. The file name day (when it was written) is the fallback when the header is
+missing or unreadable.
+
 The day of a photo is its day in Immich (`localDateTime`, the photo's own time zone). An
 entry's photo day is the day most of its photos were taken; photos that are not linked use
 their export capture time in the time zone of the entry's linked photos.

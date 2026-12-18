@@ -60,7 +60,7 @@ public enum ExportParser {
     static func parseEntry(
         html: Data, fileName: String, sourceFile: String, exportRoot: URL?
     ) -> (entry: ExportEntry?, issues: [ParseIssue]) {
-        guard let (day, titleFromName) = parseFileName(fileName) else {
+        guard let (fileDay, titleFromName) = parseFileName(fileName) else {
             return (nil, [ParseIssue(file: sourceFile, kind: .invalidFileName)])
         }
         let doc: XMLDocument
@@ -73,12 +73,27 @@ public enum ExportParser {
         }
 
         var issues: [ParseIssue] = []
+        var day = fileDay
         var title = titleFromName
         var assets: [ExportAsset] = []
         do {
             let htmlTitle = (try doc.nodes(forXPath: "//div[\(hasClass("title"))]").first?.stringValue ?? "")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             if !htmlTitle.isEmpty { title = htmlTitle }
+
+            if let header = try doc.nodes(forXPath: "//div[\(hasClass("pageHeader"))]").first {
+                let text = (header.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if let headerDay = parseHeaderDate(text) {
+                    day = headerDay
+                    if let a = dayFormatter.date(from: headerDay), let b = dayFormatter.date(from: fileDay),
+                        abs(a.timeIntervalSince(b)) > 2 * 86_400 + 1
+                    {
+                        issues.append(ParseIssue(file: sourceFile, kind: .headerDateFar, detail: fileDay))
+                    }
+                } else {
+                    issues.append(ParseIssue(file: sourceFile, kind: .headerDateUnreadable))
+                }
+            }
 
             let item = hasClass("gridItem")
             let grid = hasClass("assetGrid")
@@ -113,7 +128,7 @@ public enum ExportParser {
             issues.append(ParseIssue(file: sourceFile, kind: .invalidHTML, detail: "\(error)"))
             return (nil, issues)
         }
-        return (ExportEntry(sourceFile: sourceFile, day: day, title: title, assets: assets), issues)
+        return (ExportEntry(sourceFile: sourceFile, day: day, fileDay: fileDay, title: title, assets: assets), issues)
     }
 
     // MARK: - Helpers
@@ -149,6 +164,25 @@ public enum ExportParser {
         f.dateFormat = "yyyy-MM-dd"
         return f
     }()
+
+    private static let headerFormatters: [DateFormatter] = ["EEEE, d MMMM yyyy", "EEEE, MMMM d, yyyy"].map {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone(identifier: "UTC")
+        f.isLenient = false
+        f.dateFormat = $0
+        return f
+    }
+
+    /// `yyyy-MM-dd` for a header such as `Friday, 20 June 2025`; nil when it is not a full English date.
+    private static func parseHeaderDate(_ text: String) -> String? {
+        let clean = text.replacingOccurrences(of: "\u{00A0}", with: " ")
+            .split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        for f in headerFormatters {
+            if let d = f.date(from: clean) { return dayFormatter.string(from: d) }
+        }
+        return nil
+    }
 
     /// Day and, for titled entries, the title from the file name. Nil when the day is invalid.
     private static func parseFileName(_ fileName: String) -> (day: String, title: String?)? {

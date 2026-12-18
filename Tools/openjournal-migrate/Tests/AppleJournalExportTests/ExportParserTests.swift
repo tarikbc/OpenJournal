@@ -39,6 +39,12 @@ private func makeExport(entries: [String: String], resources: [String: String] =
     return root
 }
 
+private func headerEntry(_ header: String, file: String) -> (entry: ExportEntry?, issues: [ParseIssue]) {
+    ExportParser.parseEntry(
+        html: Data(#"<html><body><div class="pageContainer"><div class="pageHeader">\#(header)</div></div></body></html>"#.utf8),
+        fileName: file, sourceFile: "Entries/\(file)", exportRoot: nil)
+}
+
 private func photoBody(id: String, file: String) -> String {
     #"<div class="assetGrid"><div class="gridItem assetType_photo" id="\#(id)"><img class="asset_image" src="../Resources/\#(file)"></div></div>"#
 }
@@ -49,6 +55,39 @@ private func photoBody(id: String, file: String) -> String {
         #expect(e.day == "2026-05-14")
         #expect(e.title == "Evening walk")
         #expect(e.sourceFile == "Entries/2026-05-14_Evening_walk.html")
+    }
+
+    @Test func headerDateWins() throws {
+        let r = headerEntry("Friday, 20 June 2025", file: "2025-06-21_X.html")
+        #expect(r.entry?.day == "2025-06-20")
+        #expect(r.entry?.fileDay == "2025-06-21")
+        #expect(r.issues.isEmpty)
+        let us = headerEntry("Friday, June 20, 2025", file: "2025-06-21.html")
+        #expect(us.entry?.day == "2025-06-20")
+    }
+
+    @Test func missingHeaderUsesFileName() throws {
+        let r = ExportParser.parseEntry(
+            html: Data("<html><body><div class=\"title\">T</div></body></html>".utf8),
+            fileName: "2025-06-21.html", sourceFile: "Entries/2025-06-21.html", exportRoot: nil)
+        #expect(r.entry?.day == "2025-06-21")
+        #expect(r.entry?.fileDay == "2025-06-21")
+        #expect(r.issues.isEmpty)
+    }
+
+    @Test func unreadableHeaderIsReported() throws {
+        let r = headerEntry("Sometime last summer", file: "2025-06-21.html")
+        #expect(r.entry?.day == "2025-06-21")
+        #expect(r.issues.map(\.kind) == [.headerDateUnreadable])
+    }
+
+    @Test func farHeaderIsReported() throws {
+        let r = headerEntry("Monday, 16 June 2025", file: "2025-06-21.html")
+        #expect(r.entry?.day == "2025-06-16")
+        #expect(r.issues.map(\.kind) == [.headerDateFar])
+        #expect(r.issues.first?.detail == "2025-06-21")
+        // Exactly 2 days is not far.
+        #expect(headerEntry("Thursday, 19 June 2025", file: "2025-06-21.html").issues.isEmpty)
     }
 
     @Test func untitledPortugueseWeekday() throws {
@@ -245,7 +284,7 @@ private func photoBody(id: String, file: String) -> String {
     @Test func emptyAssetGridIsIgnored() throws {
         let e = ExportParser.parseEntry(
             html: Data(
-                #"<html><body><p class="p1"><span class="s1"><div class="pageContainer"><div class="pageHeader">x</div><div class="assetGrid"></div><div class="title">T</div></div></span></p></body></html>"#
+                #"<html><body><p class="p1"><span class="s1"><div class="pageContainer"><div class="pageHeader">Friday, 2 January 2026</div><div class="assetGrid"></div><div class="title">T</div></div></span></p></body></html>"#
                     .utf8),
             fileName: "2026-01-02.html", sourceFile: "Entries/2026-01-02.html", exportRoot: nil)
         #expect(e.entry?.assets.isEmpty == true)
@@ -323,5 +362,7 @@ private func photoBody(id: String, file: String) -> String {
         print("REAL issues per kind: \(issues.sorted { $0.key < $1.key })")
         #expect(issues["invalidFileName"] == nil)
         #expect(issues["invalidHTML"] == nil)
+        let differing = result.entries.filter { $0.day != $0.fileDay }.count
+        print("REAL header day differs from file name day: \(differing) of \(result.entries.count)")
     }
 }
