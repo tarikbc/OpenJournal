@@ -31,7 +31,12 @@ gets the next day, so one day has two entries and the day before has none. See "
 
 Maps, workout routes, contacts and other non-photo items are listed but not matched.
 
+When the matches and the day fixes are decided, the `import` command stores the journal on your
+OpenJournal server (see "Import").
+
 ## Safety
+
+These rules are for `match` and `review`; `import` has its own (see "Import").
 
 - **Immich is only read.** The tool runs day searches (`POST /api/search/metadata`) and
   downloads thumbnails and, in `review`, previews (`GET /api/assets/<id>/thumbnail`). It never
@@ -175,6 +180,180 @@ their export capture time in the time zone of the entry's linked photos.
 
 A day fix is a proposal: the entry moves only when you choose it.
 
+## Import
+
+`import` turns the export into OpenJournal entries, with the choices of `review`, and stores
+them on your OpenJournal server. It runs in two steps: a **dry run** (the default), which sends
+nothing and shows what would happen, and a **commit run** (`--commit`), which stores the entries.
+
+### The procedure
+
+1. **Decide the open items.** Run `review` until it says nothing is left, or decide to import
+   the open items without a link (add `--allow-undecided`; each one is listed in the report).
+2. **Dry run.** It contacts no OpenJournal server and sends nothing to Immich:
+
+   ```sh
+   IMMICH_API_KEY="$(security find-generic-password -s immich-api-key -w)" \
+     Tools/openjournal-migrate/.build/release/openjournal-migrate import --out ~/JournalMatch
+   ```
+
+   It prints counts only and writes `import-report.json` in the out folder: the outcome of
+   every entry and a line for each item it cannot carry in full. Read the counts. If the import
+   cannot run, it says why (for example items still to decide, or a `decisions.json` made for
+   another `matches.json`) and what to do; it then contacts nothing.
+   `IMMICH_API_KEY` is needed only when you picked photos with "Show more from Immich": the
+   import checks that each one is still in Immich (`GET /api/assets/<id>`, read only).
+3. **Set up the journal in the app first** (the app makes the journal key and shows the recovery
+   key). Then make an invite on the server: `openjournal invite` (in the server container).
+4. **Commit.** The same command, plus `--commit`, the server address and the invite:
+
+   ```sh
+   IMMICH_API_KEY="$(security find-generic-password -s immich-api-key -w)" \
+     Tools/openjournal-migrate/.build/release/openjournal-migrate import --out ~/JournalMatch \
+     --commit --server https://journal.example.org --invite <code>
+   ```
+
+   Run it in Terminal: it asks for the **recovery key at a hidden prompt** (what you type does
+   not show). It tries again after a typo, at most 3 times. The first commit run pairs this Mac
+   with the server as the device **"Mac import"** and keeps the device token in the Keychain
+   (service `OpenJournal import device`), so a rerun needs no invite.
+5. **Check the journal in the app.**
+6. **Clean up.** Revoke the device on the server (`openjournal devices`, then `openjournal revoke
+   <id>`; the commit run prints the id), delete the Keychain item
+   (`security delete-generic-password -s "OpenJournal import device"`), and **delete the export
+   folder and the out folder**: the export is your whole journal in plain text and pictures, and
+   the out folder holds the titles of your entries.
+
+Options:
+
+- `--export <folder>`: the extracted export, when `run.json` has none (or another one).
+- `--time-zone <IANA id>`: the time zone of the entries (default `America/Sao_Paulo`). An entry
+  without a dated photo gets 21:00 of its day in this zone.
+- `--immich <url>`: must be the address you gave to `match`. Without it, the address in
+  `run.json` is used. The read key goes only to that address, under the same rule as `match`.
+- `--upload-unmatched`: upload to Immich the photos and videos it does not have (the "Not in
+  Immich" choices and the unmatched items), then link them. A dry run with it counts them.
+  See "Uploads".
+- `--accept-restored-server`: see "After a server restore".
+
+The command refuses any other option: no key is ever an option, and nothing secret goes in the
+command line or the environment except the read key `IMMICH_API_KEY`, as for `match`.
+
+### Safety
+
+- A dry run makes no OpenJournal call and no Immich write. Without `--commit` nothing is sent
+  anywhere; without `--commit --upload-unmatched` nothing is written to Immich (Immich is only
+  read, to check the picks from "Show more from Immich").
+- The recovery key, the journal key, the device token and the upload key are never in the
+  command line, the environment, a file or the console. The recovery key is typed at a hidden
+  prompt (the terminal only, never from a pipe). The device token lives only in the Keychain
+  (readable while the Mac is unlocked, never moved to another device). The read key comes from
+  `IMMICH_API_KEY`, as for `match`.
+- The server address must use `https://` (plain `http://` only for `localhost`, `127.0.0.1` or
+  `::1`), as `--immich`. Keys go only to the addresses they belong to.
+- `import-report.json` and `import-state.json` are written only to the out folder (folder 700,
+  files 600, each write atomic).
+
+### What a commit run does
+
+1. It checks everything it can before it contacts the server: the plan, the out folder, and
+   that the import state (`import-state.json`) belongs to this server. Any refusal comes before
+   pairing, so it never spends an invite.
+2. It pairs (first run only), reads the keyring and opens it with the recovery key. A server
+   without a keyring gives "Set up the journal in the app first." A revoked device makes it
+   delete the token from the Keychain and ask for a new invite.
+3. It reads the whole change feed once, then decides each entry:
+
+   | Outcome | When | What is sent |
+   |---|---|---|
+   | `created` | the server has no entry with its id | the entry (and its audio) |
+   | `updated` | the server copy is the import's last version and the input changed | a new revision |
+   | `unchanged` | the server copy equals what the import would store | nothing |
+   | `uploadedAgain` | the server lost an entry the import stored (for example a restore) | the entry again |
+   | `changedInApp` | the server copy was edited in the app | nothing: the app's version stays |
+   | `deletedInApp` | the entry was deleted in the app | nothing: it stays deleted |
+   | `cannotOpen` | the server copy does not open with the journal key | nothing |
+   | `conflict` | the server refused the revision, or an audio id holds another file | nothing; run again later |
+   | `tooLarge` | the sealed entry is over 1 MiB | nothing |
+
+4. It saves `import-state.json` after every upload and every entry. A rerun (after a network
+   error, Ctrl-C or a crash) continues safely: it never stores an entry twice, never uploads a
+   file twice, and never overwrites an entry you changed in the app.
+
+The report lists the items that are not carried in full:
+
+| Item | Meaning |
+|---|---|
+| `undecided` | A review item without a choice (with `--allow-undecided`): imported without a link. |
+| `notInImmich` | Not in Immich and not uploaded: imported without a link (see "Uploads"). |
+| `uploaded` | Uploaded by the import, then linked. |
+| `duplicateInTrash` | Immich has it in its trash or Locked Folder: not linked (see "Uploads"). |
+| `omitted` | Left out by your choice. |
+| `duplicateLink`, `duplicateAssetId` | A second link to one Immich asset, or a second item with one id, in one entry: left out. |
+| `mapWithoutPlaces`, `badCoordinates` | A map without a usable place. |
+| `noDetails` | A workout, activity, music, contact or mood without readable details: no extra. |
+| `unknownKind` | An item the import cannot carry (for example a link). |
+| `missingFile`, `attachmentTooLarge`, `attachmentChanged` | An audio item that is not stored. |
+
+**Do not edit imported entries in the app while an import runs.** An edit made during the run
+can come back as a conflict copy. After the run, edit freely: a rerun keeps the app's version.
+
+The console shows counts and fixed messages only: never titles, text, file names, Immich ids,
+server addresses, tokens or keys. The details are in `import-report.json`, in the out folder
+only (permissions 600).
+
+### Ids and the `source` mark
+
+Each imported entry has `source` `apple-journal:<entry file>` (for example
+`apple-journal:Entries/2026-03-02_River_walk.html`); the app shows it as Imported. Entry and
+attachment ids are not random: they are derived from the journal key and the entry file (and
+the asset id, for an attachment), with HMAC-SHA256 under a key that HKDF derives from the journal
+key (see "Imported entries" in `spec/FORMAT.md`). So the same entry always gets the same id: a
+lost `import-state.json` or a crash can never make a duplicate, and the server cannot guess an
+id from a date.
+
+Photos and videos are links to Immich (no copy). Maps become places, workouts, activities,
+music, contacts and states of mind become extras (one line of text), audio becomes an encrypted
+attachment. Every entry and attachment is encrypted on this Mac before it is sent.
+
+### Uploads
+
+`--commit --upload-unmatched` uploads the media Immich does not have, then links them. It is
+the only Immich write of the tool. The upload key needs the **`asset.upload` and `asset.read`**
+permissions (`asset.read` to check a duplicate). Give it at the hidden prompt, or keep it in the
+Keychain and name the item:
+
+```sh
+security add-generic-password -s immich-upload-key -a "$USER" -w
+... import ... --commit --server <url> --upload-unmatched --upload-key-item immich-upload-key
+```
+
+Each upload sends the export file under its own file name (a UUID), with the capture date; it
+names no device or app. Before it is sent, the file is copied into the temp folder (mode 600)
+and the copy is removed right after: keep **free space for one copy of the largest video**.
+Copies that a killed run left there are removed at the start of the next commit run.
+
+Immich answers a file it already has with that asset (a duplicate): the entry links it, and
+Immich keeps one copy. When that asset is **in the Immich trash or Locked Folder**, it is not
+linked (and not restored or moved); the report lists it as `duplicateInTrash`. Restore it from
+the trash, or move it out of the Locked Folder, then run the import again with
+`--upload-unmatched` to link it. (If you empty the trash instead, the rerun uploads the file
+again.)
+
+### After a server restore
+
+The import notes the server's feed id. If the server was restored from a backup (or reset)
+since the last commit run, a commit run stops before any write: an app that has not yet synced
+with the restored server may hold edits or deletions the server does not have, and a write now
+could bring a deleted entry back or turn an edit into a conflict copy. Open the app on **every**
+device and let it sync. **Only after every app has synced with the restored server**, run again
+with `--accept-restored-server`.
+
+### Exit codes
+
+0: done. 2: a usage problem (an option, or no terminal for the hidden prompt). 1: anything
+else, with a fixed message; a rerun is safe.
+
 ## Output
 
 In the `--out` folder:
@@ -188,6 +367,8 @@ In the `--out` folder:
 | `run.json` | The Immich server address this folder belongs to (no key), the matcher version and thresholds of the last run, and its export folder. |
 | `thumbs/` | Small pictures for `report.html`. |
 | `cache/` | Immich thumbnails and Vision feature prints, so a rerun downloads nothing twice. `cache/missing.json` lists assets whose thumbnail Immich does not have; delete it to ask again. `cache/review/` (journal photos, at most 1200 px) and `cache/preview/` (Immich previews) hold the pictures of `review`. |
+| `import-report.json` | The last `import` run: the outcome of every entry, the items it could not carry in full, and counts (mode 600). |
+| `import-state.json` | What commit runs stored: entry ids, revisions and change hashes, and the Immich ids of uploads (mode 600). Keep it until the import is done; without it a rerun compares with the server copies. |
 
 `matches.json` looks like this (values shortened):
 

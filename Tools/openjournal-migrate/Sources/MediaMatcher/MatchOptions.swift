@@ -22,7 +22,9 @@ public struct MatchOptions: Sendable {
     public static let usage = """
         Usage: openjournal-migrate match --export <folder> --immich <https url> --out <folder> [--limit <entries>]
                openjournal-migrate review --out <folder> [--export <folder>] [--immich <url>] [--no-open]
+               openjournal-migrate import --out <folder> [--commit --server <url> [--invite <code>]] [...]
         The Immich API key comes from the IMMICH_API_KEY environment variable.
+        Run openjournal-migrate import --help for the options of import.
         """
 
     public static func parse(_ arguments: [String], environment: [String: String]) throws -> MatchOptions {
@@ -112,7 +114,7 @@ public struct MatchOptions: Sendable {
     }
 
     /// `scheme://host[:port][/path]`, lower-case host, without a trailing `/` or `/api`.
-    static func serverKey(_ url: URL) -> String {
+    public static func serverKey(_ url: URL) -> String {
         var path = url.path
         while path.hasSuffix("/") { path.removeLast() }
         if path.hasSuffix("/api") { path.removeLast(4) }

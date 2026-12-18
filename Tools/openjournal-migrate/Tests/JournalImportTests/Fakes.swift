@@ -90,7 +90,11 @@ actor FakeImportServer: ImportServer {
 
     // MARK: ImportServer
 
+    /// The `pair` calls as `code|deviceName`, in order (also the refused ones).
+    private(set) var pairings: [String] = []
+
     func pair(code: String, deviceName: String) async throws -> PairResult {
+        pairings.append("\(code)|\(deviceName)")
         try check(.pair, .pair)
         let json = #"{"deviceId":"0123456789abcdef0123456789abcdef","token":"fake-token"}"#
         return try JSONDecoder().decode(PairResult.self, from: Data(json.utf8))
@@ -207,4 +211,39 @@ actor FakeUploader: MediaUploading {
 
     /// The base names of the uploaded files, in order.
     var names: [String] { calls.map { $0.file.deletingPathExtension().lastPathComponent } }
+}
+
+/// The Keychain in memory: generic passwords by service and account. `account == nil` reads the
+/// first item of the service (in the order written).
+final class MemorySecretStore: SecretStore, @unchecked Sendable {
+    private let lock = NSLock()
+    private var items: [(service: String, account: String, value: String)] = []
+    /// What was deleted, as `service|account`.
+    private var deletions: [String] = []
+
+    init(_ items: [(service: String, account: String, value: String)] = []) { self.items = items }
+
+    func read(service: String, account: String?) throws -> String? {
+        lock.withLock { items.first { $0.service == service && (account == nil || $0.account == account) }?.value }
+    }
+
+    func write(_ value: String, service: String, account: String) throws {
+        lock.withLock {
+            if let index = items.firstIndex(where: { $0.service == service && $0.account == account }) {
+                items[index].value = value
+            } else {
+                items.append((service, account, value))
+            }
+        }
+    }
+
+    func delete(service: String, account: String) throws {
+        lock.withLock {
+            items.removeAll { $0.service == service && $0.account == account }
+            deletions.append("\(service)|\(account)")
+        }
+    }
+
+    var deleted: [String] { lock.withLock { deletions } }
+    var count: Int { lock.withLock { items.count } }
 }
