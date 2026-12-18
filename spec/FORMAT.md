@@ -316,7 +316,9 @@ Success: `201` with an empty body. Existing id: `409 exists`. Over 50 MiB: `413 
 Retry: attachment ids are random UUIDs, or ids that the Apple Journal import derives from the journal key, the entry
 file and the asset id (section 2, Imported entries). Either way an id names one attachment only, and the server stores
 an attachment only when the whole body arrived. So `409 exists` on a retry of an upload with the same id means that the
-attachment is already stored (for a derived id, by an earlier import run).
+attachment is already stored (for a derived id, by an earlier import run). The import still reads such an attachment
+back and compares it with the file it would store: an audio file that changed after an earlier run has the same derived
+id, the stored attachment keeps the earlier bytes, and the import then reports the entry and does not store it.
 
 ### GET /v1/attachments/{id}
 

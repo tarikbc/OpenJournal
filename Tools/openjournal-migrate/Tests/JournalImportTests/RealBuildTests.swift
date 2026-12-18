@@ -131,3 +131,37 @@ import Testing
         #expect(sealFailures == 0)
     }
 }
+
+/// The dry run over the real export's plan. Runs only with OJ_REAL_EXPORT and OJ_REAL_OUT set: temp
+/// copies of the out folder's files, a throwaway key, no state, no server or Immich call, nothing
+/// written. Prints the report's summary lines only (counts and fixed text).
+@Suite struct RealDryRunTests {
+    @Test(.enabled(if: RealInputs.isEnabled))
+    func realDryRunCounts() async {
+        guard let inputs = RealInputs.load() else { return }
+        guard
+            let plan = try? await ImportPlanner.plan(
+                export: inputs.export, matches: inputs.matches, matchesSHA: inputs.matchesSHA,
+                decisions: inputs.decisions, allowUndecided: true, lookup: nil, requireLookup: false)
+        else {
+            Issue.record("REAL plan threw")
+            return
+        }
+        let builder = EntryBuilder(
+            exportRoot: inputs.export.root, timeZone: TimeZone(identifier: "America/Sao_Paulo")!,
+            ids: ImportIDs(key: JournalKey.generate()))
+        for uploadUnmatched in [false, true] {
+            guard let report = try? DryRunner.run(plan, builder: builder, state: nil, uploadUnmatched: uploadUnmatched)
+            else {
+                Issue.record("REAL dry run threw")
+                return
+            }
+            print("REAL dry run uploadUnmatched=\(uploadUnmatched)")
+            for line in report.summary { print("REAL dry run | \(line)") }
+            #expect(report.problems.isEmpty)
+            #expect(report.count(.tooLarge) == 0)
+            #expect(report.count(.created) == plan.entries.count)
+            #expect(report.entries.count == plan.entries.count)
+        }
+    }
+}

@@ -27,7 +27,7 @@ public struct AssetRef: Codable, Hashable, Sendable {
 }
 
 /// Why the import report lists an export asset.
-public enum ReportReason: String, Codable, Sendable {
+public enum ReportReason: String, Codable, Sendable, CaseIterable {
     /// A review item without a choice: imported without a link (`--allow-undecided`).
     case undecided
     /// Not in Immich and not uploaded: imported without a link.
@@ -53,6 +53,10 @@ public enum ReportReason: String, Codable, Sendable {
     case missingFile
     /// An audio file larger than an attachment can be.
     case attachmentTooLarge
+    /// An audio file whose attachment id the server already holds with another size (an earlier
+    /// import stored another file under it; an id names one attachment only): its entry is not
+    /// sent (outcome `conflict`).
+    case attachmentChanged
 }
 
 /// One line of the import report about an export asset (or an entry, when `assetId` is nil).
