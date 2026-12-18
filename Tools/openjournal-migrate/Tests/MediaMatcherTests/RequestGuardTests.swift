@@ -112,7 +112,7 @@ private func request(_ text: String) -> HTTPRequest {
         let data = HTTPResponse(status: 200, contentType: "text/html; charset=utf-8", body: Data("<p>".utf8)).data
         let text = String(decoding: data, as: UTF8.self)
         #expect(text.hasPrefix("HTTP/1.1 200 OK\r\n"))
-        #expect(text.contains("Content-Security-Policy: default-src 'none'; img-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\r\n"))
+        #expect(text.contains("Content-Security-Policy: default-src 'none'; img-src 'self' blob:; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\r\n"))
         #expect(text.contains("Content-Length: 3\r\n") && text.contains("Cache-Control: no-store\r\n"))
         #expect(text.contains("X-Content-Type-Options: nosniff\r\n") && text.contains("Referrer-Policy: no-referrer\r\n"))
         #expect(text.contains("Connection: close\r\n") && text.hasSuffix("\r\n\r\n<p>"))

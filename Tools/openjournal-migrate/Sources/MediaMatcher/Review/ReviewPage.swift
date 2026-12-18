@@ -58,6 +58,7 @@ enum ReviewPage {
         kbd{font:600 11px ui-monospace,SFMono-Regular,Menlo,monospace;border:1px solid var(--line);border-bottom-width:2px;
         border-radius:5px;padding:1px 5px;margin-left:8px;color:var(--muted);background:transparent}
         .photo{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.55fr);gap:24px}
+        .photo.many{grid-template-columns:minmax(0,.8fr) minmax(0,2fr)}
         .mine{min-height:0;display:flex;flex-direction:column;gap:14px}
         .frame{position:relative;flex:1;min-height:0;display:flex;align-items:center;justify-content:center;padding:8px;
         background:var(--card);border-radius:16px;box-shadow:var(--shadow);overflow:hidden;user-select:none;-webkit-user-select:none}
@@ -137,7 +138,9 @@ enum ReviewPage {
           var main = document.getElementById('main');
           var zoom = document.getElementById('zoom');
           var toastNode = document.getElementById('toast');
-          var kept = {};
+          // Pictures are fetched once into memory (blob: URLs): the server sends no-store, so the
+          // browser keeps no copy on disk, and a picture fetched ahead shows at once.
+          var blobs = {};
 
           function el(tag, cls, text) {
             var n = document.createElement(tag);
@@ -152,16 +155,34 @@ enum ReviewPage {
             if (k) { f.appendChild(el('kbd', null, k)); }
             return f;
           }
+          function load(src) {
+            if (!blobs[src]) {
+              var entry = { url: null };
+              entry.promise = fetch(src, { cache: 'no-store', credentials: 'omit' }).then(function (r) {
+                if (!r.ok) { throw new Error('HTTP ' + r.status); }
+                return r.blob();
+              }).then(function (b) {
+                entry.url = URL.createObjectURL(b);
+                return entry.url;
+              });
+              entry.promise.catch(function () {});
+              blobs[src] = entry;
+            }
+            return blobs[src];
+          }
           function picture(src, alt) {
             var img = el('img');
             img.alt = alt;
             img.decoding = 'async';
             img.draggable = false;
-            img.addEventListener('error', function () {
-              var none = el('div', 'none', 'No picture');
-              if (img.parentNode) { img.parentNode.replaceChild(none, img); }
-            });
-            img.src = src;
+            function none() {
+              var n = el('div', 'none', 'No picture');
+              if (img.parentNode) { img.parentNode.replaceChild(n, img); }
+            }
+            img.addEventListener('error', none);
+            var entry = load(src);
+            if (entry.url) { img.src = entry.url; }
+            else { entry.promise.then(function (u) { img.src = u; }, function () { setTimeout(none, 0); }); }
             return img;
           }
           function journalSrc(n) { return 'img/j/' + n; }
@@ -243,7 +264,7 @@ enum ReviewPage {
           }
 
           function renderPhoto(it) {
-            var box = el('section', 'photo');
+            var box = el('section', 'photo' + (it.candidates.length >= 4 ? ' many' : ''));
             var mine = el('div', 'mine');
             var frame = el('div', 'frame');
             if (it.journal !== undefined && it.journal !== null) {
@@ -337,7 +358,7 @@ enum ReviewPage {
               c.appendChild(el('span', 'num', String(i + 1)));
               c.appendChild(e.title ? el('h3', null, e.title) : el('h3', 'untitled', 'No title'));
               c.appendChild(el('p', null, e.day + ' · ' + e.hint));
-              c.appendChild(strip(e.photos.slice(0, 4), 'Entry photo'));
+              if (e.photos.length) { c.appendChild(strip(e.photos.slice(0, 4), 'Entry photo')); }
               c.addEventListener('click', function () { decide('e' + i); });
               cards.appendChild(c);
             });
@@ -389,29 +410,30 @@ enum ReviewPage {
             document.getElementById('done').disabled = true;
           }
 
-          // Keep the pictures of the next items loading in the background.
-          function prefetch(from) {
-            var next = {};
-            for (var i = from; i < Math.min(items.length, from + 3); i++) {
-              var it = items[i];
-              var srcs = [];
-              if (it.type === 'photo') {
-                if (it.journal !== undefined && it.journal !== null) { srcs.push(journalSrc(it.journal)); }
-                it.candidates.forEach(function (n) { srcs.push(immichSrc(n)); });
-              } else if (it.type === 'move') {
-                (it.photos || []).forEach(function (n) { srcs.push(journalSrc(n)); });
-              } else {
-                it.entries.forEach(function (e) { e.photos.slice(0, 4).forEach(function (n) { srcs.push(journalSrc(n)); }); });
-              }
-              srcs.forEach(function (s) {
-                if (kept[s]) { next[s] = kept[s]; return; }
-                var img = new Image();
-                img.decoding = 'async';
-                img.src = s;
-                next[s] = img;
-              });
+          function sources(it) {
+            var srcs = [];
+            if (it.type === 'photo') {
+              if (it.journal !== undefined && it.journal !== null) { srcs.push(journalSrc(it.journal)); }
+              it.candidates.forEach(function (n) { srcs.push(immichSrc(n)); });
+            } else if (it.type === 'move') {
+              (it.photos || []).forEach(function (n) { srcs.push(journalSrc(n)); });
+            } else {
+              it.entries.forEach(function (e) { e.photos.slice(0, 4).forEach(function (n) { srcs.push(journalSrc(n)); }); });
             }
-            kept = next;
+            return srcs;
+          }
+
+          // Fetch the pictures of the next items ahead; free those far behind.
+          function prefetch(at) {
+            var keep = {};
+            for (var i = Math.max(0, at - 1); i < Math.min(items.length, at + 4); i++) {
+              sources(items[i]).forEach(function (s) { keep[s] = true; load(s); });
+            }
+            Object.keys(blobs).forEach(function (s) {
+              if (keep[s]) { return; }
+              if (blobs[s].url) { URL.revokeObjectURL(blobs[s].url); }
+              delete blobs[s];
+            });
           }
 
           function show(i) {
@@ -424,7 +446,7 @@ enum ReviewPage {
             else if (it.type === 'move') { renderMove(it); }
             else { renderWhich(it); }
             if (document.activeElement && document.activeElement.blur) { document.activeElement.blur(); }
-            prefetch(current + 1);
+            prefetch(current);
           }
 
           function firstOpen(from) {

@@ -118,11 +118,14 @@ struct ReviewCatalog: Sendable {
                 }
                 page.keep = days.count == 1 ? "Keep all on \(Days.short(days.first!))" : "Keep all on their days"
                 page.entries = w.entries.map { e in
-                    PageEntry(
-                        title: state.entry(e.entryFile)?.title, day: Days.label(e.from),
-                        photos: strip(e.entryFile),
-                        hint: state.photoDays[e.entryFile].map { "Photos from \(Days.short($0))" }
-                            ?? "No dated photos")
+                    let photos = strip(e.entryFile)
+                    let hint =
+                        photos.isEmpty
+                        ? "No photos"
+                        : state.photoDays[e.entryFile].map { "Photos from \(Days.short($0))" } ?? "No dated photos"
+                    return PageEntry(
+                        title: state.entry(e.entryFile)?.title, day: Days.label(e.from), photos: photos,
+                        hint: hint)
                 }
             }
             pages.append(page)

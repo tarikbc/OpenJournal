@@ -148,10 +148,11 @@ public struct RequestGuard: Sendable {
 
 /// A response with the review server's fixed safety headers: a strict
 /// Content-Security-Policy (nothing from the network; only this server's own script, style
-/// and pictures), no caching, no sniffing, no referrer, no framing, and no CORS headers.
+/// and pictures, and in-memory copies of them as `blob:` URLs), no caching (no private photo
+/// lands in the browser's disk cache), no sniffing, no referrer, no framing, and no CORS headers.
 public struct HTTPResponse: Sendable {
     public static let policy =
-        "default-src 'none'; img-src 'self'; script-src 'self'; style-src 'self'; "
+        "default-src 'none'; img-src 'self' blob:; script-src 'self'; style-src 'self'; "
         + "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 
     public var status: Int
