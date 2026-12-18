@@ -45,6 +45,8 @@ final class SetupFlow {
     static let vaultMessage = "Could not save the key on this iPhone. Turn on a passcode and Face ID."
     static let serverMessage = "Could not reach the server."
     static let noJournalMessage = "This server has no journal yet."
+    static let noJournalOnLockMessage =
+        "This server has no journal. Your entries stay on this iPhone; set up the server again from its backup."
 
     private(set) var step: Step
     private(set) var errorMessage: String?
@@ -70,6 +72,8 @@ final class SetupFlow {
     private let makeServer: @Sendable (URL, String?) -> SetupServer
     private let makeImmich: @Sendable (URL, String) -> ImmichProbe
     private let canKeepBiometricKey: @Sendable () -> Bool
+    /// False for a flow opened from the lock screen: a new journal would replace a working key.
+    private let allowsNewJournal: Bool
     private var hasKeyring = false
     private var pairedServerURL: URL?
     private var pending: Pending?
@@ -77,6 +81,7 @@ final class SetupFlow {
 
     init(
         start: Step = .server,
+        allowsNewJournal: Bool = true,
         vault: KeyVault,
         config: AppConfig,
         makeServer: @escaping @Sendable (URL, String?) -> SetupServer = { OpenJournalClient(baseURL: $0, token: $1) },
@@ -87,6 +92,7 @@ final class SetupFlow {
         }
     ) {
         self.step = start
+        self.allowsNewJournal = allowsNewJournal
         self.vault = vault
         self.config = config
         self.makeServer = makeServer
@@ -168,7 +174,7 @@ final class SetupFlow {
     /// Makes a journal key and a recovery key and uploads the wrapped keyring. The journal key stays in memory
     /// until `confirmRecoveryKeySaved()`. Returns nil when no recovery key can be shown.
     func createNewJournal() async -> RecoveryKey? {
-        guard case .choose(hasKeyring: false) = step, begin() else { return nil }
+        guard allowsNewJournal, case .choose(hasKeyring: false) = step, begin() else { return nil }
         defer { isWorking = false }
         guard canKeepBiometricKey() else {
             fail("Turn on a passcode and Face ID first.")
@@ -234,7 +240,7 @@ final class SetupFlow {
 
     /// After a restore found no journal on the server.
     func startNewJournalInstead() {
-        guard step == .restore else { return }
+        guard allowsNewJournal, step == .restore else { return }
         errorMessage = nil
         offersNewJournal = false
         hasKeyring = false
@@ -256,6 +262,7 @@ final class SetupFlow {
         }
         do {
             guard let keyring = try await authenticatedServer().keyring() else {
+                guard allowsNewJournal else { return fail(Self.noJournalOnLockMessage) }
                 offersNewJournal = true
                 return fail(Self.noJournalMessage)
             }

@@ -25,6 +25,7 @@
 		9A912B4AC4B49BC7F7A0D5AC /* SetupViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 07952C757B0E23038DA870A7 /* SetupViews.swift */; };
 		A097B2975643AF47F2399AF7 /* SetupFlowTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 27A57DAB83118D0204AE3D67 /* SetupFlowTests.swift */; };
 		AD647F36FD4FCB88A5D34EF4 /* LockView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B4CB5313BFB80FE2EBD050AE /* LockView.swift */; };
+		CA02A6BD95CCBC9A2ED35C7A /* EditorDraft.swift in Sources */ = {isa = PBXBuildFile; fileRef = DE671E55E63213504BF01910 /* EditorDraft.swift */; };
 		D0AF4201AE066EB3E9796293 /* AppLockTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 637587EA8C55E7D9B0713CAC /* AppLockTests.swift */; };
 		D2052EADB0E368E929B48715 /* InMemoryJournalAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = 412C53610D90D8DF3EB17262 /* InMemoryJournalAPI.swift */; };
 		D9022CBF5FFA398482FDA201 /* OpenJournalCore in Frameworks */ = {isa = PBXBuildFile; productRef = 54B8C6D693FD11D321631165 /* OpenJournalCore */; };
@@ -72,6 +73,7 @@
 		C487EB958C8C14166C4836AE /* WriteEntryUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WriteEntryUITests.swift; sourceTree = "<group>"; };
 		D3CB97E6750BB47B26A474FF /* KeyVault.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyVault.swift; sourceTree = "<group>"; };
 		D7622321C57FDB8089D09203 /* JournalListView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JournalListView.swift; sourceTree = "<group>"; };
+		DE671E55E63213504BF01910 /* EditorDraft.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorDraft.swift; sourceTree = "<group>"; };
 		FFB05F25106B395BC44135A7 /* Base.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Base.xcconfig; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -191,6 +193,7 @@
 		DF619140E583C514FC77701E /* Journal */ = {
 			isa = PBXGroup;
 			children = (
+				DE671E55E63213504BF01910 /* EditorDraft.swift */,
 				D7622321C57FDB8089D09203 /* JournalListView.swift */,
 				62BC5F9D6C5640A28376FA37 /* SimpleEditorView.swift */,
 			);
@@ -339,6 +342,7 @@
 				22DD578AE788AC07CFCFBCF3 /* AppConfig.swift in Sources */,
 				3FA7E1D007D45D71A14044DC /* AppLock.swift in Sources */,
 				87D08EDEBAF87D7CFA8A3BC4 /* AppModel.swift in Sources */,
+				CA02A6BD95CCBC9A2ED35C7A /* EditorDraft.swift in Sources */,
 				D2052EADB0E368E929B48715 /* InMemoryJournalAPI.swift in Sources */,
 				1B7EC251D7E9DF3FA839853B /* JournalListView.swift in Sources */,
 				6734C987AD1D32AFC96067CB /* KeyVault.swift in Sources */,

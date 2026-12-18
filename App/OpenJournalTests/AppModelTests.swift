@@ -147,6 +147,110 @@ struct AppModelTests {
         #expect(!model.isCovered)
     }
 
+    @Test func lockDuringSyncDropsKey() async throws {
+        let rig = try Rig()
+        let gate = GateAPI()
+        let model = AppModel(
+            vault: rig.vault, config: rig.config, storeDirectory: rig.directory,
+            makeAPI: { _, _ in gate }, now: { rig.clock.instant })
+        await model.unlock()
+        let task = try #require(model.syncTask)
+        // Wait until the sync is inside the API call.
+        for _ in 0..<500 where await gate.calls == 0 { await Task.yield(); try await Task.sleep(for: .milliseconds(2)) }
+        #expect(await gate.calls == 1)
+        let repository = try #require(model.repository)
+        _ = try await repository.save(draft("secret"), original: nil)
+        #expect(repository.entries.count == 1)
+        weak var weakRepository = repository
+
+        model.lockNow()
+        #expect(model.repository == nil)
+        #expect(repository.isClosed)
+        #expect(repository.entries.isEmpty)
+
+        await gate.release()
+        await task.value
+        // The sync ended without loading: nothing decrypted came back.
+        #expect(repository.entries.isEmpty)
+        #expect(weakRepository?.entries.isEmpty ?? true)
+        #expect(model.lastSyncError == nil || model.repository == nil)
+    }
+
+    @Test func recoveryFlowNeverOffersNewJournal() async throws {
+        let rig = try Rig()
+        let model = rig.model()
+        model.beginRecovery()
+        let flow = try #require(model.recoveryFlow)
+        #expect(flow.step == .restore)
+        // No Face ID prompt while the recovery cover is open.
+        await model.unlock()
+        #expect(rig.vault.readsStarted == 0)
+        model.cancelRecovery()
+        #expect(model.recoveryFlow == nil)
+    }
+
+    @Test func draftSavedWhenAppGoesInactive() async throws {
+        let rig = try Rig()
+        let model = rig.model()
+        await model.unlock()
+        let repository = try #require(model.repository)
+        let editor = EditorDraft(repository: repository, entry: nil)
+
+        // Blank text saves nothing.
+        await editor.appPhaseChanged(.inactive)
+        #expect(repository.entries.isEmpty)
+
+        editor.title = "Walk"
+        editor.text = "first"
+        await editor.appPhaseChanged(.inactive)
+        #expect(repository.entries.map(\.body) == ["first"])
+        let id = try #require(repository.entries.first?.id)
+
+        // A second pause updates the same entry: the id is stable.
+        editor.text = "second"
+        await editor.appPhaseChanged(.background)
+        #expect(repository.entries.count == 1)
+        #expect(repository.entries.first?.id == id)
+        #expect(repository.entries.first?.body == "second")
+
+        // Active does not save.
+        editor.text = "third"
+        await editor.appPhaseChanged(.active)
+        #expect(repository.entries.first?.body == "second")
+
+        // The lock that follows keeps the entry for the next unlock.
+        model.scenePhase(.background)
+        rig.clock.advance(120)
+        model.scenePhase(.active)
+        #expect(model.repository == nil)
+        await model.unlock()
+        #expect(model.repository?.entries.map(\.body) == ["second"])
+    }
+
+    @Test func doneRunsOneSaveAtATime() async throws {
+        let rig = try Rig()
+        let model = rig.model()
+        await model.unlock()
+        let repository = try #require(model.repository)
+        let editor = EditorDraft(repository: repository, entry: nil)
+        editor.text = "hello"
+        async let a = editor.finish()
+        async let b = editor.finish()
+        let results = await [a, b]
+        #expect(results.filter { if case .saved = $0 { true } else { false } }.count == 1)
+        #expect(results.filter { if case .ignored = $0 { true } else { false } }.count == 1)
+        #expect(repository.entries.count == 1)
+    }
+
+    @Test func entryDayRoundTrips() {
+        #expect(EntryDay.string(from: EntryDay.date(from: "2026-12-17")!) == "2026-12-17")
+        #expect(EntryDay.date(from: "2026-02-31") == nil)
+        #expect(EntryDay.date(from: "nonsense") == nil)
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .current
+        #expect(calendar.component(.hour, from: EntryDay.date(from: "2026-03-29")!) == 12)
+    }
+
     @Test func lockAfterIsClamped() {
         #expect(AppModel.clampedLockAfter(.nan) == 60)
         #expect(AppModel.clampedLockAfter(.infinity) == 60)
@@ -163,5 +267,25 @@ private struct OfflineAPI: JournalAPI {
     }
     func putEntry(id: UUID, revision: UInt64, blob: Data) async throws -> PutResult {
         throw URLError(.notConnectedToInternet)
+    }
+}
+
+private actor GateAPI: JournalAPI {
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private var isOpen = false
+    private(set) var calls = 0
+
+    func allChanges(since: Int64) async throws -> (changes: [Change], cursor: Int64, feedId: String) {
+        calls += 1
+        if !isOpen { await withCheckedContinuation { waiters.append($0) } }
+        return ([], since, "00112233445566778899aabbccddeeff")
+    }
+    func putEntry(id: UUID, revision: UInt64, blob: Data) async throws -> PutResult {
+        throw URLError(.notConnectedToInternet)
+    }
+    func release() {
+        isOpen = true
+        waiters.forEach { $0.resume() }
+        waiters = []
     }
 }

@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 @main
 struct OpenJournalApp: App {
@@ -28,6 +29,7 @@ struct RootView: View {
             if model.isCovered { PrivacyCover() }
         }
         .onChange(of: scenePhase, initial: true) { _, phase in model.scenePhase(phase) }
+        .onChange(of: model.isCovered, initial: true) { _, covered in PrivacyWindow.shared.setCovered(covered) }
         .alert("OpenJournal", isPresented: errorBinding) {
             Button("OK") { model.errorMessage = nil }
         } message: {
@@ -54,6 +56,15 @@ struct RootView: View {
             .fullScreenCover(isPresented: recoveryBinding) {
                 if let flow = model.recoveryFlow {
                     SetupView(flow: flow)
+                        .safeAreaInset(edge: .top) {
+                            HStack {
+                                Button { model.cancelRecovery() } label: { Image(systemName: "xmark") }
+                                    .buttonStyle(.glass)
+                                    .accessibilityLabel("Cancel")
+                                Spacer()
+                            }
+                            .padding(.horizontal, 16)
+                        }
                         .onChange(of: flow.step) { _, step in
                             if step == .done { Task { await model.recoveryFinished() } }
                         }
@@ -74,7 +85,7 @@ struct RootView: View {
 }
 
 /// An opaque screen over everything while the app is not active.
-private struct PrivacyCover: View {
+struct PrivacyCover: View {
     var body: some View {
         ZStack {
             Color(.systemBackground)
@@ -84,5 +95,36 @@ private struct PrivacyCover: View {
         }
         .ignoresSafeArea()
         .accessibilityHidden(true)
+    }
+}
+
+/// A window above everything the app shows, sheets and full-screen covers included, so the app-switcher snapshot
+/// never shows entries or a typed recovery key. It never takes touches and never becomes the key window.
+@MainActor
+final class PrivacyWindow {
+    static let shared = PrivacyWindow()
+    private var window: UIWindow?
+
+    func setCovered(_ covered: Bool) {
+        if covered {
+            if window == nil { window = makeWindow() }
+            window?.isHidden = false
+        } else {
+            window?.isHidden = true
+        }
+    }
+
+    private func makeWindow() -> UIWindow? {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        guard let scene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first else {
+            return nil
+        }
+        let window = UIWindow(windowScene: scene)
+        window.windowLevel = UIWindow.Level(UIWindow.Level.alert.rawValue + 1000)
+        window.isUserInteractionEnabled = false
+        let host = UIHostingController(rootView: PrivacyCover())
+        host.view.backgroundColor = .systemBackground
+        window.rootViewController = host
+        return window
     }
 }

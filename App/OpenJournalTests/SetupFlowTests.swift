@@ -98,7 +98,7 @@ struct SetupFlowTests {
         func cleanUp() { UserDefaults().removePersistentDomain(forName: suite) }
     }
 
-    private func make(immich: FakeImmich = FakeImmich(), start: SetupFlow.Step = .server, canKeep: Bool = true,
+    private func make(immich: FakeImmich = FakeImmich(), start: SetupFlow.Step = .server, canKeep: Bool = true, allowsNewJournal: Bool = true,
                       preload: ((FakeServer, FlakyVault, inout AppConfig) -> Void)? = nil) -> Harness {
         let suite = "oj.setup.tests.\(UUID().uuidString)"
         var config = AppConfig(defaults: UserDefaults(suiteName: suite)!)
@@ -106,7 +106,7 @@ struct SetupFlowTests {
         let vault = FlakyVault()
         preload?(server, vault, &config)
         let flow = SetupFlow(
-            start: start, vault: vault, config: config,
+            start: start, allowsNewJournal: allowsNewJournal, vault: vault, config: config,
             makeServer: { _, token in server.record(token: token); return server },
             makeImmich: { _, _ in immich },
             canKeepBiometricKey: { canKeep })
@@ -290,6 +290,24 @@ struct SetupFlowTests {
         h.flow.startNewJournalInstead()
         #expect(h.flow.step == .choose(hasKeyring: false))
         #expect(await h.flow.createNewJournal() != nil)
+    }
+
+    @Test func recoveryFromLockNeverCreatesJournal() async throws {
+        let h = make(start: .restore, allowsNewJournal: false) { _, vault, config in
+            config.serverURL = URL(string: "https://journal.example.com")
+            config.immichURL = URL(string: "https://photos.example.com")
+            try? vault.store("token-1", for: .deviceToken)
+            try? vault.store("immich-key", for: .immichAPIKey)
+        }
+        defer { h.cleanUp() }
+        await h.flow.restore(recoveryText: RecoveryKey.generate().displayText)
+        #expect(h.flow.errorMessage == SetupFlow.noJournalOnLockMessage)
+        #expect(!h.flow.offersNewJournal)
+        h.flow.startNewJournalInstead()
+        #expect(h.flow.step == .restore)
+        #expect(await h.flow.createNewJournal() == nil)
+        #expect(h.server.uploads.isEmpty)
+        #expect(!h.vault.hasJournalKey())
     }
 
     @Test func vaultErrorMessage() async throws {

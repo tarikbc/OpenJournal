@@ -9,6 +9,8 @@ public enum JournalRepositoryError: Error, Equatable, Sendable {
     /// `delete(_:)` was refused: the stored entry is no longer the one shown (or the server holds a version this
     /// app cannot read). Nothing was changed.
     case changedSinceShown
+    /// The repository was closed (the app locked). It holds no key and does nothing.
+    case closed
 }
 
 /// The decrypted journal the screens use: lists entries, saves and deletes them as local edits, and runs sync.
@@ -30,7 +32,7 @@ public final class JournalRepository {
 
     @ObservationIgnored private let store: LocalStore
     @ObservationIgnored private let engine: SyncEngine
-    @ObservationIgnored private let key: JournalKey
+    @ObservationIgnored private var key: JournalKey?
     @ObservationIgnored private let now: @Sendable () -> Date
 
     public init(
@@ -42,12 +44,29 @@ public final class JournalRepository {
         self.now = now
     }
 
-    /// Reads every stored blob. Blobs that do not open are counted, not thrown.
+    /// True after `close()`.
+    public var isClosed: Bool { key == nil }
+
+    /// Drops the key and every decrypted entry. Afterwards `load()` does nothing, `sync()` returns
+    /// `JournalRepositoryError.closed`, and `save`/`delete` throw it. A call already running stops at its next
+    /// step (it never stores decrypted entries in a closed repository).
+    public func close() {
+        key = nil
+        entries = []
+        unreadableCount = 0
+        unsyncedIDs = []
+        lastSync = nil
+    }
+
+    /// Reads every stored blob. Blobs that do not open are counted, not thrown. Does nothing when closed.
     public func load() async throws {
+        guard let key else { return }
         let loaded = try await Self.readAll(key: key, store: store)
+        let dirty = Set(await store.dirtyIDs())
+        guard self.key != nil else { return }
         entries = loaded.entries
         unreadableCount = loaded.unreadable
-        unsyncedIDs = Set(await store.dirtyIDs())
+        unsyncedIDs = dirty
     }
 
     /// Saves `entry` as a local edit and returns what was stored (`updatedAt` set to now).
@@ -57,6 +76,7 @@ public final class JournalRepository {
     /// the edit is stored as a new entry with `conflictOf` = the original id, and that copy is returned.
     @discardableResult
     public func save(_ entry: Entry, original: Entry?) async throws -> Entry {
+        guard let key else { throw JournalRepositoryError.closed }
         let saved = try await Self.commitSave(entry, original: original, now: now(), key: key, store: store)
         try await load()
         return saved
@@ -66,6 +86,7 @@ public final class JournalRepository {
     /// and changes nothing when the stored payload is no longer exactly `.entry(shown)` (another device's edit was
     /// pulled, it does not open, it was deleted) or the record has an `unreadableRevision`.
     public func delete(_ shown: Entry) async throws {
+        guard let key else { throw JournalRepositoryError.closed }
         try await Self.commitDelete(shown, now: now(), key: key, store: store)
         try await load()
     }
@@ -73,9 +94,11 @@ public final class JournalRepository {
     /// Runs the sync engine, then always reloads (after an error too: the engine keeps what it applied before it). Returns the error instead of throwing, so the UI can show "offline";
     /// nothing is lost then.
     public func sync() async -> Error? {
+        guard let key else { return JournalRepositoryError.closed }
         var failure: Error?
         do {
-            lastSync = try await engine.sync(key: key)
+            let report = try await engine.sync(key: key)
+            if !isClosed { lastSync = report }
         } catch {
             failure = error
         }

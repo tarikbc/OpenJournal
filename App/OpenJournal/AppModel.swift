@@ -36,6 +36,7 @@ final class AppModel {
     @ObservationIgnored private var store: LocalStore?
     @ObservationIgnored private var engine: SyncEngine?
     @ObservationIgnored private var wasBackgrounded = false
+    @ObservationIgnored private var isOpening = false
 
     init(
         vault: KeyVault,
@@ -97,7 +98,7 @@ final class AppModel {
     }
 
     func beginRecovery() {
-        recoveryFlow = SetupFlow(start: .restore, vault: vault, config: config)
+        recoveryFlow = SetupFlow(start: .restore, allowsNewJournal: false, vault: vault, config: config)
     }
 
     func cancelRecovery() { recoveryFlow = nil }
@@ -112,21 +113,28 @@ final class AppModel {
 
     /// Reads the key (Face ID), opens the repository, loads, then syncs in the background.
     func unlock() async {
-        guard screen == .locked else { return }
+        // No Face ID prompt behind the recovery cover.
+        guard screen == .locked, repository == nil, recoveryFlow == nil else { return }
         guard await lock.unlock() else { return }
         await unlocked()
     }
 
     /// Runs after `lock` holds the key.
     func unlocked() async {
-        guard let key = lock.key, lock.state == .unlocked else { return }
+        guard let key = lock.key, lock.state == .unlocked, repository == nil, !isOpening else { return }
+        isOpening = true
+        defer { isOpening = false }
+        lastSyncError = nil
         do {
             let engine = try makeEngineIfNeeded()
             guard let store else { return }
             let repository = JournalRepository(store: store, engine: engine, key: key)
             try await repository.load()
             // A lock during the load wins.
-            guard lock.state == .unlocked else { return }
+            guard lock.state == .unlocked, self.repository == nil else {
+                repository.close()
+                return
+            }
             self.repository = repository
             screen = .journal
             startSync()
@@ -138,6 +146,11 @@ final class AppModel {
 
     func lockNow() {
         lock.lock()
+        // Stop a running sync and drop the key and the decrypted entries now. The sync that is already
+        // waiting on the server ends without loading (the repository is closed).
+        syncTask?.cancel()
+        syncTask = nil
+        repository?.close()
         repository = nil
         if screen == .journal { screen = .locked }
     }

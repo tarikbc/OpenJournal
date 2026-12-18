@@ -100,16 +100,31 @@ struct JournalListView: View {
     }
 }
 
-/// Converts between `Entry.day` ("yyyy-MM-dd") and a `Date` at local noon.
+/// Converts between `Entry.day` ("yyyy-MM-dd") and a `Date` at local noon. Noon keeps the day right in zones
+/// where DST skips midnight.
 enum EntryDay {
-    private static func formatter() -> DateFormatter {
-        let formatter = DateFormatter()
-        formatter.calendar = Calendar(identifier: .gregorian)
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyy-MM-dd"
-        return formatter
+    private static func calendar() -> Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .current
+        return calendar
     }
 
-    static func date(from day: String) -> Date? { formatter().date(from: day) }
-    static func string(from date: Date) -> String { formatter().string(from: date) }
+    static func date(from day: String) -> Date? {
+        let parts = day.split(separator: "-", omittingEmptySubsequences: false)
+        guard parts.count == 3, parts[0].count == 4, parts[1].count == 2, parts[2].count == 2,
+            let year = Int(parts[0]), let month = Int(parts[1]), let dayOfMonth = Int(parts[2])
+        else { return nil }
+        let calendar = calendar()
+        let components = DateComponents(year: year, month: month, day: dayOfMonth, hour: 12)
+        guard let date = calendar.date(from: components) else { return nil }
+        // Reject 2026-02-31 and the like: the date must read back as the same day.
+        let back = calendar.dateComponents([.year, .month, .day], from: date)
+        guard back.year == year, back.month == month, back.day == dayOfMonth else { return nil }
+        return date
+    }
+
+    static func string(from date: Date) -> String {
+        let c = calendar().dateComponents([.year, .month, .day], from: date)
+        return String(format: "%04d-%02d-%02d", c.year ?? 1970, c.month ?? 1, c.day ?? 1)
+    }
 }

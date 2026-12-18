@@ -55,6 +55,30 @@ struct JournalRepositoryTests {
         }
     }
 
+    @Test func closedRepositoryDoesNothing() async throws {
+        try await withMainLab { lab in
+            let a = try lab.device()
+            let r = repo(lab, a)
+            let saved = try await r.save(draft("one"), original: nil)
+            #expect(r.entries.count == 1)
+
+            r.close()
+            #expect(r.isClosed)
+            #expect(r.entries.isEmpty)
+            #expect(r.unsyncedIDs.isEmpty)
+            try await r.load()
+            #expect(r.entries.isEmpty)
+            #expect(await r.sync() as? JournalRepositoryError == .closed)
+            await #expect(throws: JournalRepositoryError.closed) {
+                _ = try await r.save(saved, original: saved)
+            }
+            await #expect(throws: JournalRepositoryError.closed) { try await r.delete(saved) }
+            #expect(r.entries.isEmpty)
+            // The edit is still stored for the next unlock.
+            #expect(await a.store.record(saved.id)?.revision == 1)
+        }
+    }
+
     @Test func twoEditsBeforeSyncPushLatest() async throws {
         try await withMainLab { lab in
             let a = try lab.device()

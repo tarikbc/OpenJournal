@@ -3,44 +3,33 @@ import SwiftUI
 
 /// A plain editor for one entry. A later plan replaces it with the designed editor.
 struct SimpleEditorView: View {
-    let repository: JournalRepository
-    /// The entry the editor opened, `nil` for a new one. It is the `original` of the first save.
-    let entry: Entry?
+    let isNew: Bool
     let onSaved: () -> Void
 
     @Environment(\.dismiss) private var dismiss
-    @State private var day: Date
-    @State private var title: String
-    @State private var text: String
-    @State private var isSaving = false
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var draft: EditorDraft
     @State private var saveFailed = false
 
     init(repository: JournalRepository, entry: Entry?, onSaved: @escaping () -> Void) {
-        self.repository = repository
-        self.entry = entry
+        isNew = entry == nil
         self.onSaved = onSaved
-        _day = State(initialValue: entry.flatMap { EntryDay.date(from: $0.day) } ?? Date())
-        _title = State(initialValue: entry?.title ?? "")
-        _text = State(initialValue: entry?.body ?? "")
-    }
-
-    private var canSave: Bool {
-        !isSaving && !(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        _draft = State(initialValue: EditorDraft(repository: repository, entry: entry))
     }
 
     var body: some View {
+        @Bindable var draft = draft
         NavigationStack {
             VStack(alignment: .leading, spacing: 12) {
-                DatePicker("Day", selection: $day, displayedComponents: .date)
-                TextField("Title", text: $title)
+                DatePicker("Day", selection: $draft.day, displayedComponents: .date)
+                TextField("Title", text: $draft.title)
                     .font(.title3.bold())
                     .accessibilityIdentifier("entryTitleField")
-                TextEditor(text: $text)
+                TextEditor(text: $draft.text)
                     .accessibilityIdentifier("entryBodyEditor")
             }
             .padding()
-            .navigationTitle(entry == nil ? "New entry" : "Edit entry")
+            .navigationTitle(isNew ? "New entry" : "Edit entry")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -48,9 +37,9 @@ struct SimpleEditorView: View {
                         .accessibilityLabel("Cancel")
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button { save() } label: { Image(systemName: "checkmark") }
+                    Button { done() } label: { Image(systemName: "checkmark") }
                         .buttonStyle(.glassProminent)
-                        .disabled(!canSave)
+                        .disabled(!draft.canFinish)
                         .accessibilityLabel("Done")
                         .accessibilityIdentifier("doneButton")
                 }
@@ -61,35 +50,22 @@ struct SimpleEditorView: View {
                 Text("Your text is still here. Try again.")
             }
         }
+        .onChange(of: scenePhase) { _, phase in
+            Task { await draft.appPhaseChanged(phase) }
+        }
     }
 
-    private func save() {
-        isSaving = true
-        let edited = makeEntry()
+    private func done() {
         Task {
-            do {
-                _ = try await repository.save(edited, original: entry)
+            switch await draft.finish() {
+            case .saved:
                 dismiss()
                 onSaved()
-            } catch {
+            case .failed:
                 saveFailed = true
+            case .ignored:
+                break
             }
-            isSaving = false
         }
-    }
-
-    private func makeEntry() -> Entry {
-        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let dayString = EntryDay.string(from: day)
-        if var edited = entry {
-            if edited.day != dayString { edited.day = dayString }
-            edited.title = trimmed.isEmpty ? nil : trimmed
-            edited.body = text
-            return edited
-        }
-        let now = Date()
-        return Entry(
-            id: UUID(), day: dayString, timeZone: TimeZone.current.identifier,
-            createdAt: now, updatedAt: now, title: trimmed.isEmpty ? nil : trimmed, body: text)
     }
 }
