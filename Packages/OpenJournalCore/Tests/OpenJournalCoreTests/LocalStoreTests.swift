@@ -267,3 +267,22 @@ private func blobFiles(_ dir: URL) throws -> [String] {
         #expect(throws: LocalStoreError.unsupportedSchema(0)) { try LocalStore(directory: dir) }
     }
 }
+
+@Test func holdsDataSeesStateOrBlobs() async throws {
+    try await withTempDirectory { dir in
+        // No folder, or a store that was only opened: nothing is held.
+        #expect(!LocalStore.holdsData(in: dir))
+        let store = try LocalStore(directory: dir)
+        #expect(!LocalStore.holdsData(in: dir))
+        // A state.json counts, even with no records (a first sync of an empty journal).
+        try await store.setSync(cursor: 0, feedId: "feed-1")
+        #expect(LocalStore.holdsData(in: dir))
+    }
+    try await withTempDirectory { dir in
+        // A blob file counts too.
+        let entries = dir.appendingPathComponent("entries", isDirectory: true)
+        try FileManager.default.createDirectory(at: entries, withIntermediateDirectories: true)
+        try Data([1]).write(to: entries.appendingPathComponent("x.blob"))
+        #expect(LocalStore.holdsData(in: dir))
+    }
+}

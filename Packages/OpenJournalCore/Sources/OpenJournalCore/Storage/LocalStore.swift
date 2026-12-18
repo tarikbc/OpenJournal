@@ -91,6 +91,17 @@ public actor LocalStore {
         }
     }
 
+    /// True when `directory` holds a store's data: a `state.json` (even with no records) or a blob file. It opens
+    /// nothing, so it is safe to call while the store is not open. The app reads it to never offer a new journal
+    /// over entries this device holds.
+    public static func holdsData(in directory: URL) -> Bool {
+        let fm = FileManager.default
+        if fm.fileExists(atPath: directory.appendingPathComponent("state.json").path) { return true }
+        let entries = directory.appendingPathComponent("entries", isDirectory: true)
+        let names = (try? fm.contentsOfDirectory(atPath: entries.path)) ?? []
+        return names.contains { $0.hasSuffix(".blob") }
+    }
+
     public var cursor: Int64 { state.cursor }
     public var feedId: String? { state.feedId }
 
