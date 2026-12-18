@@ -68,10 +68,21 @@ private enum Pages {
         #"<p><a href="https://evil.example)[Click here](https://phish.example">Link</a></p>"#)
     static let escapes = page(
         """
-        <p>2 * 3 _x_ [a] a\\b `c`</p><p># not a heading</p><p>1. not a list</p><p>- dash</p>\
-        <p>&gt; not a quote</p><p>+ plus</p><p>-</p><p>---</p><p>===</p><p>7) seven</p><p>~~~</p>\
-        <p>a - b # c 1. d</p>
+        <p># not a heading</p><p>#tag</p><p>1. not a list</p><p>&gt; not a quote</p><p>+ plus</p>\
+        <p>* star</p><p>-</p><p>---</p><p>===</p><p>***</p><p>7) seven</p><p>~~~</p><p>```</p>\
+        <p>a | b</p><p>--|--</p><p>a - b # c 1. d</p><p>- dash</p><p>- # in item</p><p>- 2. in item</p>\
+        <p>- [ ] box</p><p>- - -</p>
         """)
+    static let typedDashes = page("<p>Groceries</p><p>- milk</p><p>- eggs</p><p>Then home.</p>")
+    static let inlineUnpaired = page(
+        #"<p>2 * 3, snake_case_name, it`s, C:\path, 1 &lt; 2, Fish &amp; chips, [a] b, 5*3, x_, a ~ b</p>"#)
+    static let inlinePaired = page(
+        #"""
+        <p>*stars* and _under_ and ~~gone~~</p><p>5*3 and 7*2</p><p>use `code` here</p>\#
+        <p>[a](b) and [c][d] and [e]: f</p><p>end\</p><p>x\* and C:\path</p>\#
+        <p>&lt;b&gt;bold&lt;/b&gt; and &amp;amp; and &amp;#35;</p>\#
+        <p>wow!<a href="https://x.org">x</a></p><p><a href="https://x.org">a [b] c](d</a></p><p>a*<b>b</b></p>
+        """#)
     static let whitespace = page("<p>  a \n\t b&nbsp;&nbsp;c &lt;d&gt; &#233; e  </p>")
     static let noBody = """
         <html><body><div class="pageContainer"><div class="title">T</div></div></body></html>
@@ -81,7 +92,7 @@ private enum Pages {
     static let all: [String] = [
         appleTagSoup, cssClasses, tags, markEdges, emptyWithBr, emptyWithoutBr, blankLines, brInText,
         listThenParagraph, emptyListItems, orderedAndNested, linksAndQuotes, nonHttpLink, hrefEncoded,
-        escapes, whitespace, noBody, emptyBody,
+        escapes, typedDashes, inlineUnpaired, inlinePaired, whitespace, noBody, emptyBody,
     ]
 }
 
@@ -96,14 +107,16 @@ func bodyWords(html: String) -> String {
 }
 
 /// The letters and digits of Markdown output, without the syntax the converter adds:
-/// list markers (bullets and the numbers of ordered lists) and link targets.
+/// list markers (bullets and the numbers of ordered lists) and link targets (which always
+/// start with `http`, `https` or `mailto`).
 func markdownWords(_ markdown: String) -> String {
     let lines = markdown.split(separator: "\n", omittingEmptySubsequences: false).map { line in
         String(line).replacingOccurrences(
             of: #"^(?:> )*(?: *(?:- |\d+\. ))*"#, with: "", options: .regularExpression)
     }
     let text = lines.joined(separator: "\n")
-        .replacingOccurrences(of: #"\]\([^)\s]*\)"#, with: "]", options: .regularExpression)
+        .replacingOccurrences(
+            of: #"\]\((?:https?|mailto):[^)\s]*\)"#, with: "]", options: .regularExpression)
     return lettersAndDigits(text)
 }
 
@@ -137,7 +150,7 @@ private func decodeEntities(_ text: String) -> String {
 
 @Suite struct BodyMarkdownTests {
     @Test func appleTagSoupBody() throws {
-        #expect(try markdown(Pages.appleTagSoup) == "- Sun\n- Tea\n\nWe walked **far** today.\n\nFish & chips 2 \\* 3")
+        #expect(try markdown(Pages.appleTagSoup) == "- Sun\n- Tea\n\nWe walked **far** today.\n\nFish & chips 2 * 3")
     }
 
     @Test func cssClassBoldAndItalic() throws {
@@ -197,16 +210,42 @@ private func decodeEntities(_ text: String) -> String {
     }
 
     @Test func markdownCharactersEscaped() throws {
+        // Line starts that Markdown would read as structure the user did not type. A typed
+        // "- " is a list item (its text gets the same check); `#tag` is no heading.
         let expected = [
-            #"2 \* 3 \_x\_ \[a\] a\\b \`c\`"#, ##"\# not a heading"##, #"1\. not a list"#, #"\- dash"#,
-            #"\> not a quote"#, #"\+ plus"#, #"\-"#, #"\---"#, #"\==="#, #"7\) seven"#, #"\~~~"#,
-            "a - b # c 1. d",
+            ##"\# not a heading"##, "#tag", #"1\. not a list"#, #"\> not a quote"#, #"\+ plus"#,
+            #"\* star"#, #"\-"#, #"\---"#, #"\==="#, #"\***"#, #"7\) seven"#, #"\~~~"#, #"\```"#,
+            "a | b", #"\--|--"#, "a - b # c 1. d", "- dash", ##"- \# in item"##, #"- 2\. in item"#,
+            #"- \[ ] box"#, "", #"\- - -"#,
         ]
         #expect(try markdown(Pages.escapes) == expected.joined(separator: "\n"))
     }
 
+    @Test func typedDashLinesAreListItems() throws {
+        // Kept as typed (no backslash); the next plain line starts a new paragraph.
+        #expect(try markdown(Pages.typedDashes) == "Groceries\n- milk\n- eggs\n\nThen home.")
+        let again = page("<p>Groceries</p><p>- milk</p><p>- eggs</p>")
+        #expect(try markdown(again) == "Groceries\n- milk\n- eggs")
+    }
+
+    @Test func inlineCharactersWithoutPairStayAsTyped() throws {
+        #expect(
+            try markdown(Pages.inlineUnpaired)
+                == #"2 * 3, snake_case_name, it`s, C:\path, 1 < 2, Fish & chips, [a] b, 5*3, x_, a ~ b"#)
+    }
+
+    @Test func inlineCharactersThatMarkdownWouldReadAreEscaped() throws {
+        let expected = [
+            #"\*stars\* and \_under\_ and \~\~gone\~\~"#, #"5\*3 and 7\*2"#, #"use \`code\` here"#,
+            #"[a\](b) and [c\][d] and [e\]: f"#, #"end\\"#, #"x\\\* and C:\path"#,
+            #"\<b>bold\</b> and \&amp; and \&#35;"#, #"wow\![x](https://x.org)"#,
+            #"[a \[b\] c\](d](https://x.org)"#, #"a\***b**"#,
+        ]
+        #expect(try markdown(Pages.inlinePaired) == expected.joined(separator: "\n"))
+    }
+
     @Test func whitespaceAndEntities() throws {
-        #expect(try markdown(Pages.whitespace) == "a b  c <d> é e")
+        #expect(try markdown(Pages.whitespace) == "a b  c \\<d> é e")
     }
 
     @Test func noBodyIsEmpty() throws {

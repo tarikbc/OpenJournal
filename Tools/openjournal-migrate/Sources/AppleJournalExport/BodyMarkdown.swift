@@ -109,13 +109,27 @@ private struct Run {
     var style: InlineStyle
     /// Markdown syntax added by the converter (link brackets and targets): never escaped.
     var raw = false
+    /// Text inside a link's brackets.
+    var inLink = false
+}
+
+/// One character of a line's content. `user` characters are entry text and may need a
+/// backslash; the others are Markdown syntax that the converter added.
+struct Piece: Equatable {
+    var char: Character
+    var user: Bool
+    var inLink = false
 }
 
 private struct Line {
-    var text: String
+    /// Quote and list markers of the source structure.
+    var prefix: String
+    var pieces: [Piece]
     var inList: Bool
     var quoteDepth: Int
-    var isEmpty: Bool { text.isEmpty }
+    var isEmpty: Bool { pieces.isEmpty }
+
+    static let empty = Line(prefix: "", pieces: [], inList: false, quoteDepth: 0)
 }
 
 private enum Frame {
@@ -131,6 +145,7 @@ private struct Converter {
     var lines: [Line] = []
     var runs: [Run] = []
     var frames: [Frame] = []
+    var inLink = false
 
     init(styles: ClassStyles) { self.styles = styles }
 
@@ -147,7 +162,7 @@ private struct Converter {
     mutating func walk(_ node: XMLNode, style: InlineStyle) {
         switch node.kind {
         case .text:
-            runs.append(Run(text: node.stringValue ?? "", style: style))
+            runs.append(Run(text: node.stringValue ?? "", style: style, inLink: inLink))
         case .element:
             guard let element = node as? XMLElement else { return }
             let tag = (element.localName ?? element.name ?? "").lowercased()
@@ -156,7 +171,7 @@ private struct Converter {
                 lineBreak()
             } else if Self.blockTags.contains(tag) {
                 block(element, style: style)
-            } else if tag == "a", let href = element.attribute(forName: "href")?.stringValue,
+            } else if tag == "a", !inLink, let href = element.attribute(forName: "href")?.stringValue,
                 let target = Self.linkTarget(href)
             {
                 link(element, target: target, style: childStyle(element, tag: tag, style: style))
@@ -196,7 +211,9 @@ private struct Converter {
         let lineCount = lines.count
         let open = runs.count
         runs.append(Run(text: "[", style: style, raw: true))
+        inLink = true
         children(element, style: style)
+        inLink = false
         // A link without visible text keeps only its text (spaces); a line break inside it
         // leaves the brackets as they are.
         if lines.count == lineCount, open < runs.count,
@@ -228,7 +245,7 @@ private struct Converter {
         let content = Self.render(runs)
         runs = []
         if content.isEmpty {
-            lines.append(Line(text: "", inList: false, quoteDepth: 0))
+            lines.append(.empty)
         } else {
             emit(content)
         }
@@ -241,7 +258,7 @@ private struct Converter {
         if !content.isEmpty { emit(content) }
     }
 
-    private mutating func emit(_ content: String) {
+    private mutating func emit(_ content: [Piece]) {
         var prefix = ""
         var inList = false
         var quoteDepth = 0
@@ -259,13 +276,15 @@ private struct Converter {
                 frames[i] = .item(marker: mark, used: true)
             }
         }
+        // A line the user typed as "- text" is a list item too.
+        if MarkdownEscaper.isTypedListItem(String(content.map(\.char))) { inList = true }
         // No lazy continuation: the first line after a list or a quote starts a new block.
         if let last = lines.last, !last.isEmpty,
             (last.inList && !inList) || last.quoteDepth > quoteDepth
         {
-            lines.append(Line(text: "", inList: false, quoteDepth: 0))
+            lines.append(.empty)
         }
-        lines.append(Line(text: prefix + Self.escapeLineStart(content), inList: inList, quoteDepth: quoteDepth))
+        lines.append(Line(prefix: prefix, pieces: content, inList: inList, quoteDepth: quoteDepth))
     }
 
     /// The marker of the item at `index`: from the nearest list above it (`- ` when none).
@@ -282,13 +301,14 @@ private struct Converter {
 
     mutating func finish() -> String {
         flush()
+        let contents = MarkdownEscaper.escape(lines.map(\.pieces))
         var out: [String] = []
-        for line in lines {
+        for (line, content) in zip(lines, contents) {
             if line.isEmpty {
                 if out.isEmpty || out.last == "" { continue }
                 out.append("")
             } else {
-                out.append(line.text)
+                out.append(line.prefix + MarkdownEscaper.escapeLineStart(content))
             }
         }
         while out.last == "" { out.removeLast() }
@@ -305,10 +325,10 @@ private struct Converter {
         text.allSatisfy { isHTMLSpace($0) || $0 == "\u{00A0}" }
     }
 
-    /// The Markdown text of one line (without prefix and line-start escapes): whitespace
-    /// collapsed, NBSP as a plain space, the line's edge spaces trimmed, runs of one style
-    /// merged, spaces at the edges of a marked run moved outside the marks.
-    private static func render(_ runs: [Run]) -> String {
+    /// The content of one line, before escapes: whitespace collapsed, NBSP as a plain space,
+    /// the line's edge spaces trimmed, runs of one style merged, spaces at the edges of a
+    /// marked run moved outside the marks.
+    private static func render(_ runs: [Run]) -> [Piece] {
         // 1. Collapse HTML whitespace runs (across runs) to one space; NBSP is a kept space.
         var pieces: [Run] = []
         var lastWasCollapsible = false
@@ -328,7 +348,7 @@ private struct Converter {
                     lastWasCollapsible = false
                 }
             }
-            if !text.isEmpty { pieces.append(Run(text: text, style: run.style)) }
+            if !text.isEmpty { pieces.append(Run(text: text, style: run.style, inLink: run.inLink)) }
         }
         // 2. Drop the leading spaces and trim the trailing spaces of the line.
         while let first = pieces.first, !first.raw {
@@ -342,62 +362,34 @@ private struct Converter {
         // 3. Merge adjacent runs of one style.
         var merged: [Run] = []
         for piece in pieces {
-            if let last = merged.last, !last.raw, !piece.raw, last.style == piece.style {
+            if let last = merged.last, !last.raw, !piece.raw, last.style == piece.style, last.inLink == piece.inLink {
                 merged[merged.count - 1].text += piece.text
             } else {
                 merged.append(piece)
             }
         }
-        // 4. Escape and mark.
-        var out = ""
+        // 4. Mark.
+        var out: [Piece] = []
+        func syntax(_ text: String) { out += text.map { Piece(char: $0, user: false) } }
+        func user<S: StringProtocol>(_ text: S, inLink: Bool) { out += text.map { Piece(char: $0, user: true, inLink: inLink) } }
         for run in merged {
             if run.raw {
-                out += run.text
+                syntax(run.text)
                 continue
             }
             let marks = run.style.bold && run.style.italic ? "***" : run.style.bold ? "**" : run.style.italic ? "*" : ""
-            let lead = String(run.text.prefix { $0 == " " })
+            let lead = run.text.prefix { $0 == " " }
             let rest = run.text.dropFirst(lead.count)
             let trail = String(rest.reversed().prefix { $0 == " " })
             let core = rest.dropLast(trail.count)
-            out += core.isEmpty ? lead : lead + marks + escape(core) + marks + trail
+            user(lead, inLink: run.inLink)
+            if core.isEmpty { continue }
+            syntax(marks)
+            user(core, inLink: run.inLink)
+            syntax(marks)
+            user(trail, inLink: run.inLink)
         }
         return out
-    }
-
-    private static func escape<S: StringProtocol>(_ text: S) -> String {
-        var out = ""
-        for c in text {
-            if c == "\\" || c == "*" || c == "_" || c == "`" || c == "[" || c == "]" { out.append("\\") }
-            out.append(c)
-        }
-        return out
-    }
-
-    /// A backslash before a line start that Markdown would read as a block: `#`, `>`, `+ `,
-    /// `- ` (or alone), digits with `. ` or `) ` (or alone), a line of only `-` or `=`, `~~~`.
-    static func escapeLineStart(_ line: String) -> String {
-        let chars = Array(line)
-        guard let first = chars.first else { return line }
-        let endsOrSpace: (Int) -> Bool = { $0 >= chars.count || chars[$0] == " " }
-        switch first {
-        case "#", ">":
-            return "\\" + line
-        case "+", "-":
-            if endsOrSpace(1) { return "\\" + line }
-            if first == "-", chars.allSatisfy({ $0 == "-" || $0 == " " }) { return "\\" + line }
-        case "=":
-            if chars.allSatisfy({ $0 == "=" || $0 == " " }) { return "\\" + line }
-        case "~":
-            if line.hasPrefix("~~~") { return "\\" + line }
-        default:
-            var i = 0
-            while i < chars.count, chars[i].isASCII, chars[i].isNumber { i += 1 }
-            if i > 0, i < chars.count, chars[i] == "." || chars[i] == ")", endsOrSpace(i + 1) {
-                return String(chars[..<i]) + "\\" + String(chars[i...])
-            }
-        }
-        return line
     }
 
     /// The Markdown target of an `http`, `https` or `mailto` link, with `(`, `)`, `[`, `]`,
@@ -420,5 +412,187 @@ private struct Converter {
             }
         }
         return out
+    }
+}
+
+// MARK: - Escapes
+
+/// Backslashes only where a Markdown reader would change or hide text the user typed.
+/// The entry text is plain text, so every other character stays as typed (the app's editor
+/// shows the raw body, where a backslash is noise). A line the user typed as `- text` stays a
+/// list item.
+enum MarkdownEscaper {
+    /// Escapes the user characters of every line. The emphasis and code checks look at the
+    /// whole entry: a pair can span lines.
+    static func escape(_ lines: [[Piece]]) -> [String] {
+        let marked = pairedDelimiters(lines)
+        return lines.enumerated().map { lineIndex, pieces in
+            var out = ""
+            for (i, piece) in pieces.enumerated() {
+                let next: Character? = i + 1 < pieces.count ? pieces[i + 1].char : nil
+                if piece.user, needsEscape(pieces, at: i, next: next, marked: marked.contains([lineIndex, i])) {
+                    out.append("\\")
+                }
+                out.append(piece.char)
+            }
+            return out
+        }
+    }
+
+    private static func needsEscape(_ pieces: [Piece], at i: Int, next: Character?, marked: Bool) -> Bool {
+        switch pieces[i].char {
+        case "*", "_", "~", "`":
+            return marked
+        case "\\":
+            // An escape or, at the end of a line, a hard line break.
+            return next.map(isASCIIPunctuation) ?? true
+        case "[":
+            return pieces[i].inLink
+        case "]":
+            // A link `[a](b)`, a reference `[a][b]` or a definition `[a]: b`.
+            return pieces[i].inLink || next == "(" || next == "[" || next == ":"
+        case "<":
+            // An HTML tag, a comment or an autolink.
+            guard let next else { return false }
+            return (next.isASCII && next.isLetter) || next == "/" || next == "!" || next == "?"
+        case "&":
+            // An entity or numeric character reference.
+            let rest = String(pieces[(i + 1)...].prefix(40).map(\.char))
+            return rest.range(of: #"^(#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|[A-Za-z][A-Za-z0-9]{0,31});"#, options: .regularExpression) != nil
+        case "!":
+            // An image: `!` right before a link the converter added.
+            return i + 1 < pieces.count && !pieces[i + 1].user && pieces[i + 1].char == "["
+        default:
+            return false
+        }
+    }
+
+    /// Positions `[line, index]` of user `*`, `_`, `~` and backtick characters that could pair.
+    /// - `*`, `_`, `~`: a run that can open or close emphasis (or strikethrough) by the
+    ///   CommonMark flanking rules, when the entry has an opener before a closer of the same
+    ///   character (any converter `*` mark counts as a pair). A run next to a converter `*`
+    ///   mark is always escaped (it would join the mark).
+    /// - Backticks: every run whose length occurs twice or more (a code span).
+    private static func pairedDelimiters(_ lines: [[Piece]]) -> Set<[Int]> {
+        struct DelimiterRun {
+            let line: Int
+            let range: Range<Int>
+            let canOpen: Bool
+            let canClose: Bool
+            let forced: Bool
+        }
+        var result = Set<[Int]>()
+        for c in ["*", "_", "~"] as [Character] {
+            var found: [DelimiterRun] = []
+            var syntaxMark = false
+            for (l, pieces) in lines.enumerated() {
+                var i = 0
+                while i < pieces.count {
+                    guard pieces[i].char == c else { i += 1; continue }
+                    guard pieces[i].user else { syntaxMark = true; i += 1; continue }
+                    var j = i
+                    while j < pieces.count, pieces[j].char == c, pieces[j].user { j += 1 }
+                    let before: Character? = i > 0 ? pieces[i - 1].char : nil
+                    let after: Character? = j < pieces.count ? pieces[j].char : nil
+                    let forced = (i > 0 && !pieces[i - 1].user && before == c) || (j < pieces.count && !pieces[j].user && after == c)
+                    let left = isLeftFlanking(before: before, after: after)
+                    let right = isLeftFlanking(before: after, after: before)
+                    let canOpen = c == "_" ? left && (!right || isPunctuation(before)) : left
+                    let canClose = c == "_" ? right && (!left || isPunctuation(after)) : right
+                    found.append(DelimiterRun(line: l, range: i..<j, canOpen: canOpen, canClose: canClose, forced: forced))
+                    i = j
+                }
+            }
+            var openerSeen = false
+            var paired = syntaxMark
+            for run in found {
+                if openerSeen && run.canClose { paired = true }
+                if run.canOpen { openerSeen = true }
+            }
+            for run in found where run.forced || (paired && (run.canOpen || run.canClose)) {
+                for k in run.range { result.insert([run.line, k]) }
+            }
+        }
+        var ticks: [Int: [(line: Int, range: Range<Int>)]] = [:]
+        for (l, pieces) in lines.enumerated() {
+            var i = 0
+            while i < pieces.count {
+                guard pieces[i].char == "`", pieces[i].user else { i += 1; continue }
+                var j = i
+                while j < pieces.count, pieces[j].char == "`", pieces[j].user { j += 1 }
+                ticks[j - i, default: []].append((l, i..<j))
+                i = j
+            }
+        }
+        for runs in ticks.values where runs.count >= 2 {
+            for run in runs { for k in run.range { result.insert([run.line, k]) } }
+        }
+        return result
+    }
+
+    /// CommonMark left-flanking for a delimiter run between `before` and `after` (nil = the
+    /// line edge, which counts as whitespace). Right-flanking is the same test mirrored.
+    private static func isLeftFlanking(before: Character?, after: Character?) -> Bool {
+        guard let after, !after.isWhitespace else { return false }
+        return !isPunctuation(after) || before == nil || before!.isWhitespace || isPunctuation(before)
+    }
+
+    private static func isPunctuation(_ c: Character?) -> Bool {
+        guard let c else { return false }
+        if isASCIIPunctuation(c) { return true }
+        guard let scalar = c.unicodeScalars.first else { return false }
+        switch scalar.properties.generalCategory {
+        case .connectorPunctuation, .dashPunctuation, .openPunctuation, .closePunctuation,
+            .initialPunctuation, .finalPunctuation, .otherPunctuation, .mathSymbol,
+            .currencySymbol, .modifierSymbol, .otherSymbol:
+            return true
+        default:
+            return false
+        }
+    }
+
+    private static func isASCIIPunctuation(_ c: Character) -> Bool {
+        c.isASCII && "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~".contains(c)
+    }
+
+    /// True for a line the user typed as a list item, `- text` (not a thematic break such as
+    /// `- - -`).
+    static func isTypedListItem(_ line: String) -> Bool {
+        line.hasPrefix("- ") && !isDashRule(line)
+    }
+
+    /// A line of only `-` and spaces that starts with `-`: a thematic break or a setext
+    /// heading underline (or an empty list item).
+    private static func isDashRule(_ line: String) -> Bool {
+        line.first == "-" && line.allSatisfy { $0 == "-" || $0 == " " }
+    }
+
+    /// A backslash before a line start that Markdown would read as structure the user did not
+    /// type. A typed `- text` stays a list item; its text gets the same check.
+    static func escapeLineStart(_ line: String) -> String {
+        func matches(_ pattern: String) -> Bool { line.range(of: pattern, options: .regularExpression) != nil }
+        // A setext underline or a thematic break would turn the line above into a heading or
+        // hide this line.
+        if isDashRule(line) || matches(#"^=+ *$"#) || matches(#"^([*_])( *\1){2,} *$"#) {
+            return "\\" + line
+        }
+        if isTypedListItem(line) {
+            return "- " + escapeLineStart(String(line.dropFirst(2)))
+        }
+        if matches(#"^#{1,6}( |$)"#)  // heading
+            || matches(#"^>"#)  // quote
+            || matches(#"^[+*]( |$)"#)  // list item with a marker other than "-"
+            || matches(#"^(```|~~~)"#)  // code fence
+            || matches(#"^\[[ xX]\]( |$)"#)  // task list box
+            || (matches(#"^[|:\- ]+$"#) && line.contains("|") && line.contains("-"))  // table rule
+        {
+            return "\\" + line
+        }
+        // An ordered list item: `1\. text`.
+        if let marker = line.range(of: #"^[0-9]{1,9}[.)]( |$)"#, options: .regularExpression) {
+            let digits = line[marker].prefix { $0.isASCII && $0.isNumber }
+            return digits + "\\" + line.dropFirst(digits.count)
+        }
+        return line
     }
 }
