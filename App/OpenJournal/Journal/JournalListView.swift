@@ -10,20 +10,12 @@ import SwiftUI
 struct JournalListView: View {
     let model: AppModel
 
-    private struct EditorTarget {
-        /// Made and registered by the app (`AppModel.openEditor`).
-        let draft: EditorDraft
-        let isNew: Bool
-    }
-
     @Environment(\.scenePhase) private var scenePhase
     @State private var path: [UUID] = []
     /// Today's journal day: the header and the cards' "Today", "Yesterday".
     @State private var today = EntryDay.journalDay(for: Date())
-    /// The editor sheet's draft. It stays set after the sheet closes, so the sheet's `onDismiss` captures the draft it
-    /// dismissed; only the next `openEditor` replaces it.
-    @State private var editor: EditorTarget?
-    @State private var showsEditor = false
+    /// The editor sheet: its draft stays until the sheet's `onDismiss` has run.
+    @State private var editorSheet = EditorSheet()
     @State private var addresses: AddressesModel?
     /// Today's photos, opened by "+" before the editor.
     @State private var todayPhotos: TodayPhotosModel?
@@ -60,8 +52,11 @@ struct JournalListView: View {
                     startAfterPhotos = selection
                 }
             }
-            .sheet(isPresented: $showsEditor, onDismiss: { [draft = editor?.draft] in editorDismissed(draft) }) {
-                if let editor {
+            .sheet(
+                isPresented: $editorSheet.isPresented,
+                onDismiss: { [draft = editorSheet.target?.draft] in editorSheet.dismissed(draft, model: model) }
+            ) {
+                if let editor = editorSheet.target {
                     EditorView(draft: editor.draft, isNew: editor.isNew, services: model.editorServices()) {
                         model.startSync()
                     }
@@ -206,15 +201,7 @@ struct JournalListView: View {
 
     /// Opens the editor sheet on a draft the app registers as the open editor. One editor at a time.
     private func openEditor(_ entry: Entry?, start: TodaySelection? = nil) {
-        guard !showsEditor, let draft = model.openEditor(entry: entry, start: start) else { return }
-        editor = EditorTarget(draft: draft, isNew: entry == nil)
-        showsEditor = true
-    }
-
-    /// The editor sheet was dismissed: its draft (captured by the sheet's `onDismiss`) is no longer the open editor.
-    /// A viewer or a sheet over the editor never gets here.
-    private func editorDismissed(_ draft: EditorDraft?) {
-        if let draft { model.editorClosed(draft) }
+        editorSheet.open(entry, start: start, model: model)
     }
 
     /// "+" opens Today's photos on the journal day first; Add or Skip opens the editor after it.
@@ -250,6 +237,42 @@ struct JournalListView: View {
 
     private var deleteProblemBinding: Binding<Bool> {
         Binding(get: { deleteProblem != nil }, set: { if !$0 { deleteProblem = nil } })
+    }
+}
+
+/// The journal's editor sheet: the draft it shows, and when another editor may open.
+///
+/// The draft stays set until the sheet's `onDismiss` has run, and no editor opens before that: while a sheet is still
+/// closing, its `onDismiss` (which captures the draft it shows) could otherwise get the newer draft and close it. The
+/// `onDismiss` unregisters only the draft it captured. A viewer or a sheet over the editor never dismisses it.
+@MainActor
+struct EditorSheet {
+    struct Target {
+        /// Made and registered by the app (`AppModel.openEditor`).
+        let draft: EditorDraft
+        let isNew: Bool
+    }
+
+    private(set) var target: Target?
+    /// The sheet's binding.
+    var isPresented = false
+
+    /// No editor sheet is up or still closing.
+    var canOpen: Bool { !isPresented && target == nil }
+
+    /// Opens an editor on `entry` (nil: a new entry with the picks in `start`) when no editor sheet is up or still
+    /// closing. The app makes and registers the draft; nil while the journal is locked.
+    mutating func open(_ entry: Entry?, start: TodaySelection? = nil, model: AppModel) {
+        guard canOpen, let draft = model.openEditor(entry: entry, start: start) else { return }
+        target = Target(draft: draft, isNew: entry == nil)
+        isPresented = true
+    }
+
+    /// The sheet's `onDismiss`, with the draft it captured: the app unregisters that draft (never a newer one), then
+    /// another editor may open.
+    mutating func dismissed(_ draft: EditorDraft?, model: AppModel) {
+        if let draft { model.editorClosed(draft) }
+        if draft == nil || target?.draft === draft { target = nil }
     }
 }
 

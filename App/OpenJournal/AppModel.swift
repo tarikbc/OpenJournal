@@ -265,8 +265,9 @@ final class AppModel {
     func lockNow() {
         pendingLock = nil
         pendingLockID = nil
-        // The editor goes away with the journal; its entry opens again after the unlock.
-        resumeEntryID = openDraft?.entryID
+        // The editor goes away with the journal; its entry opens again after the unlock. A second lock with no editor
+        // open keeps the entry of the first.
+        if let openDraft { resumeEntryID = openDraft.entryID }
         openDraft = nil
         resolveAfterEditorCloses = false
         lock.lock()

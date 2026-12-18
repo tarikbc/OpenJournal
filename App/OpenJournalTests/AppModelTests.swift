@@ -412,6 +412,64 @@ struct AppModelTests {
         #expect(model.openEditor(entry: nil) == nil)
     }
 
+    @Test func secondLockKeepsTheEntryToResume() async throws {
+        let rig = try Rig()
+        let center = NotificationCenter()
+        let model = rig.model(notificationCenter: center, backgroundTime: FakeBackgroundTime())
+        await model.unlock()
+        await model.syncTask?.value
+        let entry = try await #require(model.repository).save(draft("Resume me"), original: nil)
+        // The editor's sheet holds the draft; the app's reference is weak.
+        let editor = try #require(model.openEditor(entry: entry))
+        #expect(model.openDraft === editor)
+
+        // The journal locks with the editor open, then a second lock comes (the device lock after the background
+        // lock): the editor's entry still opens after the unlock.
+        model.lockNow()
+        model.lockNow()
+        center.post(name: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil)
+        #expect(model.lock.state == .locked)
+        await model.unlock()
+        #expect(model.takeResumeEntryID() == entry.id)
+        #expect(model.takeResumeEntryID() == nil)
+        withExtendedLifetime(editor) {}
+    }
+
+    @Test func editorSheetNeverClosesANewerEditor() async throws {
+        let rig = try Rig()
+        let model = rig.model(backgroundTime: FakeBackgroundTime())
+        await model.unlock()
+        await model.syncTask?.value
+        let entry = try await #require(model.repository).save(draft("Two editors"), original: nil)
+        var sheet = EditorSheet()
+
+        sheet.open(entry, model: model)
+        let first = try #require(sheet.target?.draft)
+        #expect(sheet.isPresented && sheet.target?.isNew == false)
+        #expect(model.openDraft === first)
+        // Done: the sheet slides away, but its onDismiss has not run yet. No editor opens in that time.
+        sheet.isPresented = false
+        #expect(!sheet.canOpen)
+        sheet.open(nil, model: model)
+        #expect(sheet.target?.draft === first)
+        #expect(model.openDraft === first)
+
+        // The onDismiss runs with the draft it captured: that draft is unregistered, then an editor may open.
+        sheet.dismissed(first, model: model)
+        #expect(sheet.target == nil && sheet.canOpen)
+        #expect(model.openDraft == nil)
+        sheet.open(nil, model: model)
+        let second = try #require(sheet.target?.draft)
+        #expect(second !== first && sheet.target?.isNew == true)
+        #expect(model.openDraft === second)
+
+        // A late dismissal of the first editor leaves the second open and registered.
+        sheet.dismissed(first, model: model)
+        #expect(sheet.target?.draft === second)
+        #expect(model.openDraft === second)
+        #expect(model.isOpenInEditor(second.entryID))
+    }
+
     @Test func resolverWaitsForTheEditorToClose() async throws {
         var rig = try Rig()
         let sha1 = ImmichFixtures.checksum(8)
