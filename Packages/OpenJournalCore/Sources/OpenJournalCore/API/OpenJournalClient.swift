@@ -27,6 +27,13 @@ public actor OpenJournalClient {
         return try JSONDecoder().decode(Health.self, from: data).version
     }
 
+    /// True when the server answers `GET /v1/health` with `"ok": true`. Sends no token. Any failure is false.
+    public func isHealthy() async -> Bool {
+        struct Health: Decodable { let ok: Bool }
+        guard let (data, _) = try? await send("GET", "/v1/health", auth: false) else { return false }
+        return (try? JSONDecoder().decode(Health.self, from: data))?.ok == true
+    }
+
     public func pair(code: String, deviceName: String) async throws -> PairResult {
         let body = try JSONEncoder().encode(["code": code, "deviceName": deviceName])
         let (data, _) = try await send("POST", "/v1/pair", body: body, auth: false)

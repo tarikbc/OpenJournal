@@ -12,11 +12,18 @@ struct RecordedRequest: Sendable {
     }
 }
 
-/// A canned response. `json` is a convenience for JSON bodies.
+/// A canned response. `json` is a convenience for JSON bodies. `failure` fails the request in transport instead.
 struct StubResponse: Sendable {
     var status: Int
     var headers: [String: String] = [:]
     var body: Data = Data()
+    var error: URLError?
+
+    static func failure(_ code: URLError.Code) -> StubResponse {
+        var response = StubResponse(status: 0)
+        response.error = URLError(code)
+        return response
+    }
 
     init(status: Int, headers: [String: String] = [:], body: Data = Data()) {
         self.status = status
@@ -67,6 +74,10 @@ final class StubURLProtocol: URLProtocol, @unchecked Sendable {
         let handler = Self.handler
         Self.lock.unlock()
         let response = handler?(record) ?? StubResponse(status: 500)
+        if let error = response.error {
+            client?.urlProtocol(self, didFailWithError: error)
+            return
+        }
         let http = HTTPURLResponse(
             url: record.url, statusCode: response.status, httpVersion: "HTTP/1.1", headerFields: response.headers)!
         client?.urlProtocol(self, didReceive: http, cacheStoragePolicy: .notAllowed)

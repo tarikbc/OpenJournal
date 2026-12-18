@@ -143,6 +143,16 @@ public actor ImmichClient {
         return "\(v.major).\(v.minor).\(v.patch)"
     }
 
+    /// True when Immich answers `GET /api/server/ping` with `{"res":"pong"}`. Sends no API key (the endpoint is
+    /// public). Any failure is false.
+    public func ping() async -> Bool {
+        struct Pong: Decodable { let res: String }
+        var r = URLRequest(url: url("server/ping"))
+        r.setValue("application/json", forHTTPHeaderField: "Accept")
+        guard let data = try? await send(r) else { return false }
+        return (try? JSONDecoder().decode(Pong.self, from: data))?.res == "pong"
+    }
+
     // MARK: Plumbing
 
     private nonisolated func url(_ endpoint: String, query: [URLQueryItem] = []) -> URL {
