@@ -1,4 +1,5 @@
 import Foundation
+import OpenJournalCore
 
 @testable import TimelinePlaces
 
@@ -36,4 +37,25 @@ extension GeoPosition {
     func moved(northMeters m: Double) -> GeoPosition {
         GeoPosition(latitude: latitude + m / 111_195.08, longitude: longitude)
     }
+}
+
+/// An entry of the journal: random id, title nil, `createdAt == updatedAt` on a whole second.
+func entry(
+    day: String, zone: String = "America/Sao_Paulo", places: [Place] = [], body: String = "Entry."
+) -> Entry {
+    let now = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
+    return Entry(
+        id: UUID(), day: day, timeZone: zone, createdAt: now, updatedAt: now, title: nil,
+        body: body, places: places)
+}
+
+/// A kept visit that starts at `startISO` and lasts `minutes`.
+func visit(
+    _ startISO: String, minutes: Int, at position: GeoPosition, kind: PlaceKind = .other,
+    probability: Double = 0.9
+) -> TimelineVisit {
+    let start = date(startISO)
+    return TimelineVisit(
+        start: start, end: start.addingTimeInterval(TimeInterval(minutes * 60)),
+        position: position, placeID: nil, kind: kind, probability: probability)
 }
