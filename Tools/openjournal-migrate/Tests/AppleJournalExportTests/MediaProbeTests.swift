@@ -153,20 +153,11 @@ private func writeVideo(
         await #expect(throws: MediaProbeError.self) { try await MediaProbe.probe(video) }
     }
 
-    /// Runs only with OJ_REAL_EXPORT set. Prints counts only.
+    /// Runs only with OJ_REAL_EXPORT set. Prints counts and fixed messages only.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["OJ_REAL_EXPORT"] != nil))
-    func realExportProbeSample() async throws {
-        let path = try #require(ProcessInfo.processInfo.environment["OJ_REAL_EXPORT"])
-        let folder = URL(fileURLWithPath: path)
-        let fm = FileManager.default
-        var root = folder
-        if !fm.fileExists(atPath: folder.appendingPathComponent("Entries").path) {
-            let subs = ((try? fm.contentsOfDirectory(atPath: folder.path)) ?? [])
-                .map { folder.appendingPathComponent($0) }
-                .filter { fm.fileExists(atPath: $0.appendingPathComponent("Entries").path) }
-            root = try #require(subs.first)
-        }
-        let result = try ExportParser.parse(folder: folder)
+    func realExportProbeSample() async {
+        guard let result = realExport() else { return }
+        let root = result.root
         let files = result.entries.flatMap(\.assets).filter { $0.kind.isMatchable }
             .compactMap(\.file)
         let step = max(1, files.count / 200)
@@ -191,28 +182,24 @@ private func writeVideo(
         #expect(failed == 0)
     }
 
-    /// Runs only with OJ_REAL_EXPORT, IMMICH_URL and IMMICH_API_KEY set. Prints counts only.
+    /// Runs only with OJ_REAL_EXPORT, IMMICH_URL and IMMICH_API_KEY set. Prints counts and
+    /// fixed messages only: never the server address, the key or a thrown error.
     @Test(
         .enabled(
             if: ["OJ_REAL_EXPORT", "IMMICH_URL", "IMMICH_API_KEY"].allSatisfy {
                 ProcessInfo.processInfo.environment[$0] != nil
             }))
-    func realSizesAgreeWithImmich() async throws {
+    func realSizesAgreeWithImmich() async {
         let env = ProcessInfo.processInfo.environment
-        let folder = URL(fileURLWithPath: try #require(env["OJ_REAL_EXPORT"]))
-        let urlString = try #require(env["IMMICH_URL"])
-        let client = ImmichClient(
-            baseURL: try #require(URL(string: urlString)),
-            apiKey: try #require(env["IMMICH_API_KEY"]))
-        let fm = FileManager.default
-        var root = folder
-        if !fm.fileExists(atPath: folder.appendingPathComponent("Entries").path) {
-            let subs = ((try? fm.contentsOfDirectory(atPath: folder.path)) ?? [])
-                .map { folder.appendingPathComponent($0) }
-                .filter { fm.fileExists(atPath: $0.appendingPathComponent("Entries").path) }
-            root = try #require(subs.first)
+        guard let urlString = env["IMMICH_URL"], let baseURL = URL(string: urlString),
+            let apiKey = env["IMMICH_API_KEY"]
+        else {
+            Issue.record("LIVE IMMICH_URL is not a URL")
+            return
         }
-        let result = try ExportParser.parse(folder: folder)
+        let client = ImmichClient(baseURL: baseURL, apiKey: apiKey)
+        guard let result = realExport() else { return }
+        let root = result.root
         var candidates: [(day: String, file: String, date: Date)] = []
         for entry in result.entries {
             for a in entry.assets where [.photo, .livePhoto, .video].contains(a.kind) {
@@ -225,9 +212,15 @@ private func writeVideo(
         struct Tally { var pairs = 0, agree = 0, swapped = 0, differs = 0 }
         var image = Tally(), video = Tally()
         var skipped = 0
+        var immichFailures = 0
         for c in sample {
             if dayCache[c.day] == nil {
-                dayCache[c.day] = try await client.assets(on: DayWindow(day: c.day))
+                guard let assets = try? await client.assets(on: DayWindow(day: c.day)) else {
+                    immichFailures += 1
+                    skipped += 1
+                    continue
+                }
+                dayCache[c.day] = assets
             }
             let near = dayCache[c.day]!.filter { abs($0.fileCreatedAt.timeIntervalSince(c.date)) <= 2 }
             guard near.count == 1, let w = near[0].width, let h = near[0].height, w > 0, h > 0,
@@ -243,7 +236,7 @@ private func writeVideo(
             else { t.differs += 1 }
             if info.isVideo { video = t } else { image = t }
         }
-        print("LIVE sample=\(sample.count) unmatchedOrSkipped=\(skipped)")
+        print("LIVE sample=\(sample.count) unmatchedOrSkipped=\(skipped) immichFailures=\(immichFailures)")
         print("LIVE image pairs=\(image.pairs) agree=\(image.agree) agreeOnlySwapped=\(image.swapped) differs=\(image.differs)")
         print("LIVE video pairs=\(video.pairs) agree=\(video.agree) agreeOnlySwapped=\(video.swapped) differs=\(video.differs)")
     }

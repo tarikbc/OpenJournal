@@ -349,10 +349,10 @@ private func photoBody(id: String, file: String) -> String {
         #expect(e.entry?.title?.contains("localhost") != true)
     }
 
+    /// Runs only with OJ_REAL_EXPORT set. Prints counts and fixed messages only.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["OJ_REAL_EXPORT"] != nil))
-    func realExportCounts() throws {
-        let path = try #require(ProcessInfo.processInfo.environment["OJ_REAL_EXPORT"])
-        let result = try ExportParser.parse(folder: URL(fileURLWithPath: path))
+    func realExportCounts() {
+        guard let result = realExport() else { return }
         var kinds: [String: Int] = [:]
         for a in result.entries.flatMap(\.assets) { kinds[a.kind.rawValue, default: 0] += 1 }
         var issues: [String: Int] = [:]

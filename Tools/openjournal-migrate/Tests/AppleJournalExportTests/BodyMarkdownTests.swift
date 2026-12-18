@@ -266,14 +266,17 @@ private func decodeEntities(_ text: String) -> String {
         #expect(bodyWords(html: #"<div class="bodyText"><p>x &amp; y&#49;</p></div>"#) == "xy1")
     }
 
-    /// Runs only with OJ_REAL_EXPORT set. Prints counts only: never a file name or text.
+    /// Runs only with OJ_REAL_EXPORT set. Prints counts and fixed messages only: no `try` or
+    /// `#require` may fail with an error that holds a path, a file name or text.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["OJ_REAL_EXPORT"] != nil))
-    func realExportBodiesKeepText() throws {
-        let path = try #require(ProcessInfo.processInfo.environment["OJ_REAL_EXPORT"])
-        let result = try ExportParser.parse(folder: URL(fileURLWithPath: path))
+    func realExportBodiesKeepText() {
+        guard let result = realExport() else { return }
         var failures = 0
         for entry in result.entries {
-            let data = try Data(contentsOf: result.root.appendingPathComponent(entry.sourceFile))
+            guard let data = try? Data(contentsOf: result.root.appendingPathComponent(entry.sourceFile)) else {
+                failures += 1
+                continue
+            }
             let html = String(decoding: data, as: UTF8.self)
             guard let output = try? BodyMarkdown.markdown(entryHTML: data),
                 markdownWords(output) == bodyWords(html: html)
