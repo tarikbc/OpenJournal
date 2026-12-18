@@ -250,6 +250,31 @@ struct JournalRepositoryTests {
         }
     }
 
+    @Test func unreadableRevisionIsReported() async throws {
+        try await withMainLab { lab in
+            let a = try lab.device()
+            let r = repo(lab, a)
+            let opened = try await r.save(draft("readable"), original: nil)
+            let other = try await r.save(draft("other"), original: nil)
+            #expect(await r.sync() == nil)
+            #expect(await !r.hasUnreadableRevision(opened.id))
+
+            // The server gets a revision this app cannot open: the entry still shows, and the mark is reported.
+            let foreign = try EntryCipher.seal(
+                .entry(makeEntry(opened.id, "other key")), id: opened.id, revision: 2, key: JournalKey.generate())
+            _ = try await lab.server.putEntry(id: opened.id, revision: 2, blob: foreign)
+            #expect(await r.sync() == nil)
+            #expect(r.entries.contains { $0.id == opened.id })
+            #expect(await r.hasUnreadableRevision(opened.id))
+            #expect(await !r.hasUnreadableRevision(other.id))
+            #expect(await !r.hasUnreadableRevision(UUID()))
+
+            // The mark goes (the server no longer holds that revision): reported readable again.
+            try await a.store.clearUnreadable(id: opened.id)
+            #expect(await !r.hasUnreadableRevision(opened.id))
+        }
+    }
+
     @Test func loadSkipsUnreadable() async throws {
         try await withMainLab { lab in
             let a = try lab.device()

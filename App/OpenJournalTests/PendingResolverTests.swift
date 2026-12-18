@@ -227,6 +227,65 @@ struct PendingResolverTests {
         #expect(media.count == pendingRefs.count)
     }
 
+    @Test func unreadableRevisionIsSkipped() async throws {
+        let journal = try TestJournal()
+        defer { journal.cleanUp() }
+        let repository = journal.repository
+        let first = Self.photo("FIRST/L0/001", sha1: ImmichFixtures.checksum(1))
+        let second = Self.photo("SECOND/L0/001", sha1: ImmichFixtures.checksum(2))
+        let firstId = UUID().uuidString.lowercased()
+        let secondId = UUID().uuidString.lowercased()
+        let assets = [
+            ImmichFixtures.asset(id: firstId, checksum: first.sha1Base64, takenAt: Self.noon),
+            ImmichFixtures.asset(id: secondId, checksum: second.sha1Base64, takenAt: Self.noon),
+        ]
+        let entry = try await repository.save(
+            Self.entry("Lunch", media: [MediaRef(link: .pending(first), type: .photo)]), original: nil)
+        _ = await repository.sync()
+        // The server holds a revision of it that this app cannot read (a newer app version, another key).
+        try await journal.store.markUnreadable(id: entry.id, serverRevision: 2)
+
+        // Run after run: no copy, no save, the entry as it was, and Immich is not asked for it.
+        let search = FakeImmichSearch(assets: assets)
+        for _ in 0..<2 {
+            let report = await resolver(search).resolve(in: repository)
+            #expect(report == .init(pending: 1, resolved: 0, saved: 0, copies: 0, immichOffline: false, skipped: 1))
+            #expect(repository.entries == [entry])
+            #expect(repository.unsyncedIDs.isEmpty)
+        }
+        #expect(search.checksumCalls.isEmpty)
+        let reopened = journal.reopened()
+        try await reopened.load()
+        #expect(reopened.entries == [entry])
+
+        // Marked while the resolver waits for Immich: skipped at the save too.
+        try await journal.store.clearUnreadable(id: entry.id)
+        let walk = try await repository.save(
+            Self.entry("Walk", media: [MediaRef(link: .pending(second), type: .photo)]), original: nil)
+        _ = await repository.sync()
+        let marking = FakeImmichSearch(assets: assets) {
+            try? await journal.store.markUnreadable(id: entry.id, serverRevision: 2)
+            try? await journal.store.markUnreadable(id: walk.id, serverRevision: 2)
+        }
+        let raced = await resolver(marking).resolve(in: repository)
+        #expect(raced.saved == 0 && raced.copies == 0 && raced.skipped == 2)
+        #expect(repository.entries.count == 2)
+        #expect(repository.unsyncedIDs.isEmpty)
+
+        // Readable again: linked as usual, in place.
+        try await journal.store.clearUnreadable(id: entry.id)
+        try await journal.store.clearUnreadable(id: walk.id)
+        let report = await resolver(FakeImmichSearch(assets: assets)).resolve(in: repository)
+        #expect(report == .init(pending: 2, resolved: 2, saved: 2, copies: 0, immichOffline: false, skipped: 0))
+        #expect(repository.entries.count == 2)
+        #expect(repository.entries.first { $0.id == entry.id }?.media == [
+            MediaRef(link: .immich(assetId: firstId), type: .photo)
+        ])
+        #expect(repository.entries.first { $0.id == walk.id }?.media == [
+            MediaRef(link: .immich(assetId: secondId), type: .photo)
+        ])
+    }
+
     @Test func timeMatchNeedsTimeAndSize() {
         let t = Self.noon
         let asset = ImmichFixtures.asset(checksum: ImmichFixtures.checksum(1), takenAt: t)

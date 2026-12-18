@@ -114,6 +114,14 @@ public final class JournalRepository {
         return saved.entry
     }
 
+    /// True when the server holds a revision of this entry that this app could not open
+    /// (`LocalRecord.unreadableRevision`). The entry shows its older, readable version, and `save(_:original:)` of it
+    /// always becomes a copy, so automatic changes (such as linking a photo) must skip it. False for an unknown id.
+    /// Reads only sync bookkeeping, never a blob.
+    public func hasUnreadableRevision(_ id: UUID) async -> Bool {
+        await store.record(id)?.unreadableRevision != nil
+    }
+
     /// Stores a `.deleted` payload for `shown.id` as a local edit. Throws `JournalRepositoryError.changedSinceShown`
     /// and changes nothing when the stored payload is no longer exactly `.entry(shown)` (another device's edit was
     /// pulled, it does not open, it was deleted) or the record has an `unreadableRevision`.

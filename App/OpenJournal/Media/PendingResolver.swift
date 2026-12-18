@@ -72,8 +72,9 @@ enum ImmichMatch {
 /// saved through `JournalRepository.save(_:original:)` with the entry as shown at that moment as `original`, so an edit
 /// that reached the store meanwhile is never overwritten: the save becomes a copy and both versions stay.
 ///
-/// It only ever changes a link from pending to `.immich(assetId:)`, on a confirmed match, and keeps the type and the
-/// caption. It never removes a link. Immich offline: it changes nothing (the next sync tries again). Nothing here logs
+/// An entry whose server revision this app cannot read (`JournalRepository.hasUnreadableRevision`) is skipped: its
+/// save could only make a copy. It only ever changes a link from pending to `.immich(assetId:)`, on a confirmed match,
+/// and keeps the type and the caption. It never removes a link. Immich offline: it changes nothing (the next sync tries again). Nothing here logs
 /// identifiers, checksums or entry content.
 @MainActor
 struct PendingResolver {
@@ -88,6 +89,8 @@ struct PendingResolver {
         var copies = 0
         /// Immich could not be asked: nothing changed.
         var immichOffline = false
+        /// Entries with pending links left alone: the server holds a revision of them that this app cannot read.
+        var skipped = 0
     }
 
     let search: any ImmichAssetSearch
@@ -103,17 +106,27 @@ struct PendingResolver {
 
     func resolve(in repository: JournalRepository) async -> Report {
         var report = Report()
+        var withPending: [Entry] = []
+        for entry in repository.entries {
+            var count = 0
+            for ref in entry.media { if case .pending = ref.link { count += 1 } }
+            report.pending += count
+            if count > 0 { withPending.append(entry) }
+        }
+        // An entry whose server revision this app cannot read shows its older version, and a save of it always
+        // becomes a copy: changing it would add a copy on every run. It is left alone until it reads again.
         var wanted: [PendingPhoto: Wanted] = [:]
         var entryIDs: [UUID] = []
-        for entry in repository.entries {
-            var hasPending = false
+        for entry in withPending {
+            if await repository.hasUnreadableRevision(entry.id) {
+                report.skipped += 1
+                continue
+            }
+            entryIDs.append(entry.id)
             for ref in entry.media {
                 guard case .pending(let photo) = ref.link else { continue }
-                hasPending = true
-                report.pending += 1
                 wanted[photo, default: Wanted(type: ref.type)].days.formUnion(days(of: photo, entry: entry))
             }
-            if hasPending { entryIDs.append(entry.id) }
         }
         guard !wanted.isEmpty else { return report }
 
@@ -159,7 +172,14 @@ struct PendingResolver {
         // 3. Save each entry on top of what is shown now.
         for id in entryIDs {
             guard !Task.isCancelled, !repository.isClosed else { break }
-            guard let current = repository.entries.first(where: { $0.id == id }) else { continue }
+            // A pull during this run may have marked it.
+            if await repository.hasUnreadableRevision(id) {
+                report.skipped += 1
+                continue
+            }
+            guard !repository.isClosed,
+                let current = repository.entries.first(where: { $0.id == id })
+            else { continue }
             var updated = current
             var changed = 0
             for index in updated.media.indices {
