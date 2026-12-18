@@ -135,12 +135,15 @@ struct EntryView: View {
         let badges = SyncNotices.badges(
             for: entry, unsyncedIDs: repository.unsyncedIDs, notSent: SyncNotices(repository: repository).notSent)
         return VStack(alignment: .leading, spacing: 12) {
-            Text(Self.dateLine(entry))
-                .font(.footnote.weight(.semibold))
-                .kerning(0.4)
-                .textCase(.uppercase)
-                .foregroundStyle(.secondary)
-                .accessibilityIdentifier("entryDateLine")
+            let dateLine = Self.dateLine(entry)
+            if !dateLine.isEmpty {
+                Text(dateLine)
+                    .font(.footnote.weight(.semibold))
+                    .kerning(0.4)
+                    .textCase(.uppercase)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("entryDateLine")
+            }
             // A conflict copy's banner says "Conflict copy": its chip would only repeat it.
             chips(entry, badges: badges.filter { $0 != .conflictCopy })
             if entry.conflictOf != nil {
@@ -240,8 +243,12 @@ struct EntryView: View {
     }
 
     /// "Tuesday, 16 December 2026 · 18:42": the journal day, and the time it was written when that fits the day.
-    static func dateLine(_ entry: Entry) -> String {
-        [EntryDay.longTitle(entry.day), EntryDay.timeText(of: entry)].compactMap { $0 }.joined(separator: " · ")
+    /// Under a title that is the day's default (`EntryDay.isDateTitle`), only the time: the title says the date.
+    /// Empty: no line.
+    static func dateLine(_ entry: Entry, locale: Locale = .current) -> String {
+        let date = EntryDay.isDateTitle(entry.title, of: entry.day, locale: locale)
+            ? nil : EntryDay.longTitle(entry.day, locale: locale)
+        return [date, EntryDay.timeText(of: entry)].compactMap { $0 }.joined(separator: " · ")
     }
 
     // MARK: Conflict copy

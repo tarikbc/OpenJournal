@@ -152,8 +152,9 @@ struct SearchHitRow: View {
             text: SearchResultsView.attributed(hit.snippet))
     }
 
-    /// "16 December 2026 · Pinheiros market" (the journal day in the iPhone's language).
+    /// "16 December 2026 · Pinheiros market" (the journal day in the iPhone's language; no date under a title that is
+    /// the day's default).
     private var footer: String {
-        [EntryDay.dateTitle(hit.day, style: .long), hit.placeNames.first].compactMap { $0 }.joined(separator: " · ")
+        EntryListRow.footer(day: hit.day, title: hit.title?.text, rest: [hit.placeNames.first])
     }
 }

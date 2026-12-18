@@ -164,6 +164,49 @@ struct TimelineTests {
         #expect(EntryView.dateLine(imported) == EntryDay.longTitle("2026-12-16"))
     }
 
+    /// A title that is still its day's default ("Thursday, 17 Dec 2026") says the date: the timeline card, the list
+    /// rows (search, a place's entries, Stats) and the reading view leave out their own date. A typed title, no title
+    /// and another day's default title keep it.
+    @Test func dateTitleHidesTheDate() throws {
+        let gb = Locale(identifier: "en_GB")
+        let day = "2026-12-17"
+        let dayTitle = try #require(EntryDay.defaultTitle(for: day, locale: gb))
+        #expect(dayTitle == "Thursday, 17 Dec 2026")
+        #expect(EntryDay.isDateTitle(dayTitle, of: day, locale: gb))
+        #expect(EntryDay.isDateTitle("  \(dayTitle) ", of: day, locale: gb))
+        #expect(!EntryDay.isDateTitle(nil, of: day, locale: gb))
+        #expect(!EntryDay.isDateTitle(" ", of: day, locale: gb))
+        #expect(!EntryDay.isDateTitle("Market day", of: day, locale: gb))
+        #expect(!EntryDay.isDateTitle(dayTitle, of: "2026-12-16", locale: gb))
+
+        // The timeline card: the place only, or nothing; the title stays.
+        let dated = entry(day, title: dayTitle, body: "- Gym", places: [Self.market])
+        let card = EntryCardContent(entry: dated, today: day, locale: gb)
+        #expect(card.title == dayTitle && card.titleIsDate)
+        #expect(card.footer == "Pinheiros market")
+        #expect(EntryCardContent(entry: entry(day, title: dayTitle), today: day, locale: gb).footer.isEmpty)
+        let typed = entry(day, title: "Market day", places: [Self.market])
+        #expect(EntryCardContent(entry: typed, today: day, locale: gb).footer == "Today · Pinheiros market")
+        #expect(EntryCardContent(entry: entry(day), today: day, locale: gb).footer == "Today")
+
+        // The list rows.
+        let long = EntryDay.dateTitle(day, style: .long, locale: gb)
+        #expect(long == "17 December 2026")
+        let placeOnly = EntryListRow.footer(day: day, title: dayTitle, rest: ["Pinheiros market"], locale: gb)
+        #expect(placeOnly == "Pinheiros market")
+        #expect(EntryListRow.footer(day: day, title: dayTitle, locale: gb).isEmpty)
+        let typedRow = EntryListRow.footer(day: day, title: "Market day", rest: [nil, "250 words"], locale: gb)
+        #expect(typedRow == "\(long) · 250 words")
+        #expect(EntryListRow.footer(day: day, title: nil, locale: gb) == long)
+
+        // The reading view: only the time it was written.
+        let time = try #require(EntryDay.timeText(of: dated))
+        #expect(EntryView.dateLine(dated, locale: gb) == time)
+        #expect(EntryView.dateLine(typed, locale: gb) == "\(EntryDay.longTitle(day, locale: gb)) · \(time)")
+        let imported = entry(day, title: dayTitle, source: "apple-journal:2026-12-17-walk")
+        #expect(EntryView.dateLine(imported, locale: gb).isEmpty)
+    }
+
     // MARK: Cards
 
     @Test func cardContentShowsBadgesAndText() {

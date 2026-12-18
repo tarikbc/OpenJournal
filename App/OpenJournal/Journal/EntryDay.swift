@@ -108,6 +108,14 @@ enum EntryDay {
         return trimmed.isEmpty || trimmed == defaultTitle(for: day, locale: locale)
     }
 
+    /// The title is `day`'s default title (spaces around it do not count), and not empty: the title already says the
+    /// date, so the timeline card, the list rows and the reading view leave out their own date. A typed title, no title
+    /// and another day's default title keep it.
+    static func isDateTitle(_ title: String?, of day: String, locale: Locale = .current) -> Bool {
+        let trimmed = (title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return !trimmed.isEmpty && isDefaultTitle(trimmed, of: day, locale: locale)
+    }
+
     /// The title of an entry whose day changes from `oldDay` to `newDay`: `newDay`'s default title when `title` is
     /// still `oldDay`'s default. A title the user typed never changes. An empty title stays empty unless `fillsEmpty`
     /// (a new entry, which starts with its day's title). The same day changes nothing.

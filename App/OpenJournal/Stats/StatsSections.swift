@@ -275,8 +275,8 @@ struct StatsWordsSection: View {
                         HStack(alignment: .center, spacing: 8) {
                             StatsEntryRow(
                                 entry: entry, today: today,
-                                footer: "\(EntryDay.dateTitle(entry.day, style: .long)) · "
-                                    + StatsCopy.words(longest.words))
+                                footer: EntryListRow.footer(
+                                    day: entry.day, title: entry.title, rest: [StatsCopy.words(longest.words)]))
                             StatsChevron()
                         }
                     }
@@ -464,8 +464,9 @@ struct StatsOnThisDaySection: View {
                             HStack(alignment: .center, spacing: 8) {
                                 StatsEntryRow(
                                     entry: row.entry, today: today,
-                                    footer: "\(EntryDay.dateTitle(row.item.day, style: .long)) · "
-                                        + StatsCopy.yearsAgo(row.item.yearsAgo))
+                                    footer: EntryListRow.footer(
+                                        day: row.item.day, title: row.entry.title,
+                                        rest: [StatsCopy.yearsAgo(row.item.yearsAgo)]))
                                 StatsChevron()
                             }
                             .contentShape(.rect)

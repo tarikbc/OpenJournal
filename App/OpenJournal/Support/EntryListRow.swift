@@ -9,7 +9,7 @@ struct EntryListRow: View {
     let media: MediaRef?
     let tileSymbol: String
     let title: AttributedString?
-    /// The date, and maybe a place.
+    /// The date, and maybe a place (`footer(day:title:rest:)`). Empty: no footer line.
     let footer: String
     /// Empty: no text line.
     let text: AttributedString
@@ -32,10 +32,12 @@ struct EntryListRow: View {
                         .foregroundStyle(.primary)
                         .lineLimit(isLarge ? 4 : 2)
                 }
-                Text(footer)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(isLarge ? 3 : 1)
+                if !footer.isEmpty {
+                    Text(footer)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(isLarge ? 3 : 1)
+                }
                 if !text.characters.isEmpty {
                     Text(text)
                         .font(title == nil ? .body : .subheadline)
@@ -46,6 +48,15 @@ struct EntryListRow: View {
             .multilineTextAlignment(.leading)
         }
         .padding(.vertical, 2)
+    }
+
+    /// "16 December 2026 · Pinheiros market": the journal day in the iPhone's long style, then the parts of `rest` that
+    /// are there. Without the date when the title is the day's default title (`EntryDay.isDateTitle`): it already says
+    /// the date.
+    static func footer(day: String, title: String?, rest: [String?] = [], locale: Locale = .current) -> String {
+        let date = EntryDay.isDateTitle(title, of: day, locale: locale)
+            ? nil : EntryDay.dateTitle(day, style: .long, locale: locale)
+        return ([date] + rest).compactMap { $0 }.joined(separator: " · ")
     }
 
     @ViewBuilder private func thumbnail(side: CGFloat) -> some View {

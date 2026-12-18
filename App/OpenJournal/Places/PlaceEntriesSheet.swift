@@ -26,7 +26,7 @@ struct PlaceEntriesSheet: View {
 }
 
 /// One entry of a place (`EntryListRow`, as in search): the title, or the start of the text when there is none, and
-/// the long date ("16 December 2026").
+/// the long date ("16 December 2026"; none under a title that is the day's default).
 private struct PlaceEntryRow: View {
     let entry: Entry
     let content: EntryCardContent
@@ -35,7 +35,7 @@ private struct PlaceEntryRow: View {
         EntryListRow(
             media: entry.media.first, tileSymbol: entry.places.isEmpty ? "text.alignleft" : "mappin.and.ellipse",
             title: content.title.map { AttributedString($0) },
-            footer: EntryDay.dateTitle(entry.day, style: .long),
+            footer: EntryListRow.footer(day: entry.day, title: entry.title),
             text: content.title == nil ? MarkdownRendering.attributed(content.preview) : AttributedString())
     }
 }
