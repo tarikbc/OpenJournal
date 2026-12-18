@@ -47,16 +47,30 @@ final class SetupFlow {
     static let noJournalMessage = "This server has no journal yet."
     static let noJournalOnLockMessage =
         "This server has no journal. Your entries stay on this iPhone; set up the server again from its backup."
+    /// Shown with a server keyring that no one can open yet: setup stopped before the recovery key was saved.
+    static let keyringResetHint =
+        "Made a new journal and never saved its key? While it is still empty, run `openjournal keyring-reset` on the server."
+    /// The server refused this iPhone's token (401): the device was revoked, or the server was restored from a
+    /// snapshot taken before this iPhone paired.
+    nonisolated static let unpairedMessage =
+        "This iPhone is no longer paired with the server. Your entries are safe on this iPhone."
 
     private(set) var step: Step
     private(set) var errorMessage: String?
     private(set) var isWorking = false
     /// True after a restore found no journal on the server: the user may make a new one.
     private(set) var offersNewJournal = false
-    /// Held only while `.showRecoveryKey` is shown.
-    var pendingRecoveryKey: RecoveryKey? { pending?.recovery }
+    /// Shown only on `.showRecoveryKey`.
+    var pendingRecoveryKey: RecoveryKey? { step == .showRecoveryKey ? pending?.recovery : nil }
     /// The restore screen can go back to the choice when the user came from it.
     var canGoBack: Bool { cameFromChoose }
+    /// A restore screen at launch has no choice to go back to (for example, the app was closed on the recovery-key
+    /// screen after the keyring upload). It shows `keyringResetHint` and a Back that reads the server's keyring
+    /// first (`returnToChoose()`). Not in the lock screen's recovery flow, which never makes a new journal.
+    var canReturnToChoose: Bool { step == .restore && !cameFromChoose && allowsNewJournal }
+    /// A journal key, recovery key and keyring made by `createNewJournal()` and not yet stored or dropped. They stay
+    /// while the user looks at the restore screen, so a create whose answer was lost can still continue.
+    var holdsPendingJournal: Bool { pending != nil }
 
     private struct Pending {
         let journalKey: JournalKey
@@ -72,8 +86,9 @@ final class SetupFlow {
     private let makeServer: @Sendable (URL, String?) -> SetupServer
     private let makeImmich: @Sendable (URL, String) -> ImmichProbe
     private let canKeepBiometricKey: @Sendable () -> Bool
-    /// False for a flow opened from the lock screen: a new journal would replace a working key.
-    private let allowsNewJournal: Bool
+    /// False for a flow opened from the lock screen, or when this iPhone holds entries: a new journal would replace
+    /// the key that opens them.
+    let allowsNewJournal: Bool
     private var hasKeyring = false
     private var pairedServerURL: URL?
     private var pending: Pending?
@@ -174,8 +189,12 @@ final class SetupFlow {
     /// Makes a journal key and a recovery key and uploads the wrapped keyring. The journal key stays in memory
     /// until `confirmRecoveryKeySaved()`. Returns nil when no recovery key can be shown.
     func createNewJournal() async -> RecoveryKey? {
-        guard allowsNewJournal, case .choose(hasKeyring: false) = step, begin() else { return nil }
+        guard case .choose(hasKeyring: false) = step, begin() else { return nil }
         defer { isWorking = false }
+        guard allowsNewJournal else {
+            fail(Self.noJournalOnLockMessage)
+            return nil
+        }
         guard canKeepBiometricKey() else {
             fail("Turn on a passcode and Face ID first.")
             return nil
@@ -223,11 +242,12 @@ final class SetupFlow {
         step = .done
     }
 
+    /// Keeps a pending journal (see `holdsPendingJournal`): only a restore that works, a confirmed recovery key,
+    /// or another device's keyring on the server drops it.
     func chooseRestore() {
         guard case .choose = step else { return }
         errorMessage = nil
         offersNewJournal = false
-        pending = nil
         step = .restore
     }
 
@@ -235,6 +255,21 @@ final class SetupFlow {
         guard step == .restore, cameFromChoose else { return }
         errorMessage = nil
         offersNewJournal = false
+        step = .choose(hasKeyring: hasKeyring)
+    }
+
+    /// Back from a restore screen at launch (`canReturnToChoose`): reads whether the server has a keyring, then
+    /// shows the choice. A failed read stays on the restore screen with a message.
+    func returnToChoose() async {
+        guard canReturnToChoose, begin() else { return }
+        defer { isWorking = false }
+        do {
+            hasKeyring = try await authenticatedServer().keyring() != nil
+        } catch {
+            return fail(message(for: error))
+        }
+        offersNewJournal = false
+        cameFromChoose = true
         step = .choose(hasKeyring: hasKeyring)
     }
 
@@ -301,6 +336,7 @@ final class SetupFlow {
         switch error {
         case is VaultFailure: return Self.vaultMessage
         case is NotPaired: return "Pair this iPhone with the server again."
+        case OpenJournalAPIError.unauthorized: return Self.unpairedMessage
         case OpenJournalAPIError.invalidInvite where pairing: return "This invite code is not valid or has expired."
         case OpenJournalAPIError.pairingLocked where pairing: return "Too many wrong codes. Make a new invite on the server."
         default: return Self.serverMessage

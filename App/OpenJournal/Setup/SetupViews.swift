@@ -77,9 +77,7 @@ struct SetupView: View {
             if hasKeyring {
                 Text("This server already has a journal. Enter its recovery key.")
                     .foregroundStyle(.secondary)
-                Text("Made a new journal and never saved its key? While it is still empty, run `openjournal keyring-reset` on the server.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+                keyringResetHint
             } else {
                 Text("Start a new journal or restore one you already have.")
                     .foregroundStyle(.secondary)
@@ -138,6 +136,17 @@ struct SetupView: View {
                     }
                     .buttonStyle(.glass)
                     .disabled(flow.isWorking)
+                } else if flow.canReturnToChoose {
+                    // Setup stopped after the keyring upload: no choice to go back to yet.
+                    keyringResetHint
+                    Button("Back") {
+                        Task {
+                            await flow.returnToChoose()
+                            if flow.step != .restore { recoveryText = "" }
+                        }
+                    }
+                    .buttonStyle(.glass)
+                    .disabled(flow.isWorking)
                 }
             }
         ) {
@@ -156,6 +165,13 @@ struct SetupView: View {
     }
 
     // MARK: Helpers
+
+    /// `LocalizedStringKey` so the command shows as code.
+    private var keyringResetHint: some View {
+        Text(LocalizedStringKey(SetupFlow.keyringResetHint))
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+    }
 
     private var errorText: some View {
         Group {

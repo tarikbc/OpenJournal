@@ -300,6 +300,9 @@ struct SetupFlowTests {
             try? vault.store("immich-key", for: .immichAPIKey)
         }
         defer { h.cleanUp() }
+        // The lock screen's recovery flow has its own Cancel: no Back and no keyring-reset hint.
+        #expect(!h.flow.canGoBack)
+        #expect(!h.flow.canReturnToChoose)
         await h.flow.restore(recoveryText: RecoveryKey.generate().displayText)
         #expect(h.flow.errorMessage == SetupFlow.noJournalOnLockMessage)
         #expect(!h.flow.offersNewJournal)
@@ -358,12 +361,121 @@ struct SetupFlowTests {
         h.server.loseResponse = true
         _ = await h.flow.createNewJournal()
         h.flow.chooseRestore()
+        // Kept for a create that continues, but not shown outside the recovery-key screen.
+        #expect(h.flow.holdsPendingJournal)
         #expect(h.flow.pendingRecoveryKey == nil)
         let (keyring, recovery, _) = try existingKeyring()
         h.server.keyringOnServer = keyring
         await h.flow.restore(recoveryText: recovery.displayText)
         #expect(h.flow.step == .done)
+        #expect(!h.flow.holdsPendingJournal)
         #expect(h.flow.pendingRecoveryKey == nil)
+    }
+
+    @Test func chooseRestoreKeepsPending() async throws {
+        let h = make()
+        defer { h.cleanUp() }
+        await reachChoose(h)
+        // The upload lands, but its answer is lost.
+        h.server.loseResponse = true
+        #expect(await h.flow.createNewJournal() == nil)
+        h.server.loseResponse = false
+        // The user looks at the restore screen and goes back.
+        h.flow.chooseRestore()
+        #expect(h.flow.holdsPendingJournal)
+        h.flow.back()
+        #expect(h.flow.step == .choose(hasKeyring: false))
+        #expect(h.flow.holdsPendingJournal)
+        // The retry finds its own keyring on the server and shows the recovery key that opens it.
+        let recovery = await h.flow.createNewJournal()
+        #expect(recovery != nil)
+        #expect(h.flow.step == .showRecoveryKey)
+        #expect(h.server.uploads.count == 1)
+        let unwrapped = try h.server.uploads[0].unwrap(with: try #require(recovery))
+        h.flow.confirmRecoveryKeySaved()
+        #expect(!h.flow.holdsPendingJournal)
+        let stored = try await h.vault.journalKey(reason: "test")
+        #expect(unwrapped.rawRepresentation == stored.rawRepresentation)
+    }
+
+    @Test func restoreAtLaunchCanGoBack() async throws {
+        // Setup stopped on the recovery-key screen after the keyring upload. The app starts again at the restore step.
+        let (keyring, _, _) = try existingKeyring()
+        let h = make(start: .restore) { server, vault, config in
+            server.keyringOnServer = keyring
+            config.serverURL = URL(string: "https://journal.example.com")
+            config.immichURL = URL(string: "https://photos.example.com")
+            try? vault.store("saved-token", for: .deviceToken)
+            try? vault.store("immich-key", for: .immichAPIKey)
+        }
+        defer { h.cleanUp() }
+        #expect(h.flow.step == .restore)
+        #expect(!h.flow.canGoBack)
+        #expect(h.flow.canReturnToChoose)
+        #expect(SetupFlow.keyringResetHint
+            == "Made a new journal and never saved its key? While it is still empty, run `openjournal keyring-reset` on the server.")
+        // A failed read of the keyring stays on the restore step.
+        h.server.keyringError = URLError(.notConnectedToInternet)
+        await h.flow.returnToChoose()
+        #expect(h.flow.step == .restore)
+        #expect(h.flow.errorMessage == SetupFlow.serverMessage)
+        // Back reads the keyring and shows the choice.
+        h.server.keyringError = nil
+        await h.flow.returnToChoose()
+        #expect(h.flow.step == .choose(hasKeyring: true))
+        #expect(h.flow.errorMessage == nil)
+        #expect(h.server.lastToken == "saved-token")
+        // From the choice, the restore step has the normal Back.
+        h.flow.chooseRestore()
+        #expect(h.flow.canGoBack)
+        #expect(!h.flow.canReturnToChoose)
+        h.flow.back()
+        #expect(h.flow.step == .choose(hasKeyring: true))
+        // After `openjournal keyring-reset`, Back from a launch restore step offers a new journal.
+        let again = make(start: .restore) { _, vault, config in
+            config.serverURL = URL(string: "https://journal.example.com")
+            config.immichURL = URL(string: "https://photos.example.com")
+            try? vault.store("saved-token", for: .deviceToken)
+            try? vault.store("immich-key", for: .immichAPIKey)
+        }
+        defer { again.cleanUp() }
+        await again.flow.returnToChoose()
+        #expect(again.flow.step == .choose(hasKeyring: false))
+        #expect(await again.flow.createNewJournal() != nil)
+    }
+
+    @Test func restoreUnauthorizedMessage() async throws {
+        let h = make(start: .restore) { server, vault, config in
+            config.serverURL = URL(string: "https://journal.example.com")
+            config.immichURL = URL(string: "https://photos.example.com")
+            try? vault.store("revoked-token", for: .deviceToken)
+            try? vault.store("immich-key", for: .immichAPIKey)
+            server.keyringError = OpenJournalAPIError.unauthorized
+        }
+        defer { h.cleanUp() }
+        await h.flow.restore(recoveryText: RecoveryKey.generate().displayText)
+        #expect(h.flow.step == .restore)
+        #expect(h.flow.errorMessage
+            == "This iPhone is no longer paired with the server. Your entries are safe on this iPhone.")
+        await h.flow.returnToChoose()
+        #expect(h.flow.step == .restore)
+        #expect(h.flow.errorMessage == SetupFlow.unpairedMessage)
+        // A transport error keeps the server message.
+        h.server.keyringError = URLError(.timedOut)
+        await h.flow.restore(recoveryText: RecoveryKey.generate().displayText)
+        #expect(h.flow.errorMessage == SetupFlow.serverMessage)
+    }
+
+    @Test func newJournalRefusedOverLocalEntries() async throws {
+        // A setup that must not make a new journal (this iPhone holds entries) reaches an empty server.
+        let h = make(allowsNewJournal: false)
+        defer { h.cleanUp() }
+        await reachChoose(h)
+        #expect(h.flow.step == .choose(hasKeyring: false))
+        #expect(await h.flow.createNewJournal() == nil)
+        #expect(h.flow.errorMessage == SetupFlow.noJournalOnLockMessage)
+        #expect(h.server.uploads.isEmpty)
+        #expect(!h.flow.holdsPendingJournal)
     }
 
     @Test func urlWithCredentialsRefused() async throws {
