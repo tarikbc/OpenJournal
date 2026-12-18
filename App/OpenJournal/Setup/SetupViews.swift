@@ -5,8 +5,10 @@ struct SetupView: View {
     let flow: SetupFlow
 
     @State private var serverURL = ""
+    @State private var serverHomeURL = ""
     @State private var inviteCode = ""
     @State private var immichURL = ""
+    @State private var immichHomeURL = ""
     @State private var immichKey = ""
     @State private var recoveryText = ""
 
@@ -14,6 +16,7 @@ struct SetupView: View {
         content
             .onAppear {
                 if serverURL.isEmpty, let stored = flow.storedServerURL { serverURL = stored.absoluteString }
+                if serverHomeURL.isEmpty, let stored = flow.storedServerHomeURL { serverHomeURL = stored.absoluteString }
             }
     }
 
@@ -40,14 +43,17 @@ struct SetupView: View {
             flow: flow
         ) {
             urlField("https://journal.example.com", text: $serverURL)
+            homeField(text: $serverHomeURL, example: "http://yourserver.local:8097")
             SecureField("Invite code", text: $inviteCode)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .textFieldStyle(.roundedBorder)
         } action: {
             guard let url = Self.url(from: serverURL) else { return flow.rejectAddress() }
+            let home = HomeAddressInput(serverHomeURL)
+            if home == .invalid { return flow.rejectHomeAddress() }
             let code = inviteCode
-            await flow.connectServer(url: url, inviteCode: code, deviceName: UIDevice.current.name)
+            await flow.connectServer(url: url, homeURL: home.url, inviteCode: code, deviceName: UIDevice.current.name)
             inviteCode = ""
         }
     }
@@ -59,14 +65,17 @@ struct SetupView: View {
             flow: flow
         ) {
             urlField("https://photos.example.com", text: $immichURL)
+            homeField(text: $immichHomeURL, example: "http://yourserver.local:2283")
             SecureField("API key", text: $immichKey)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .textFieldStyle(.roundedBorder)
         } action: {
             guard let url = Self.url(from: immichURL) else { return flow.rejectAddress() }
+            let home = HomeAddressInput(immichHomeURL)
+            if home == .invalid { return flow.rejectHomeAddress() }
             let key = immichKey
-            await flow.connectImmich(url: url, apiKey: key)
+            await flow.connectImmich(url: url, homeURL: home.url, apiKey: key)
             immichKey = ""
         }
     }
@@ -188,6 +197,16 @@ struct SetupView: View {
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
             .textFieldStyle(.roundedBorder)
+    }
+
+    /// The optional home address field and its hint.
+    private func homeField(text: Binding<String>, example: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            urlField("Home address (optional)", text: text)
+            Text("Used when you are at home, for example \(example)")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        }
     }
 
     private static func url(from text: String) -> URL? {

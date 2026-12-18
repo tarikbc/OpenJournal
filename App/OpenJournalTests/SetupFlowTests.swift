@@ -39,6 +39,44 @@ struct SetupFlowTests {
         var lastToken: String? { lock.withLock { _lastToken } }
         func record(token: String?) { lock.withLock { _lastToken = token } }
 
+        private var _urls: [URL] = []
+        private var _down: Set<URL> = []
+        /// The address of each call, in order.
+        var urls: [URL] { lock.withLock { _urls } }
+        /// Calls to these addresses fail in transport.
+        var down: Set<URL> {
+            get { lock.withLock { _down } }
+            set { lock.withLock { _down = newValue } }
+        }
+
+        /// The server as seen at `url`.
+        func at(_ url: URL) -> SetupServer { Reached(url: url, server: self) }
+
+        fileprivate func reach(_ url: URL) throws {
+            let isDown = lock.withLock {
+                _urls.append(url)
+                return _down.contains(url)
+            }
+            if isDown { throw URLError(.cannotConnectToHost) }
+        }
+
+        private struct Reached: SetupServer {
+            let url: URL
+            let server: FakeServer
+            func pair(code: String, deviceName: String) async throws -> PairResult {
+                try server.reach(url)
+                return try await server.pair(code: code, deviceName: deviceName)
+            }
+            func keyring() async throws -> Keyring? {
+                try server.reach(url)
+                return try await server.keyring()
+            }
+            func createKeyring(_ keyring: Keyring) async throws {
+                try server.reach(url)
+                try await server.createKeyring(keyring)
+            }
+        }
+
         func pair(code: String, deviceName: String) async throws -> PairResult {
             if let error = pairError { throw error }
             return try JSONDecoder().decode(
@@ -89,32 +127,69 @@ struct SetupFlowTests {
         func removeAll() throws { try inner.removeAll() }
     }
 
+    /// Addresses in the order they were used.
+    private final class URLLog: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _urls: [URL] = []
+        var urls: [URL] { lock.withLock { _urls } }
+        func append(_ url: URL) { lock.withLock { _urls.append(url) } }
+    }
+
+    private final class ProofLog: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _pairs: [String] = []
+        var pairs: [String] { lock.withLock { _pairs } }
+        func append(_ deviceId: String, _ token: String) { lock.withLock { _pairs.append("\(deviceId)/\(token)") } }
+    }
+
     private struct Harness {
         let flow: SetupFlow
         let server: FakeServer
         let vault: FlakyVault
         let config: AppConfig
         let suite: String
+        /// Addresses given to `makeImmich`.
+        let immichURLs: URLLog
+        /// Home addresses probed, for the server (proof) and for Immich (ping).
+        let probes: URLLog
+        /// The device id and token each server proof was made for.
+        let proofs: ProofLog
         func cleanUp() { UserDefaults().removePersistentDomain(forName: suite) }
     }
 
     private func make(immich: FakeImmich = FakeImmich(), start: SetupFlow.Step = .server, canKeep: Bool = true, allowsNewJournal: Bool = true,
+                      homeAnswers: Bool = true,
                       preload: ((FakeServer, FlakyVault, inout AppConfig) -> Void)? = nil) -> Harness {
         let suite = "oj.setup.tests.\(UUID().uuidString)"
         var config = AppConfig(defaults: UserDefaults(suiteName: suite)!)
         let server = FakeServer()
         let vault = FlakyVault()
+        let immichURLs = URLLog()
+        let probes = URLLog()
+        let proofs = ProofLog()
         preload?(server, vault, &config)
+        let endpoints = EndpointFactory(
+            makeServerProof: { deviceId, token in
+                proofs.append(deviceId, token)
+                return { probes.append($0); return homeAnswers }
+            },
+            immichPing: { probes.append($0); return homeAnswers })
         let flow = SetupFlow(
             start: start, allowsNewJournal: allowsNewJournal, vault: vault, config: config,
-            makeServer: { _, token in server.record(token: token); return server },
-            makeImmich: { _, _ in immich },
+            makeServer: { url, token in server.record(token: token); return server.at(url) },
+            makeImmich: { url, _ in immichURLs.append(url); return immich },
+            endpoints: endpoints,
             canKeepBiometricKey: { canKeep })
-        return Harness(flow: flow, server: server, vault: vault, config: config, suite: suite)
+        return Harness(
+            flow: flow, server: server, vault: vault, config: config, suite: suite, immichURLs: immichURLs, probes: probes,
+            proofs: proofs)
     }
 
     private let serverURL = URL(string: "https://journal.example.com")!
     private let immichURL = URL(string: "https://photos.example.com")!
+    private let serverHome = URL(string: "http://journal.local:8097")!
+    /// Immich on the same host as the server's home address: the only place its home address may be used.
+    private let immichHome = URL(string: "http://journal.local:2283")!
 
     private func existingKeyring() throws -> (Keyring, RecoveryKey, JournalKey) {
         let key = JournalKey.generate()
@@ -557,5 +632,111 @@ struct SetupFlowTests {
         #expect(h.server.lastToken == "saved-token")
         let stored = try await h.vault.journalKey(reason: "test")
         #expect(stored.rawRepresentation == key.rawRepresentation)
+    }
+
+    // MARK: Home addresses
+
+    @Test func provenHomeAddressesUsedAfterPairing() async throws {
+        let h = make()
+        defer { h.cleanUp() }
+        #expect(h.flow.storedServerHomeURL == nil)
+        await h.flow.connectServer(url: serverURL, homeURL: serverHome, inviteCode: "ABCD-1234", deviceName: "Test iPhone")
+        #expect(h.flow.step == .immich)
+        #expect(h.flow.errorMessage == nil)
+        // Pairing has no token to prove the home address with: it uses the away address. The keyring read then
+        // goes home, after a proof made with the new token.
+        #expect(h.server.urls == [serverURL, serverHome])
+        #expect(h.proofs.pairs == ["device-1/token-1"])
+        #expect(h.config.serverURL == serverURL)
+        #expect(h.config.serverHomeURL == serverHome)
+        #expect(h.flow.storedServerHomeURL == serverHome)
+
+        await h.flow.connectImmich(url: immichURL, homeURL: immichHome, apiKey: "immich-key")
+        #expect(h.flow.step == .choose(hasKeyring: false))
+        #expect(!h.immichURLs.urls.isEmpty)
+        #expect(h.immichURLs.urls.allSatisfy { $0 == immichHome })
+        #expect(h.config.immichURL == immichURL)
+        #expect(h.config.immichHomeURL == immichHome)
+        #expect(h.probes.urls == [serverHome, immichHome])
+
+        // The rest of setup uses the home address too.
+        #expect(await h.flow.createNewJournal() != nil)
+        #expect(h.server.urls.last == serverHome)
+        #expect(h.server.uploads.count == 1)
+    }
+
+    @Test func immichOnAnotherHostUsesAway() async throws {
+        let h = make()
+        defer { h.cleanUp() }
+        await h.flow.connectServer(url: serverURL, homeURL: serverHome, inviteCode: "ABCD-1234", deviceName: "Test iPhone")
+        let otherHost = URL(string: "http://photos.local:2283")!
+        await h.flow.connectImmich(url: immichURL, homeURL: otherHost, apiKey: "immich-key")
+        #expect(h.flow.step == .choose(hasKeyring: false))
+        #expect(h.immichURLs.urls.allSatisfy { $0 == immichURL })
+        #expect(!h.probes.urls.contains(otherHost))
+        // Kept: the Addresses sheet explains why it is not used.
+        #expect(h.config.immichHomeURL == otherHost)
+    }
+
+    @Test func unprovenHomeUsesAway() async throws {
+        let h = make(homeAnswers: false)
+        defer { h.cleanUp() }
+        await h.flow.connectServer(url: serverURL, homeURL: serverHome, inviteCode: "ABCD-1234", deviceName: "Test iPhone")
+        #expect(h.flow.step == .immich)
+        #expect(h.server.urls == [serverURL, serverURL])
+        // Kept: the app uses it when it proves itself.
+        #expect(h.config.serverHomeURL == serverHome)
+        await h.flow.connectImmich(url: immichURL, homeURL: immichHome, apiKey: "immich-key")
+        #expect(h.flow.step == .choose(hasKeyring: false))
+        // The server is not proven, so Immich is not even asked at home.
+        #expect(h.immichURLs.urls.allSatisfy { $0 == immichURL })
+        #expect(!h.probes.urls.contains(immichHome))
+        #expect(h.config.immichHomeURL == immichHome)
+    }
+
+    @Test func homeFailureAfterProofRetriesOnAway() async throws {
+        let h = make()
+        defer { h.cleanUp() }
+        // The proof passed, but the keyring request on the home address fails in transport.
+        h.server.down = [serverHome]
+        await h.flow.connectServer(url: serverURL, homeURL: serverHome, inviteCode: "ABCD-1234", deviceName: "Test iPhone")
+        #expect(h.flow.step == .immich)
+        #expect(h.server.urls == [serverURL, serverHome, serverURL])
+        #expect(try h.vault.secret(.deviceToken) == "token-1")
+    }
+
+    @Test func homeAddressMustBeLocal() async throws {
+        let h = make()
+        defer { h.cleanUp() }
+        await h.flow.connectServer(
+            url: serverURL, homeURL: URL(string: "http://journal.example.com")!, inviteCode: "X", deviceName: "d")
+        #expect(h.flow.step == .server)
+        #expect(h.flow.errorMessage == "Use a home address on your local network (for example a .local name).")
+        #expect(h.server.urls.isEmpty)
+        #expect(try h.vault.secret(.deviceToken) == nil)
+        #expect(h.config.serverHomeURL == nil)
+        // Text that is not an address at all.
+        h.flow.rejectHomeAddress()
+        #expect(h.flow.errorMessage == HomeAddress.refusedMessage)
+
+        await h.flow.connectServer(url: serverURL, homeURL: URL(string: "http://192.168.1.20:8097")!, inviteCode: "X", deviceName: "d")
+        #expect(h.flow.step == .immich)
+        await h.flow.connectImmich(url: immichURL, homeURL: URL(string: "http://photos.example.com")!, apiKey: "immich-key")
+        #expect(h.flow.step == .immich)
+        #expect(h.flow.errorMessage == HomeAddress.refusedMessage)
+        #expect(h.immichURLs.urls.isEmpty)
+        #expect(try h.vault.secret(.immichAPIKey) == nil)
+        #expect(h.config.immichHomeURL == nil)
+    }
+
+    @Test func noHomeAddressNeverProbes() async throws {
+        let h = make()
+        defer { h.cleanUp() }
+        await reachChoose(h)
+        #expect(h.flow.step == .choose(hasKeyring: false))
+        #expect(h.probes.urls.isEmpty)
+        #expect(h.server.urls.allSatisfy { $0 == serverURL })
+        #expect(h.config.serverHomeURL == nil)
+        #expect(h.config.immichHomeURL == nil)
     }
 }
