@@ -15,6 +15,11 @@ struct StubReply: Sendable {
     var error: URLError.Code?
     /// Answer after this many seconds.
     var delay: TimeInterval = 0
+    /// More response headers (they replace the default `Content-Type`).
+    var headers: [String: String] = [:]
+    /// Redirect to this URL with `status` (through the URL loading system, so the task's delegate
+    /// is asked whether to follow it).
+    var redirect: URL?
 
     static func json(_ text: String) -> StubReply { StubReply(status: 200, body: Data(text.utf8)) }
 }
@@ -59,9 +64,20 @@ final class StubURLProtocol: URLProtocol, @unchecked Sendable {
             client?.urlProtocol(self, didFailWithError: URLError(code))
             return
         }
+        if let target = reply.redirect {
+            let http = HTTPURLResponse(
+                url: request.url!, statusCode: reply.status, httpVersion: "HTTP/1.1",
+                headerFields: ["Location": target.absoluteString])!
+            var next = request
+            next.url = target
+            client?.urlProtocol(self, wasRedirectedTo: next, redirectResponse: http)
+            client?.urlProtocol(self, didReceive: http, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocolDidFinishLoading(self)
+            return
+        }
         let http = HTTPURLResponse(
             url: request.url!, statusCode: reply.status, httpVersion: "HTTP/1.1",
-            headerFields: ["Content-Type": "application/octet-stream"])!
+            headerFields: ["Content-Type": "application/octet-stream"].merging(reply.headers) { $1 })!
         client?.urlProtocol(self, didReceive: http, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: reply.body)
         client?.urlProtocolDidFinishLoading(self)

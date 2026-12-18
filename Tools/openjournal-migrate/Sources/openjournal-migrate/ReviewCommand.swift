@@ -4,7 +4,8 @@ import OpenJournalCore
 
 // openjournal-migrate review: a local, one-click review of the uncertain photo matches and
 // the proposed day fixes. Reads the out folder and the export; writes only decisions.json and
-// picture caches in the out folder; talks only to the user's own Immich (previews).
+// picture caches in the out folder; talks only to the user's own Immich (previews, videos and
+// "Show more" day searches).
 // Prints counts and the page address only: never titles, text, file names or Immich ids.
 
 enum ReviewCommand {
@@ -26,8 +27,10 @@ enum ReviewCommand {
             say("Warning: the out folder looks synced. It holds private photos; use a local folder.")
         }
         for note in setup.notes { say(note) }
+        // Third-party media are videos only when the probe says so, as in match.
+        let state = await setup.probingVideos()
 
-        let counts = setup.state.counts
+        let counts = state.counts
         guard counts.total > 0 else {
             say("Nothing to review: every match is sure and no day needs a fix.")
             exit(0)
@@ -48,11 +51,19 @@ enum ReviewCommand {
         }
         let pictures = ReviewPictures(
             exportRoot: setup.export.root, out: options.out, client: client, session: session)
+        // Immich videos stream through their own connections, so a long or paused video never
+        // holds back the pictures.
+        let videoConfig = URLSessionConfiguration.ephemeral
+        videoConfig.urlCache = nil
+        videoConfig.timeoutIntervalForRequest = 60
+        videoConfig.httpMaximumConnectionsPerHost = 4
+        let videoSession = URLSession(configuration: videoConfig)
 
         let server: ReviewServer
         let url: URL
         do {
-            server = try ReviewServer(state: setup.state, out: options.out, pictures: pictures)
+            server = try ReviewServer(
+                state: state, out: options.out, pictures: pictures, videoSession: videoSession)
             url = try await server.start()
         } catch {
             fail("Cannot start the review page: \(error.localizedDescription)", code: 1)

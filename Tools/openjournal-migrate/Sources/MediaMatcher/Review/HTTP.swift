@@ -147,24 +147,31 @@ public struct RequestGuard: Sendable {
 }
 
 /// A response with the review server's fixed safety headers: a strict
-/// Content-Security-Policy (nothing from the network; only this server's own script, style
-/// and pictures, and in-memory copies of them as `blob:` URLs), no caching (no private photo
-/// lands in the browser's disk cache), no sniffing, no referrer, no framing, and no CORS headers.
+/// Content-Security-Policy (nothing from the network; only this server's own script, style,
+/// pictures and videos, and in-memory copies of the pictures as `blob:` URLs), no caching (no
+/// private photo lands in the browser's disk cache), no sniffing, no referrer, no framing, and no
+/// CORS headers.
 public struct HTTPResponse: Sendable {
     public static let policy =
-        "default-src 'none'; img-src 'self' blob:; script-src 'self'; style-src 'self'; "
+        "default-src 'none'; img-src 'self' blob:; media-src 'self'; script-src 'self'; style-src 'self'; "
         + "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 
     public var status: Int
     public var contentType: String
     public var body: Data
     public var location: String?
+    /// More headers, such as `Accept-Ranges` and `Content-Range`. Values never hold a line break.
+    public var headers: [(name: String, value: String)]
 
-    public init(status: Int, contentType: String = "text/plain; charset=utf-8", body: Data = Data(), location: String? = nil) {
+    public init(
+        status: Int, contentType: String = "text/plain; charset=utf-8", body: Data = Data(), location: String? = nil,
+        headers: [(name: String, value: String)] = []
+    ) {
         self.status = status
         self.contentType = contentType
         self.body = body
         self.location = location
+        self.headers = headers
     }
 
     public static func text(_ status: Int, _ text: String? = nil) -> HTTPResponse {
@@ -178,6 +185,7 @@ public struct HTTPResponse: Sendable {
     static func reason(_ status: Int) -> String {
         switch status {
         case 200: return "OK"
+        case 206: return "Partial Content"
         case 302: return "Found"
         case 400: return "Bad Request"
         case 403: return "Forbidden"
@@ -186,19 +194,30 @@ public struct HTTPResponse: Sendable {
         case 409: return "Conflict"
         case 413: return "Content Too Large"
         case 415: return "Unsupported Media Type"
+        case 416: return "Range Not Satisfiable"
         case 431: return "Request Header Fields Too Large"
         case 500: return "Internal Server Error"
         case 501: return "Not Implemented"
+        case 502: return "Bad Gateway"
         case 503: return "Service Unavailable"
         default: return "Status"
         }
     }
 
     public var data: Data {
+        head(length: Int64(body.count)) + body
+    }
+
+    /// The status line and headers, for a body of `length` bytes sent after them. Without a
+    /// length the body ends when the connection closes.
+    public func head(length: Int64?) -> Data {
         var head = "HTTP/1.1 \(status) \(Self.reason(status))\r\n"
         head += "Content-Type: \(contentType)\r\n"
-        head += "Content-Length: \(body.count)\r\n"
+        if let length { head += "Content-Length: \(length)\r\n" }
         if let location { head += "Location: \(location)\r\n" }
+        for (name, value) in headers where !name.contains(where: \.isNewline) && !value.contains(where: \.isNewline) {
+            head += "\(name): \(value)\r\n"
+        }
         head += "Content-Security-Policy: \(Self.policy)\r\n"
         head += "Cache-Control: no-store\r\n"
         head += "X-Content-Type-Options: nosniff\r\n"
@@ -206,6 +225,56 @@ public struct HTTPResponse: Sendable {
         head += "X-Frame-Options: DENY\r\n"
         head += "Cross-Origin-Resource-Policy: same-origin\r\n"
         head += "Connection: close\r\n\r\n"
-        return Data(head.utf8) + body
+        return Data(head.utf8)
+    }
+}
+
+/// One `Range: bytes=…` request header. Only a single range is taken (browsers send one for a
+/// video); anything else is refused with 416.
+public enum ByteRange: Equatable, Sendable {
+    /// From `start` to `end`, both included.
+    case part(start: Int64, end: Int64)
+    /// Not one `bytes=` range, or none of it lies in the body: answer 416.
+    case unsatisfiable
+
+    /// The first and last byte asked, in a body of `size` bytes.
+    public static func parse(_ value: String, size: Int64) -> ByteRange {
+        guard let (first, last) = spec(value) else { return .unsatisfiable }
+        switch (first, last) {
+        case (let a?, let b):
+            guard a < size else { return .unsatisfiable }
+            return .part(start: a, end: min(b ?? size - 1, size - 1))
+        case (nil, let n?):
+            guard n > 0, size > 0 else { return .unsatisfiable }
+            return .part(start: max(0, size - n), end: size - 1)
+        case (nil, nil):
+            return .unsatisfiable
+        }
+    }
+
+    /// The value written plainly (`bytes=0-99`, `bytes=100-`, `bytes=-500`), or nil when it is not
+    /// exactly one byte range. For passing a range on without knowing the size.
+    public static func normalized(_ value: String) -> String? {
+        guard let (first, last) = spec(value) else { return nil }
+        return "bytes=\(first.map(String.init) ?? "")-\(last.map(String.init) ?? "")"
+    }
+
+    /// `(first, last)`: `a-b`, `a-` (last nil) or `-n` (first nil, last the suffix length).
+    private static func spec(_ value: String) -> (Int64?, Int64?)? {
+        let text = value.trimmingCharacters(in: .whitespaces)
+        guard text.count <= 100, text.lowercased().hasPrefix("bytes=") else { return nil }
+        let set = text.dropFirst(6).trimmingCharacters(in: .whitespaces)
+        let parts = set.split(separator: "-", maxSplits: 1, omittingEmptySubsequences: false)
+        guard parts.count == 2 else { return nil }
+        func number(_ s: Substring) -> Int64?? {
+            let t = s.trimmingCharacters(in: .whitespaces)
+            if t.isEmpty { return .some(nil) }
+            guard t.count <= 18, t.allSatisfy({ $0.isASCII && $0.isNumber }), let n = Int64(t) else { return nil }
+            return .some(n)
+        }
+        guard let first = number(parts[0]), let last = number(parts[1]) else { return nil }
+        if let a = first, let b = last, b < a { return nil }
+        if first == nil && last == nil { return nil }
+        return (first, last)
     }
 }
