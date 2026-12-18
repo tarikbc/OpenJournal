@@ -397,3 +397,100 @@ final class FakePlaceNaming: PlaceNaming, @unchecked Sendable {
         return names.first { $0.point.distance(to: point) < 300 }.map { PlaceName(name: $0.name, address: "Town") }
     }
 }
+
+// MARK: Photo positions (the entry map, the Places page)
+
+/// A point in São Paulo. Test points are measured from it.
+let P = GeoPoint(latitude: -23.5617, longitude: -46.6917)
+
+/// `point` moved `meters` north (111,195 m per degree of latitude).
+func north(_ point: GeoPoint, _ meters: Double) -> GeoPoint {
+    GeoPoint(latitude: point.latitude + meters / 111_195, longitude: point.longitude)
+}
+
+/// A made-up Immich asset id (a valid UUID) for `n`: "6f1c2a50-0001-4a8e-9c1d-000000000001" for 1.
+func aid(_ n: Int) -> String {
+    String(format: "6f1c2a50-%04d-4a8e-9c1d-%012d", n, n)
+}
+
+/// An entry on journal day `day` with the Immich photos `aid(n)` of `photos`, in that order, and `places`.
+func mapEntry(_ day: String, photos: [Int] = [], places: [Place] = []) -> Entry {
+    let written = Date(timeIntervalSince1970: 1_797_516_309)
+    return Entry(
+        id: UUID(), day: day, timeZone: "America/Sao_Paulo", createdAt: written, updatedAt: written, body: "Notes",
+        media: photos.map { MediaRef(link: .immich(assetId: aid($0)), type: .photo) }, places: places)
+}
+
+extension ImmichFixtures {
+    /// Immich's asset `aid(n)`, taken at noon UTC on `day`, with `point` in its EXIF when given.
+    static func asset(_ n: Int, on day: String, point: GeoPoint? = nil, trashed: Bool = false) -> ImmichAsset {
+        let noon = ISO8601DateFormatter().date(from: "\(day)T12:00:00Z")!
+        return asset(id: aid(n), checksum: checksum(UInt8(n % 256)), takenAt: noon, trashed: trashed, point: point)
+    }
+}
+
+/// A fake Immich for photo positions. The day search answers `days[day]` as given (trashed assets included, so the
+/// store's own check shows); a single read answers the asset with that id, or nil (Immich's 404). `failure` fails
+/// every read. `gate` holds every read; `gates` holds the reads of one day or one asset id. A read that is cancelled
+/// throws `URLError(.cancelled)`, as URLSession does, unless `answersWhenCancelled` (an answer already on its way). It
+/// records the day searches, the single reads and the most reads at the same time.
+final class FakePositionSource: PhotoPositionReading, @unchecked Sendable {
+    private let lock = NSLock()
+    private let days: [String: [ImmichAsset]]
+    private let assets: [String: ImmichAsset]
+    private let gate: TestGate?
+    private let gates: [String: TestGate]
+    private let answersWhenCancelled: Bool
+    private var _failure: (any Error)?
+    private var _dayCalls: [String] = []
+    private var _idCalls: [String] = []
+    private var inFlight = 0
+    private var _mostInFlight = 0
+
+    init(
+        days: [String: [ImmichAsset]] = [:], assets: [ImmichAsset] = [], failure: (any Error)? = nil,
+        gate: TestGate? = nil, gates: [String: TestGate] = [:], answersWhenCancelled: Bool = false
+    ) {
+        self.days = days
+        self.assets = Dictionary(assets.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        _failure = failure
+        self.gate = gate
+        self.gates = gates
+        self.answersWhenCancelled = answersWhenCancelled
+    }
+
+    var failure: (any Error)? {
+        get { lock.withLock { _failure } }
+        set { lock.withLock { _failure = newValue } }
+    }
+
+    var dayCalls: [String] { lock.withLock { _dayCalls } }
+    var idCalls: [String] { lock.withLock { _idCalls } }
+    var mostInFlight: Int { lock.withLock { _mostInFlight } }
+
+    func assets(on window: DayWindow) async throws -> [ImmichAsset] {
+        lock.withLock { _dayCalls.append(window.day) }
+        try await read(window.day)
+        return days[window.day] ?? []
+    }
+
+    func asset(id: String) async throws -> ImmichAsset? {
+        lock.withLock { _idCalls.append(id) }
+        try await read(id)
+        return assets[id]
+    }
+
+    private func read(_ key: String) async throws {
+        lock.withLock {
+            inFlight += 1
+            _mostInFlight = max(_mostInFlight, inFlight)
+        }
+        defer { lock.withLock { inFlight -= 1 } }
+        await gate?.wait()
+        await gates[key]?.wait()
+        // Long enough for another read to overlap if the limit let it.
+        try? await Task.sleep(for: .milliseconds(1))
+        if Task.isCancelled, !answersWhenCancelled { throw URLError(.cancelled) }
+        if let failure { throw failure }
+    }
+}
