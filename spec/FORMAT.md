@@ -192,6 +192,9 @@ may fail 30 times in a minute; after that, every proof request from it gets `429
 Good proofs never count, so devices behind one proxy address do not use up each other's budget. The server tracks at
 most 4096 clients; when that is full and no client's minute has ended, new clients get `429 rate_limited`. The
 pairing lock does not apply.
+The database, its snapshots and its backups are secrets: a stored token hash is the proof key, so anyone who holds
+one can pass the proof for that device (and then receive its token in cleartext on a spoofed home address). After a
+leak of any of them, revoke the devices and pair them again.
 Residual risk: over plain HTTP the proof cannot be bound to the connection, so a fake host that can reach the real
 server could relay the nonce to it and pass the answer back. The real server must therefore be reachable only from
 networks the owner trusts (here, the home LAN and the owner's Meshnet).
