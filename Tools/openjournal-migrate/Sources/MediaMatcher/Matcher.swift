@@ -64,16 +64,21 @@ public final class MatchSession: Sendable {
         var pairs: [String: Float] = [:]
         /// Immich id -> the export assets that hold it as `matched`.
         var claims: [String: [Claim]] = [:]
+        /// Export asset key -> the Immich id it holds.
+        var claimed: [String: String] = [:]
 
-        mutating func release(keys: Set<String>) {
-            for (id, list) in claims {
-                let kept = list.filter { !keys.contains($0.key) }
-                if kept.count != list.count { claims[id] = kept.isEmpty ? nil : kept }
+        mutating func release(keys: some Sequence<String>) {
+            for key in keys {
+                guard let id = claimed.removeValue(forKey: key) else { continue }
+                claims[id]?.removeAll { $0.key == key }
+                if claims[id]?.isEmpty == true { claims[id] = nil }
             }
         }
 
         mutating func claim(_ id: String, key: String, file: URL?) {
+            release(keys: [key])
             claims[id, default: []].append(Claim(key: key, file: file))
+            claimed[key] = id
         }
     }
 
@@ -86,9 +91,10 @@ public final class MatchSession: Sendable {
     public func claim(_ result: MatchResult, file: URL?) {
         let key = Matcher.key(entryFile: result.entryFile, assetId: result.assetId)
         state.withLock { s in
-            s.release(keys: [key])
             if result.status == .matched, let id = result.immichAssetId {
                 s.claim(id, key: key, file: file)
+            } else {
+                s.release(keys: [key])
             }
         }
     }
@@ -151,7 +157,12 @@ public struct Matcher: Sendable {
         probe: (URL) async throws -> MediaInfo, already: [String: MatchResult],
         session: MatchSession = MatchSession()
     ) async throws -> [MatchResult] {
-        var state = session.state.withLock { $0 }
+        // Moved out (not copied) for the call, and put back even when cancelled.
+        var state = session.state.withLock { s in
+            let taken = s
+            s = MatchSession.State()
+            return taken
+        }
         defer { session.state.withLock { $0 = state } }
         var scored: [Scored] = []
 
