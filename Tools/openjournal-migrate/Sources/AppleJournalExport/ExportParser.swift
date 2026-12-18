@@ -36,7 +36,7 @@ public enum ExportParser {
             issues.append(contentsOf: result.issues)
         }
         entries.sort { ($0.day, $0.sourceFile) < ($1.day, $1.sourceFile) }
-        return ExportParseResult(entries: entries, issues: issues)
+        return ExportParseResult(root: root, entries: entries, issues: issues)
     }
 
     private static func locateRoot(_ folder: URL) throws -> URL {

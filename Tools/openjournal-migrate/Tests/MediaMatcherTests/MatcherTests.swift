@@ -12,10 +12,12 @@ final class FakeSource: CandidateSource, @unchecked Sendable {
     private var byDay: [String: [ImmichAsset]]
     private(set) var calls: [String] = []
     var failingDays: Set<String> = []
+    var cancellingDays: Set<String> = []
     init(_ byDay: [String: [ImmichAsset]]) { self.byDay = byDay }
     func assets(day: String) async throws -> [ImmichAsset] {
         lock.withLock { calls.append(day) }
         if failingDays.contains(day) { throw URLError(.badServerResponse) }
+        if cancellingDays.contains(day) { throw URLError(.cancelled) }
         return byDay[day] ?? []
     }
 }
@@ -25,11 +27,21 @@ final class FakeComparer: PictureComparer, @unchecked Sendable {
     /// Distance by Immich asset id; optional override by "file|id".
     var table: [String: Float]
     var failing: Set<String> = []
+    /// Throws `URLError(.cancelled)` for these ids.
+    var cancelling: Set<String> = []
+    /// Cancels the calling task on the first call, then answers normally.
+    var cancelTaskOnCall = false
     private(set) var calls: [String] = []
+    private(set) var prepared: [[String]] = []
     init(_ table: [String: Float] = [:]) { self.table = table }
+    func prepare(immichAssetIds: [String]) async {
+        lock.withLock { prepared.append(immichAssetIds) }
+    }
     func distance(exportFile: URL, immichAssetId: String) async throws -> Float {
         lock.withLock { calls.append("\(exportFile.lastPathComponent)|\(immichAssetId)") }
+        if cancelTaskOnCall { withUnsafeCurrentTask { $0?.cancel() } }
         if failing.contains(immichAssetId) { throw URLError(.fileDoesNotExist) }
+        if cancelling.contains(immichAssetId) { throw URLError(.cancelled) }
         return table["\(exportFile.lastPathComponent)|\(immichAssetId)"] ?? table[immichAssetId]
             ?? 0.1
     }
@@ -86,7 +98,7 @@ struct Harness {
     func run(
         _ entries: [ExportEntry], source: FakeSource, comparer: FakeComparer,
         already: [String: MatchResult] = [:], config: MatcherConfig = MatcherConfig(),
-        onResult: (@Sendable (MatchResult) async -> Void)? = nil
+        session: MatchSession = MatchSession()
     ) async throws -> [MatchResult] {
         let infos = self.infos
         return try await Matcher(source: source, comparer: comparer, config: config).match(
@@ -96,7 +108,7 @@ struct Harness {
                     throw MediaProbeError.unreadable(url.lastPathComponent)
                 }
                 return i
-            }, already: already, onResult: onResult)
+            }, already: already, session: session)
     }
 }
 
@@ -328,13 +340,11 @@ func todaySource(_ a: [ImmichAsset]) -> FakeSource { FakeSource([dayString: a]) 
         let src = todaySource([immich("I1"), immich("I2")])
         let cmp = FakeComparer(["I2": 0.2])
         cmp.failing = ["I1"]
-        let seen = Seen()
-        let r = try await h.run([h.entry([a, b, c])], source: src, comparer: cmp, onResult: { await seen.add($0) })
+        let r = try await h.run([h.entry([a, b, c])], source: src, comparer: cmp)
         #expect(r.count == 3)
-        // I1 failed, I2 scored: never matched, reviewed with the scored candidate.
-        #expect(r[0].status == .review && r[0].candidates == ["I2"] && r[0].note == "compare failed")
-        #expect(r[2].status == .review && r[2].candidates == ["I2"] && r[2].note == "compare failed")
-        #expect(await seen.count == 3)
+        // I1 failed, I2 scored: never matched, reviewed with the scored candidate first.
+        #expect(r[0].status == .review && r[0].candidates == ["I2", "I1"] && r[0].note == "compare failed")
+        #expect(r[2].status == .review && r[2].candidates == ["I2", "I1"] && r[2].note == "compare failed")
         // Failed results are retried on resume.
         let key = Matcher.key(entryFile: "2026-12-11.html", assetId: "a")
         let again = try await h.run([h.entry([a])], source: todaySource([immich("I1"), immich("I2")]), comparer: FakeComparer(["I2": 0.2]), already: [key: r[0]])
@@ -416,8 +426,142 @@ func todaySource(_ a: [ImmichAsset]) -> FakeSource { FakeSource([dayString: a]) 
     }
 }
 
-actor Seen {
-    private var items: [MatchResult] = []
-    func add(_ r: MatchResult) { items.append(r) }
-    var count: Int { items.count }
+// MARK: Failures, cancellation, sessions
+
+@Suite struct MatcherFailureTests {
+    @Test func failedComparisonKeepsCandidateInReview() async throws {
+        var h = Harness()
+        // Picture path: the failed candidate follows the scored one.
+        let a = h.asset("a", date: nil)
+        let cmp = FakeComparer(["I2": 0.1])
+        cmp.failing = ["I1"]
+        let r = try await h.run([h.entry([a])], source: todaySource([immich("I1"), immich("I2")]), comparer: cmp)
+        #expect(r[0].status == .review && r[0].candidates == ["I2", "I1"] && r[0].note == "compare failed")
+        // Nothing scored: still review, with the failed candidates.
+        let b = h.asset("b", date: nil)
+        let cmp2 = FakeComparer()
+        cmp2.failing = ["I1", "I2"]
+        let r2 = try await h.run([h.entry([b])], source: todaySource([immich("I1"), immich("I2")]), comparer: cmp2)
+        #expect(r2[0].status == .review && r2[0].candidates == ["I1", "I2"] && r2[0].note == "compare failed")
+        // Burst where every comparison fails.
+        let c = h.asset("c")
+        let cmp3 = FakeComparer()
+        cmp3.failing = ["B1", "B2"]
+        let burst = todaySource([immich("B1"), immich("B2", at: base.addingTimeInterval(1))])
+        let r3 = try await h.run([h.entry([c])], source: burst, comparer: cmp3)
+        #expect(r3[0].status == .review && r3[0].candidates == ["B1", "B2"] && r3[0].note == "compare failed")
+        // A scored candidate too far away does not hide a failed one.
+        let d = h.asset("d", date: nil)
+        let cmp4 = FakeComparer(["I2": 0.9])
+        cmp4.failing = ["I1"]
+        let r4 = try await h.run([h.entry([d])], source: todaySource([immich("I1"), immich("I2")]), comparer: cmp4)
+        #expect(r4[0].status == .review && r4[0].candidates == ["I1"])
+    }
+
+    @Test func loneTimeMatchCompareFailureGoesToReview() async throws {
+        var h = Harness()
+        let a = h.asset("a")
+        let cmp = FakeComparer()
+        cmp.failing = ["I1"]
+        let r = try await h.run([h.entry([a])], source: todaySource([immich("I1")]), comparer: cmp)
+        #expect(r[0].status == .review)
+        #expect(r[0].candidates == ["I1"])
+        #expect(r[0].immichAssetId == nil)
+        #expect(r[0].note == "compare failed")
+    }
+
+    @Test func cancellationStopsRun() async throws {
+        var h = Harness()
+        let a = h.asset("a"), b = h.asset("b", date: base.addingTimeInterval(60))
+        let h2 = h
+        // URLError.cancelled from the comparer is cancellation, not a failed comparison.
+        let cmp = FakeComparer()
+        cmp.cancelling = ["I1"]
+        await #expect(throws: CancellationError.self) {
+            _ = try await h2.run([h2.entry([a])], source: todaySource([immich("I1")]), comparer: cmp)
+        }
+        // The same from the candidate source.
+        let src = todaySource([immich("I1")])
+        src.cancellingDays = [dayString]
+        await #expect(throws: CancellationError.self) {
+            _ = try await h2.run([h2.entry([a])], source: src, comparer: FakeComparer())
+        }
+        // A cancelled task stops before the next asset.
+        let cmp2 = FakeComparer()
+        cmp2.cancelTaskOnCall = true
+        let two = todaySource([immich("I1"), immich("I2", at: base.addingTimeInterval(60))])
+        let task = Task {
+            try await h2.run([h2.entry([a, b])], source: two, comparer: cmp2)
+        }
+        await #expect(throws: CancellationError.self) { _ = try await task.value }
+        #expect(cmp2.calls == ["a.heic|I1"])
+    }
+
+    @Test func partialReadGivesNoHash() throws {
+        var n = 0
+        let broken = Matcher.sha256(reading: {
+            n += 1
+            if n == 1 { return Data("abc".utf8) }
+            throw CocoaError(.fileReadUnknown)
+        })
+        #expect(broken == nil)
+        var m = 0
+        let whole = Matcher.sha256(reading: {
+            m += 1
+            return m == 1 ? Data("abc".utf8) : Data()
+        })
+        #expect(whole == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+    }
+
+    @Test func sessionKeepsCachesAcrossCalls() async throws {
+        var h = Harness()
+        let a = h.asset("a", date: nil), b = h.asset("b", date: nil)
+        let session = MatchSession()
+        let src = todaySource([immich("I1"), immich("I2")])
+        let cmp = FakeComparer(["I1": 0.1, "I2": 0.9])
+        _ = try await h.run([h.entry([a])], source: src, comparer: cmp, session: session)
+        _ = try await h.run([h.entry("2026-12-11b.html", [a, b])], source: src, comparer: cmp, session: session)
+        #expect(src.calls.count == 3)
+        // a's pairs come from the session; only b is compared again.
+        #expect(cmp.calls.filter { $0.hasPrefix("a.heic") }.count == 2)
+        #expect(cmp.calls.filter { $0.hasPrefix("b.heic") }.count == 2)
+    }
+
+    @Test func earlierCallsClaimTheirMatches() async throws {
+        var h = Harness()
+        let a = h.asset("a"), b = h.asset("b", date: base.addingTimeInterval(1))
+        let c = h.asset("c", date: base.addingTimeInterval(-1), bytes: "a")
+        let session = MatchSession()
+        let src = todaySource([immich("I1")])
+        let r1 = try await h.run([h.entry("2026-12-11.html", [a])], source: src, comparer: FakeComparer(), session: session)
+        #expect(r1[0].status == .matched && r1[0].immichAssetId == "I1")
+        let already = Dictionary(uniqueKeysWithValues: r1.map { (Matcher.key(entryFile: $0.entryFile, assetId: $0.assetId), $0) })
+        // A later call cannot take I1 ...
+        let r2 = try await h.run([h.entry("2026-12-11b.html", [b])], source: src, comparer: FakeComparer(), already: already, session: session)
+        #expect(r2[0].status == .review && r2[0].candidates == ["I1"] && r2[0].immichAssetId == nil)
+        // ... unless its file is byte-identical to the holder's.
+        let r3 = try await h.run([h.entry("2026-12-11c.html", [c])], source: src, comparer: FakeComparer(), already: already, session: session)
+        #expect(r3[0].status == .matched && r3[0].immichAssetId == "I1")
+        // A claim seeded from saved results works the same way.
+        let fresh = MatchSession()
+        fresh.claim(r1[0], file: h.folder.appendingPathComponent("a.heic"))
+        let r4 = try await h.run([h.entry("2026-12-11b.html", [b])], source: src, comparer: FakeComparer(), session: fresh)
+        #expect(r4[0].status == .review)
+        // Reusing the holder's own result is not a clash.
+        let r5 = try await h.run([h.entry("2026-12-11.html", [a])], source: src, comparer: FakeComparer(), already: already, session: session)
+        #expect(r5 == r1)
+    }
+
+    @Test func pictureCandidatesAreAnnouncedFirst() async throws {
+        var h = Harness()
+        let a = h.asset("a", date: nil)
+        let cmp = FakeComparer(["I1": 0.1, "I2": 0.9])
+        _ = try await h.run([h.entry([a])], source: todaySource([immich("I1"), immich("I2")]), comparer: cmp)
+        #expect(cmp.prepared == [["I1", "I2"]])
+        // One candidate needs no announcement.
+        let b = h.asset("b")
+        let cmp2 = FakeComparer()
+        _ = try await h.run([h.entry([b])], source: todaySource([immich("I1")]), comparer: cmp2)
+        #expect(cmp2.prepared.isEmpty)
+    }
 }

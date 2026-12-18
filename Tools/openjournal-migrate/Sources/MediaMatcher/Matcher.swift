@@ -2,6 +2,7 @@ import AppleJournalExport
 import CryptoKit
 import Foundation
 import OpenJournalCore
+import Synchronization
 
 public enum MatchMethod: String, Codable, Sendable { case time, timeAndPicture, picture }
 public enum MatchStatus: String, Codable, Sendable { case matched, review, unmatched, skipped }
@@ -48,6 +49,51 @@ public struct MatcherConfig: Sendable {
     }
 }
 
+/// State shared by every `match` call of one run, so a run cut into chunks fetches each day
+/// and compares each pair once, and a later chunk cannot take an Immich asset an earlier
+/// chunk matched. Use one session with one `match` call at a time.
+public final class MatchSession: Sendable {
+    struct Claim: Sendable {
+        let key: String
+        let file: URL?
+    }
+
+    struct State: Sendable {
+        var days: [String: [ImmichAsset]] = [:]
+        var failedDays: Set<String> = []
+        var pairs: [String: Float] = [:]
+        /// Immich id -> the export assets that hold it as `matched`.
+        var claims: [String: [Claim]] = [:]
+
+        mutating func release(keys: Set<String>) {
+            for (id, list) in claims {
+                let kept = list.filter { !keys.contains($0.key) }
+                if kept.count != list.count { claims[id] = kept.isEmpty ? nil : kept }
+            }
+        }
+
+        mutating func claim(_ id: String, key: String, file: URL?) {
+            claims[id, default: []].append(Claim(key: key, file: file))
+        }
+    }
+
+    let state = Mutex(State())
+
+    public init() {}
+
+    /// Records a result from an earlier run (for example `matches.json`), so a new match
+    /// cannot take its Immich asset. `file` is the export file, for the identical-file rule.
+    public func claim(_ result: MatchResult, file: URL?) {
+        let key = Matcher.key(entryFile: result.entryFile, assetId: result.assetId)
+        state.withLock { s in
+            s.release(keys: [key])
+            if result.status == .matched, let id = result.immichAssetId {
+                s.claim(id, key: key, file: file)
+            }
+        }
+    }
+}
+
 public struct Matcher: Sendable {
     let source: CandidateSource
     let comparer: PictureComparer
@@ -74,19 +120,13 @@ public struct Matcher: Sendable {
 
     private struct Scored {
         var index: Int
+        var key: String
         var result: MatchResult
         var file: URL?
         var timeDiff: TimeInterval?
         /// Other plausible Immich ids, best first.
         var alternatives: [String]
         var fixed: Bool
-    }
-
-    /// Caches shared by all assets of one run.
-    private struct RunState {
-        var days: [String: [ImmichAsset]] = [:]
-        var failedDays: Set<String> = []
-        var pairs: [String: Float] = [:]
     }
 
     static let retryNotes = ["probe failed", "compare failed", "candidates failed"]
@@ -96,16 +136,28 @@ public struct Matcher: Sendable {
         return retryNotes.contains { n.hasPrefix($0) }
     }
 
+    /// True for task cancellation, a cancelled URL load, or any error in a cancelled task.
+    static func isCancellation(_ error: Error) -> Bool {
+        if error is CancellationError { return true }
+        if let e = error as? URLError, e.code == .cancelled { return true }
+        return Task.isCancelled
+    }
+
+    /// Matches the assets of `entries`. Throws only `CancellationError`; every other problem
+    /// is recorded on the asset. `already` results are reused (unless they failed) and win
+    /// clashes; so do the matches that earlier calls recorded in `session`.
     public func match(
         _ entries: [ExportEntry], exportFolder: URL,
         probe: (URL) async throws -> MediaInfo, already: [String: MatchResult],
-        onResult: (@Sendable (MatchResult) async -> Void)? = nil
+        session: MatchSession = MatchSession()
     ) async throws -> [MatchResult] {
-        var state = RunState()
+        var state = session.state.withLock { $0 }
+        defer { session.state.withLock { $0 = state } }
         var scored: [Scored] = []
 
         for entry in entries {
             for asset in entry.assets {
+                try Task.checkCancellation()
                 let key = Matcher.key(entryFile: entry.sourceFile, assetId: asset.id)
                 let file = asset.file.map { exportFolder.appendingPathComponent($0) }
                 if let prev = already[key],
@@ -113,31 +165,30 @@ public struct Matcher: Sendable {
                 {
                     scored.append(
                         Scored(
-                            index: scored.count, result: prev, file: file, timeDiff: nil,
-                            alternatives: [], fixed: true))
+                            index: scored.count, key: key, result: prev, file: file,
+                            timeDiff: nil, alternatives: [], fixed: true))
                     continue
                 }
                 var item = try await score(
                     entry: entry, asset: asset, file: file, probe: probe, state: &state)
                 item.index = scored.count
+                item.key = key
                 scored.append(item)
             }
         }
-        resolveClashes(&scored)
-        let results = scored.map(\.result)
-        if let onResult { for r in results { await onResult(r) } }
-        return results
+        resolveClashes(&scored, state: &state)
+        return scored.map(\.result)
     }
 
     // MARK: Scoring one asset
 
     private func score(
         entry: ExportEntry, asset: ExportAsset, file: URL?,
-        probe: (URL) async throws -> MediaInfo, state: inout RunState
+        probe: (URL) async throws -> MediaInfo, state: inout MatchSession.State
     ) async throws -> Scored {
         func make(_ r: MatchResult, timeDiff: TimeInterval? = nil, alt: [String] = []) -> Scored {
             Scored(
-                index: 0, result: r, file: file, timeDiff: timeDiff, alternatives: alt,
+                index: 0, key: "", result: r, file: file, timeDiff: timeDiff, alternatives: alt,
                 fixed: false)
         }
         func base(_ status: MatchStatus, note: String? = nil) -> MatchResult {
@@ -158,6 +209,7 @@ public struct Matcher: Sendable {
         do {
             info = try await probe(file)
         } catch {
+            if Matcher.isCancellation(error) { throw CancellationError() }
             return make(base(.unmatched, note: "probe failed: \(error)"))
         }
         let wantsVideo = asset.kind == .video || (asset.kind == .thirdPartyMedia && info.isVideo)
@@ -192,9 +244,8 @@ public struct Matcher: Sendable {
                 do {
                     list = try await source.assets(day: day)
                     state.days[day] = list
-                } catch is CancellationError {
-                    throw CancellationError()
                 } catch {
+                    if Matcher.isCancellation(error) { throw CancellationError() }
                     state.failedDays.insert(day)
                     failure = "candidates failed"
                     continue
@@ -221,21 +272,26 @@ public struct Matcher: Sendable {
             return true
         }
 
+        /// Candidates whose comparison failed, in the order tried. They stay reviewable.
+        var failed: [String] = []
+        func pairKey(_ c: ImmichAsset) -> String { "\(file.path)\u{1F}\(c.id)" }
         func cachedDistance(_ c: ImmichAsset) async throws -> Float? {
-            let k = "\(file.path)\u{1F}\(c.id)"
+            let k = pairKey(c)
             if let v = state.pairs[k] { return v }
             do {
                 let v = try await comparer.distance(exportFile: file, immichAssetId: c.id)
                 state.pairs[k] = v
                 return v
-            } catch is CancellationError {
-                throw CancellationError()
             } catch {
+                if Matcher.isCancellation(error) { throw CancellationError() }
                 failure = "compare failed"
+                if !failed.contains(c.id) { failed.append(c.id) }
                 return nil
             }
         }
         func scoreAll(_ list: [ImmichAsset]) async throws -> [(ImmichAsset, Float)] {
+            let todo = list.filter { state.pairs[pairKey($0)] == nil }.map(\.id)
+            if todo.count > 1 { await comparer.prepare(immichAssetIds: todo) }
             var s: [(ImmichAsset, Float)] = []
             for c in list { if let d = try await cachedDistance(c) { s.append((c, d)) } }
             return s.enumerated().sorted {
@@ -249,9 +305,20 @@ public struct Matcher: Sendable {
             guard let best = s.first, best.1 <= config.acceptDistance else { return false }
             return s.count == 1 || s[1].1 - best.1 >= Matcher.clearMargin
         }
+        /// Scored ids within `limit`, best first, then the failed ones.
+        func plausible(_ s: [(ImmichAsset, Float)], limit: Float?) -> [String] {
+            var ids = s.filter { limit == nil || $0.1 <= limit! }.map(\.0.id)
+            for id in failed where !ids.contains(id) { ids.append(id) }
+            return ids
+        }
         func review(_ s: [(ImmichAsset, Float)], limit: Float?) -> [String] {
-            s.filter { limit == nil || $0.1 <= limit! }.prefix(Matcher.maxReviewCandidates)
-                .map(\.0.id)
+            Array(plausible(s, limit: limit).prefix(Matcher.maxReviewCandidates))
+        }
+        func reviewOrUnmatched(_ ids: [String], note: String? = nil) -> Scored {
+            make(
+                MatchResult(
+                    entryFile: entry.sourceFile, assetId: asset.id,
+                    status: ids.isEmpty ? .unmatched : .review, candidates: ids, note: note))
         }
         /// A result with a failure is never `matched`.
         func finish(_ item: Scored) -> Scored {
@@ -277,9 +344,8 @@ public struct Matcher: Sendable {
             if near.count == 1 {
                 let c = near[0]
                 let s = try await scoreAll([c])
-                guard let d = s.first?.1 else {
-                    return finish(make(base(.unmatched), timeDiff: diff(c), alt: []))
-                }
+                // A failed comparison leaves the time match for review, never trusted alone.
+                guard let d = s.first?.1 else { return finish(reviewOrUnmatched([c.id])) }
                 if d <= config.reviewDistance {
                     return finish(
                         make(
@@ -288,11 +354,7 @@ public struct Matcher: Sendable {
                                 status: .matched, immichAssetId: c.id, method: .time,
                                 distance: d), timeDiff: diff(c), alt: [c.id]))
                 }
-                return finish(
-                    make(
-                        MatchResult(
-                            entryFile: entry.sourceFile, assetId: asset.id, status: .review,
-                            candidates: [c.id])))
+                return finish(reviewOrUnmatched([c.id]))
             }
             if near.count > 1 {
                 let s = try await scoreAll(near)
@@ -303,14 +365,9 @@ public struct Matcher: Sendable {
                                 entryFile: entry.sourceFile, assetId: asset.id,
                                 status: .matched, immichAssetId: s[0].0.id,
                                 method: .timeAndPicture, distance: s[0].1),
-                            timeDiff: diff(s[0].0), alt: s.map(\.0.id)))
+                            timeDiff: diff(s[0].0), alt: plausible(s, limit: nil)))
                 }
-                let ids = review(s, limit: nil)
-                return finish(
-                    make(
-                        MatchResult(
-                            entryFile: entry.sourceFile, assetId: asset.id,
-                            status: ids.isEmpty ? .unmatched : .review, candidates: ids)))
+                return finish(reviewOrUnmatched(review(s, limit: nil)))
             }
             pool = filtered.sorted {
                 (abs($0.fileCreatedAt.timeIntervalSince(date)), $0.id)
@@ -327,21 +384,15 @@ public struct Matcher: Sendable {
 
         // Picture comparison against the day's candidates.
         let s = try await scoreAll(Array(pool.prefix(Matcher.maxPictureCandidates)))
-        guard let best = s.first, best.1 <= config.reviewDistance else {
-            return finish(make(base(.unmatched, note: dateNote)))
-        }
         if clearBest(s) {
+            let best = s[0]
             let r = MatchResult(
                 entryFile: entry.sourceFile, assetId: asset.id, status: .matched,
                 immichAssetId: best.0.id, method: .picture, distance: best.1, note: dateNote)
             return finish(
-                make(r, timeDiff: diff(best.0), alt: review(s, limit: config.reviewDistance)))
+                make(r, timeDiff: diff(best.0), alt: plausible(s, limit: config.reviewDistance)))
         }
-        return finish(
-            make(
-                MatchResult(
-                    entryFile: entry.sourceFile, assetId: asset.id, status: .review,
-                    candidates: review(s, limit: config.reviewDistance), note: dateNote)))
+        return finish(reviewOrUnmatched(review(s, limit: config.reviewDistance), note: dateNote))
     }
 
     /// Unknown (nil or 0) width or height passes the filter.
@@ -356,29 +407,47 @@ public struct Matcher: Sendable {
 
     // MARK: One Immich asset, one export asset
 
-    private func resolveClashes(_ scored: inout [Scored]) {
+    /// Within the batch, the closest match keeps a contested Immich asset. Results reused from
+    /// `already` and matches that earlier calls claimed always keep theirs. A loser goes to
+    /// review, unless its file is byte-identical to a keeper's.
+    private func resolveClashes(_ scored: inout [Scored], state: inout MatchSession.State) {
+        let batchKeys = Set(scored.map(\.key))
+        var hashes: [URL: String?] = [:]
+        func hash(_ file: URL?) -> String? {
+            guard let file else { return nil }
+            if let h = hashes[file] { return h }
+            let h = Matcher.sha256(file)
+            hashes[file] = h
+            return h
+        }
+
         var groups: [String: [Int]] = [:]
         for (i, s) in scored.enumerated() where s.result.status == .matched {
             if let id = s.result.immichAssetId { groups[id, default: []].append(i) }
         }
-        for (assetId, members) in groups where members.count > 1 {
+        for (assetId, members) in groups {
+            let external = (state.claims[assetId] ?? []).filter { !batchKeys.contains($0.key) }
+            guard members.count > 1 || !external.isEmpty else { continue }
             func key(_ i: Int) -> (Double, Float) {
                 (scored[i].timeDiff ?? .infinity, scored[i].result.distance ?? .infinity)
             }
             let fixed = members.filter { scored[$0].fixed }
             var keepers: [Int]
-            if !fixed.isEmpty {
+            if !fixed.isEmpty || !external.isEmpty {
                 keepers = fixed
             } else {
                 let best = members.map(key).min { $0 < $1 }!
                 let tied = members.filter { key($0) == best }
-                let hashes = Set(tied.map { Matcher.sha256(scored[$0].file) })
+                let tiedHashes = Set(tied.map { hash(scored[$0].file) })
                 // A full tie shares the asset only when the files are identical.
-                keepers = (tied.count == 1 || (hashes.count == 1 && hashes.first! != nil)) ? tied : []
+                keepers =
+                    (tied.count == 1 || (tiedHashes.count == 1 && tiedHashes.first! != nil))
+                    ? tied : []
             }
-            let keeperHashes = Set(keepers.compactMap { Matcher.sha256(scored[$0].file) })
+            var keeperHashes = Set(keepers.compactMap { hash(scored[$0].file) })
+            for claim in external { if let h = hash(claim.file) { keeperHashes.insert(h) } }
             for i in members where !scored[i].fixed && !keepers.contains(i) {
-                if let h = Matcher.sha256(scored[i].file), keeperHashes.contains(h) { continue }
+                if let h = hash(scored[i].file), keeperHashes.contains(h) { continue }
                 var remaining = scored[i].alternatives.filter { $0 != assetId }
                 if remaining.isEmpty { remaining = [assetId] }
                 scored[i].result.status = .review
@@ -388,15 +457,29 @@ public struct Matcher: Sendable {
                 scored[i].result.candidates = Array(remaining.prefix(Matcher.maxReviewCandidates))
             }
         }
+
+        state.release(keys: batchKeys)
+        for s in scored where s.result.status == .matched {
+            if let id = s.result.immichAssetId { state.claim(id, key: s.key, file: s.file) }
+        }
     }
 
     /// Streams the file, so large videos never load into memory at once.
-    private static func sha256(_ file: URL?) -> String? {
+    static func sha256(_ file: URL?) -> String? {
         guard let file, let handle = try? FileHandle(forReadingFrom: file) else { return nil }
         defer { try? handle.close() }
+        return sha256(reading: { try handle.read(upToCount: 1 << 20) })
+    }
+
+    /// Nil when a read fails part way: a partial hash could equal another file's.
+    static func sha256(reading next: () throws -> Data?) -> String? {
         var hasher = SHA256()
-        while let chunk = try? handle.read(upToCount: 1 << 20), !chunk.isEmpty {
-            hasher.update(data: chunk)
+        do {
+            while let chunk = try next(), !chunk.isEmpty {
+                hasher.update(data: chunk)
+            }
+        } catch {
+            return nil
         }
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }

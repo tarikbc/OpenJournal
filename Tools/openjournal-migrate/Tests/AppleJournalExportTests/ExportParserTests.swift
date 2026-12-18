@@ -235,7 +235,10 @@ private func photoBody(id: String, file: String) -> String {
         let outer = FileManager.default.temporaryDirectory.appendingPathComponent("oj-outer-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: outer, withIntermediateDirectories: true)
         try FileManager.default.moveItem(at: root, to: outer.appendingPathComponent("AppleJournalEntries"))
-        #expect(try ExportParser.parse(folder: outer).entries.count == 1)
+        let parsed = try ExportParser.parse(folder: outer)
+        #expect(parsed.entries.count == 1)
+        #expect(parsed.root.standardizedFileURL == outer.appendingPathComponent("AppleJournalEntries").standardizedFileURL)
+        #expect(try ExportParser.parse(folder: outer.appendingPathComponent("AppleJournalEntries")).root.lastPathComponent == "AppleJournalEntries")
         #expect(throws: ExportParserError.self) {
             try ExportParser.parse(folder: FileManager.default.temporaryDirectory.appendingPathComponent("nope-\(UUID().uuidString)"))
         }

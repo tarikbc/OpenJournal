@@ -120,10 +120,13 @@ public struct ParseIssue: Codable, Sendable, Equatable {
 }
 
 public struct ExportParseResult: Sendable {
+    /// The folder that holds `Entries/` and `Resources/`. Asset `file` paths are relative to it.
+    public let root: URL
     public let entries: [ExportEntry]
     public let issues: [ParseIssue]
 
-    public init(entries: [ExportEntry], issues: [ParseIssue]) {
+    public init(root: URL, entries: [ExportEntry], issues: [ParseIssue]) {
+        self.root = root
         self.entries = entries
         self.issues = issues
     }
