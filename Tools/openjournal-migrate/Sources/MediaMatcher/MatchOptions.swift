@@ -60,18 +60,25 @@ public struct MatchOptions: Sendable {
         let key = (environment["IMMICH_API_KEY"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !key.isEmpty else { throw UsageError("Set IMMICH_API_KEY.") }
 
-        guard let url = URL(string: immich), let host = url.host, !host.isEmpty,
-            let scheme = url.scheme?.lowercased(),
-            scheme == "https" || (scheme == "http" && ["localhost", "127.0.0.1", "::1"].contains(host))
-        else {
-            throw UsageError("The Immich URL must start with https:// (http:// only for localhost).")
-        }
+        guard let url = immichAddress(immich) else { throw UsageError(badImmich) }
 
         func folder(_ path: String) -> URL {
             URL(fileURLWithPath: (path as NSString).expandingTildeInPath, isDirectory: true)
         }
         return MatchOptions(
             export: folder(export), immich: url, out: folder(out), limit: limit, apiKey: key)
+    }
+
+    static let badImmich = "The Immich URL must start with https:// (http:// only for localhost)."
+
+    /// The address when the API key may be sent to it: https, or plain http only to this Mac
+    /// (localhost, 127.0.0.1, ::1). Nil otherwise.
+    public static func immichAddress(_ text: String) -> URL? {
+        guard let url = URL(string: text), let host = url.host, !host.isEmpty,
+            let scheme = url.scheme?.lowercased(),
+            scheme == "https" || (scheme == "http" && ["localhost", "127.0.0.1", "::1"].contains(host))
+        else { return nil }
+        return url
     }
 
     /// Creates the out folder with permissions 700, or reuses the out folder of an earlier

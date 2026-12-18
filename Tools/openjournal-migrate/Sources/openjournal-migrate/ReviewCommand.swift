@@ -39,13 +39,12 @@ enum ReviewCommand {
         config.timeoutIntervalForRequest = 20
         config.httpMaximumConnectionsPerHost = 4
         let session = URLSession(configuration: config)
-        var client: ImmichClient?
-        if let key = options.apiKey, let immich = setup.immich {
-            client = ImmichClient(baseURL: immich, apiKey: key, session: session)
-        } else if options.apiKey == nil {
+        // The key goes only to the match run's server, under the same rule as match.
+        let client = setup.client(apiKey: options.apiKey, session: session)
+        if options.apiKey == nil {
             say("No IMMICH_API_KEY: Immich pictures show as small thumbnails.")
-        } else {
-            say("No Immich address in run.json: Immich pictures show as small thumbnails.")
+        } else if client == nil {
+            say(setup.immichProblem ?? "No Immich address: Immich pictures show as small thumbnails.")
         }
         let pictures = ReviewPictures(
             exportRoot: setup.export.root, out: options.out, client: client, session: session)

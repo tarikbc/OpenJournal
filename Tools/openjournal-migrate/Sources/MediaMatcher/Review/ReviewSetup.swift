@@ -1,19 +1,22 @@
 import AppleJournalExport
 import CryptoKit
 import Foundation
+import OpenJournalCore
 
-/// `openjournal-migrate review --out <folder> [--export <folder>] [--no-open]`.
+/// `openjournal-migrate review --out <folder> [--export <folder>] [--immich <url>] [--no-open]`.
 public struct ReviewOptions: Sendable {
     public var out: URL
     /// The extracted export; nil to use the one the last match recorded in `run.json`.
     public var export: URL?
+    /// The Immich address; when given it must be the one the match run recorded.
+    public var immich: URL?
     /// Open the page in the default browser.
     public var open: Bool
     /// From `IMMICH_API_KEY` only, for large previews. Never printed, never written.
     public var apiKey: String?
 
     public static let usage = """
-        Usage: openjournal-migrate review --out <folder> [--export <folder>] [--no-open]
+        Usage: openjournal-migrate review --out <folder> [--export <folder>] [--immich <url>] [--no-open]
         Set IMMICH_API_KEY for large Immich previews; without it the review shows small thumbnails.
         """
 
@@ -37,19 +40,24 @@ public struct ReviewOptions: Sendable {
                 name = arg
                 value = next
             }
-            guard ["--out", "--export"].contains(name) else {
+            guard ["--out", "--export", "--immich"].contains(name) else {
                 throw UsageError("Unknown option \(name).\n\(usage)")
             }
             values[name] = value
         }
         guard let out = values["--out"], !out.isEmpty else { throw UsageError(usage) }
         if let e = values["--export"], e.isEmpty { throw UsageError(usage) }
+        var immich: URL?
+        if let text = values["--immich"] {
+            guard let url = MatchOptions.immichAddress(text) else { throw UsageError(MatchOptions.badImmich) }
+            immich = url
+        }
         func folder(_ path: String) -> URL {
             URL(fileURLWithPath: (path as NSString).expandingTildeInPath, isDirectory: true)
         }
         let key = (environment["IMMICH_API_KEY"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         return ReviewOptions(
-            out: folder(out), export: values["--export"].map(folder), open: open,
+            out: folder(out), export: values["--export"].map(folder), immich: immich, open: open,
             apiKey: key.isEmpty ? nil : key)
     }
 }
@@ -57,7 +65,7 @@ public struct ReviewOptions: Sendable {
 extension ReviewOptions: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
     public var description: String {
         "ReviewOptions(out: \(out.path), export: \(export?.path ?? "from run.json"), open: \(open), "
-            + "apiKey: \(apiKey == nil ? "none" : "<redacted>"))"
+            + "immich: \(immich?.absoluteString ?? "from run.json"), apiKey: \(apiKey == nil ? "none" : "<redacted>"))"
     }
 
     public var debugDescription: String { description }
@@ -66,7 +74,7 @@ extension ReviewOptions: CustomStringConvertible, CustomDebugStringConvertible, 
         Mirror(
             self,
             children: [
-                "out": out, "export": export as Any, "open": open,
+                "out": out, "export": export as Any, "immich": immich as Any, "open": open,
                 "apiKey": apiKey == nil ? "none" : "<redacted>",
             ])
     }
@@ -78,8 +86,11 @@ extension ReviewOptions: CustomStringConvertible, CustomDebugStringConvertible, 
 public struct ReviewSetup: Sendable {
     public let state: ReviewState
     public let export: ExportParseResult
-    /// The Immich server of the match run, from `run.json`.
+    /// The Immich server of the match run (from `run.json`, or `--immich` when it is the same),
+    /// when the API key may be sent to it; nil otherwise.
     public let immich: URL?
+    /// Why there is no `immich`, as a line to print (without the address).
+    public let immichProblem: String?
     /// The SHA-256 of `matches.json`.
     public let matches: String
     /// Lines to print (no titles, names or ids).
@@ -135,9 +146,34 @@ public struct ReviewSetup: Sendable {
                 "decisions.json was made for an earlier matches.json: kept \(after) of \(before) choices that still fit. "
                     + "The old file is \(loaded.backup?.lastPathComponent ?? "kept").")
         }
+        // The key goes only to the server of the match run, and only under the rule of match.
+        let recorded = try MatchOptions.recordedServer(out: out)
+        var immich: URL?
+        var problem: String?
+        if let given = options.immich {
+            if let recorded, MatchOptions.serverKey(given) != MatchOptions.serverKey(recorded) {
+                throw UsageError(
+                    "This out folder was made with another Immich server. Give the address you gave to match, or leave out --immich.")
+            }
+            immich = given
+        } else if let recorded {
+            immich = MatchOptions.immichAddress(recorded.absoluteString)
+            if immich == nil {
+                problem =
+                    "The Immich address in run.json is not https (or http to this Mac), so the key is not sent: Immich pictures show as small thumbnails."
+            }
+        } else {
+            problem = "No Immich address in run.json: Immich pictures show as small thumbnails."
+        }
         let state = ReviewState(entries: export.entries, results: file.results, decisions: decisions)
         return ReviewSetup(
-            state: state, export: export, immich: try MatchOptions.recordedServer(out: out),
-            matches: sha, notes: notes)
+            state: state, export: export, immich: immich, immichProblem: problem, matches: sha,
+            notes: notes)
+    }
+
+    /// The client for the previews: nil without a key or without an address the key may go to.
+    public func client(apiKey: String?, session: URLSession) -> ImmichClient? {
+        guard let apiKey, let immich else { return nil }
+        return ImmichClient(baseURL: immich, apiKey: apiKey, session: session)
     }
 }

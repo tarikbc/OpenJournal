@@ -54,8 +54,15 @@ private struct MatchedFolder {
         for text in ["\(o)", String(reflecting: o), dumped] { #expect(!text.contains("secret")) }
         let plain = try ReviewOptions.parse(["review", "--out=~/o"], environment: ["IMMICH_API_KEY": " "])
         #expect(plain.out.path == NSHomeDirectory() + "/o" && plain.export == nil && plain.open && plain.apiKey == nil)
+        // --immich follows the rule of match: https, or http only to this Mac.
+        let named = try ReviewOptions.parse(["review", "--out", "/o", "--immich", "https://photos.example.org/"], environment: [:])
+        #expect(named.immich?.absoluteString == "https://photos.example.org/")
+        #expect(try ReviewOptions.parse(["review", "--out", "/o", "--immich=http://127.0.0.1:2283"], environment: [:]).immich?.port == 2283)
         for bad in [["review"], ["match", "--out", "/o"], ["review", "--out"], ["review", "--out", "/o", "--fast"],
-                    ["review", "--out", ""], ["review", "--export", "/e"]] {
+                    ["review", "--out", ""], ["review", "--export", "/e"],
+                    ["review", "--out", "/o", "--immich", "http://photos.example.org"],
+                    ["review", "--out", "/o", "--immich", "ftp://photos.example.org"],
+                    ["review", "--out", "/o", "--immich", ""]] {
             #expect(throws: UsageError.self, "\(bad)") { try ReviewOptions.parse(bad, environment: [:]) }
         }
     }
@@ -100,6 +107,46 @@ private struct MatchedFolder {
         #expect(saved.sameMatches && saved.decisions.media.count == 1)
         let names = try FileManager.default.contentsOfDirectory(atPath: f.out.path)
         #expect(names.contains { $0.hasPrefix("decisions-") })
+    }
+
+    @Test func theKeyGoesOnlyToAnAddressMatchWouldAccept() async throws {
+        // A good address: a client for the previews.
+        let good = try MatchedFolder()
+        let setup = try ReviewSetup.prepare(try good.options())
+        #expect(setup.immichProblem == nil)
+        #expect(setup.client(apiKey: "test-key", session: URLSession(configuration: .ephemeral)) != nil)
+        #expect(setup.client(apiKey: nil, session: URLSession(configuration: .ephemeral)) == nil)
+
+        // run.json names a plain-http address on another machine (edited, or damaged): the key
+        // is never sent there, and the review says why in one line.
+        let (host, session) = StubURLProtocol.install { _ in StubReply(status: 200, body: TestPictures.jpeg(seed: 0, width: 100, height: 75)) }
+        let f = try MatchedFolder()
+        let run = f.out.appendingPathComponent("run.json")
+        try Data(#"{"immich": "http://\#(host)", "matcherVersion": 4, "export": "\#(f.root.path)"}"#.utf8).write(to: run)
+        let unsafe = try ReviewSetup.prepare(try f.options())
+        #expect(unsafe.immich == nil)
+        let problem = try #require(unsafe.immichProblem)
+        #expect(problem.contains("not sent") && !problem.contains(host))
+        #expect(unsafe.client(apiKey: "test-key", session: session) == nil)
+        let pictures = ReviewPictures(
+            exportRoot: f.root, out: f.out, client: unsafe.client(apiKey: "test-key", session: session), session: session)
+        #expect(await pictures.immich(id: "A") == nil)
+        #expect(StubURLProtocol.requests(host).isEmpty)
+
+        // --immich must be the address of the match run.
+        let same = try ReviewSetup.prepare(try good.options("--immich https://PHOTOS.example.org/api"))
+        #expect(same.immich.map(MatchOptions.serverKey) == "https://photos.example.org")
+        do {
+            _ = try ReviewSetup.prepare(try good.options("--immich https://other.example.org"))
+            Issue.record("another server was accepted")
+        } catch let e as UsageError {
+            #expect(e.message.contains("another Immich server"))
+        }
+        // With no address recorded, --immich is used as given.
+        let none = try MatchedFolder()
+        try Data(#"{"immich": "", "export": "\#(none.root.path)"}"#.utf8).write(to: none.out.appendingPathComponent("run.json"))
+        #expect(try ReviewSetup.prepare(try none.options()).immich == nil)
+        #expect(try ReviewSetup.prepare(try none.options("--immich https://photos.example.org")).immich != nil)
     }
 
     @Test func refusesWhatItCannotUse() throws {
