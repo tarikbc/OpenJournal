@@ -39,14 +39,15 @@ struct AppModelTests {
         /// reaches another test's model.
         @MainActor func model(
             directory: URL? = nil, notificationCenter: NotificationCenter = NotificationCenter(),
-            backgroundTime: (any BackgroundTime)? = nil, currentDate: @escaping () -> Date = Date.init
+            backgroundTime: (any BackgroundTime)? = nil, mediaSession: URLSession? = nil,
+            currentDate: @escaping () -> Date = Date.init
         ) -> AppModel {
             let api = api
             let clock = clock
             return AppModel(
                 vault: vault, config: config, storeDirectory: directory ?? self.directory,
                 makeAPI: { _, _ in api }, makeKeyringServer: { _, _ in api }, backgroundTime: backgroundTime,
-                now: { clock.instant },
+                mediaSession: mediaSession, now: { clock.instant },
                 biometryLockedOut: { false }, currentDate: currentDate, notificationCenter: notificationCenter,
                 notifications: notifications, marker: marker)
         }
@@ -632,6 +633,91 @@ struct AppModelTests {
         #expect(model.screen == .locked)
         #expect(player.currentItem == nil)
         #expect(video.state == .loading)
+    }
+
+    /// Photo positions live while the journal is open: the lock empties the store, also for a page that still holds
+    /// it, and drops it.
+    @Test func lockDropsPhotoPositions() async throws {
+        let rig = try Rig()
+        // The demo Immich answers for the rig's Immich address.
+        let model = rig.model(mediaSession: DemoImmich.session())
+        #expect(model.photoPositions == nil)
+        await model.unlock()
+        await model.syncTask?.value
+        let repository = try #require(model.repository)
+        var entry = draft("Snow")
+        entry.media = [MediaRef(link: .immich(assetId: "6f1c2a50-0008-4a8e-9c1d-000000000008"), type: .photo)]
+        _ = try await repository.save(entry, original: nil)
+        let positions = try #require(model.photoPositions)
+        await positions.load(repository.entries)
+        #expect(positions.positions.count == 1)
+        #expect(positions.state == .finished)
+
+        model.lockNow()
+        #expect(model.photoPositions == nil)
+        #expect(positions.positions.isEmpty)
+        #expect(positions.state == .idle)
+    }
+
+    /// Stats live while the journal is open, with the calendar's habit start: the lock empties the model, also for a
+    /// page that still holds it, and drops it.
+    @Test func lockDropsStats() async throws {
+        let rig = try Rig()
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .current
+        let now = calendar.date(from: DateComponents(year: 2026, month: 12, day: 18, hour: 21)) ?? Date()
+        let model = rig.model(currentDate: { now })
+        #expect(model.stats == nil)
+        await model.unlock()
+        await model.syncTask?.value
+        let repository = try #require(model.repository)
+        let saved = try await repository.save(draft("Snow"), original: nil)
+        model.calendar?.habitStart = "2026-12-01"
+        let stats = try #require(model.stats)
+        await stats.refresh()
+        guard case .ready(let counted) = stats.state else {
+            Issue.record("expected stats, got \(stats.state)")
+            return
+        }
+        #expect(counted.content.entryCount == 1)
+        #expect(counted.consistency.start == CalendarDay("2026-12-01"))
+        #expect(counted.today == CalendarDay("2026-12-18"))
+        #expect(stats.entry(saved.id)?.body == "Snow")
+
+        model.lockNow()
+        #expect(model.stats == nil)
+        #expect(stats.state == .idle)
+        #expect(stats.entry(saved.id) == nil)
+        await stats.refresh()
+        #expect(stats.state == .idle)
+    }
+
+    /// A new Immich key: the store read with the old key is emptied, and a new one reads with the new key.
+    @Test func newImmichKeyReplacesPhotoPositions() async throws {
+        let rig = try Rig()
+        let model = rig.model(mediaSession: DemoImmich.session())
+        await model.unlock()
+        await model.syncTask?.value
+        let repository = try #require(model.repository)
+        var entry = draft("Snow")
+        entry.media = [MediaRef(link: .immich(assetId: "6f1c2a50-0008-4a8e-9c1d-000000000008"), type: .photo)]
+        _ = try await repository.save(entry, original: nil)
+        let old = try #require(model.photoPositions)
+        await old.load(repository.entries)
+        #expect(old.positions.count == 1)
+
+        model.immichKeyChanged()
+        let new = try #require(model.photoPositions)
+        #expect(new !== old)
+        #expect(old.positions.isEmpty)
+        #expect(new.positions.isEmpty)
+        await new.load(repository.entries)
+        #expect(new.positions.count == 1)
+
+        // While locked, a new key makes no store.
+        model.lockNow()
+        model.immichKeyChanged()
+        #expect(model.photoPositions == nil)
     }
 
     @Test func pendingPhotoResolvedAfterSync() async throws {

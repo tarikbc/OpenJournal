@@ -117,6 +117,11 @@ final class AppModel {
     private(set) var reminders: RemindersModel?
     /// On-device search over the open journal. Made at unlock; the lock clears it (query, results, index) and drops it.
     private(set) var search: SearchModel?
+    /// Where the journal's Immich photos were taken (the maps), read through the media layer. Made at unlock; the lock
+    /// clears it and drops it.
+    private(set) var photoPositions: PhotoPositions?
+    /// The Stats page's numbers, in memory only. Made at unlock; the lock clears it and drops it.
+    private(set) var stats: StatsModel?
     /// The iPhone's local notifications (a fake in tests).
     @ObservationIgnored let notifications: any NotificationScheduling
     /// The plain day marker that the bedtime check reads. The lock never deletes it.
@@ -352,6 +357,9 @@ final class AppModel {
                 config: config, center: notifications, marker: marker, now: currentDate,
                 onChange: { [weak self] in self?.entriesChanged() })
             search = SearchModel(repository: repository)
+            stats = StatsModel(
+                repository: repository, habitStart: { [weak self] in self?.calendar?.habitStart }, now: currentDate)
+            photoPositions = PhotoPositions(source: media?.endpoint)
             screen = .journal
             observeEntries(of: repository)
             entriesChanged()
@@ -422,6 +430,12 @@ final class AppModel {
         // The search's query, results and index go too, also from a view that still holds the model.
         search?.clear()
         search = nil
+        // The stats go too, also from a page that still holds the model.
+        stats?.clear()
+        stats = nil
+        // The photo points go too, also from a page that still holds the store.
+        photoPositions?.clear()
+        photoPositions = nil
         // A day not shown yet waits for the next unlock; its route is chosen again from the entries then.
         if habitRoute != nil, let habitRouteDay { pendingDay = habitRouteDay }
         habitRoute = nil
@@ -747,10 +761,12 @@ final class AppModel {
     }
 
     /// A new Immich key is stored (Settings › Change Immich key): the video players stop, and the media layer is made
-    /// again on the stored key.
+    /// again on the stored key. An open journal's photo positions start again on it.
     func immichKeyChanged() {
         dropMedia()
         makeMediaIfNeeded()
+        photoPositions?.clear()
+        photoPositions = repository == nil ? nil : PhotoPositions(source: media?.endpoint)
     }
 
     /// The Change Immich key page, or nil without an Immich address. A key that works is stored, then

@@ -4,38 +4,12 @@ import MapKit
 import OpenJournalCore
 import Synchronization
 
-/// A point on Earth where a photo was taken. Coordinates stay in memory, and go into an entry only inside the sealed
-/// entry (as a `Place` the user adds). Nothing logs them.
-struct GeoPoint: Sendable, Hashable {
-    var latitude: Double
-    var longitude: Double
-
-    init(latitude: Double, longitude: Double) {
-        self.latitude = latitude
-        self.longitude = longitude
-    }
-
-    /// Nil for a missing or invalid point, and for 0,0 (a broken GPS tag, not a place in the sea).
-    init?(latitude: Double?, longitude: Double?) {
-        guard let latitude, let longitude, latitude.isFinite, longitude.isFinite, abs(latitude) <= 90,
-            abs(longitude) <= 180, latitude != 0 || longitude != 0
-        else { return nil }
-        self.init(latitude: latitude, longitude: longitude)
-    }
-
+/// `GeoPoint` is in OpenJournalCore; the app adds the point of a Core Location fix.
+extension GeoPoint {
+    /// Nil for no fix and for a fix with no valid position (negative horizontal accuracy).
     init?(_ location: CLLocation?) {
         guard let location, location.horizontalAccuracy >= 0 else { return nil }
         self.init(latitude: location.coordinate.latitude, longitude: location.coordinate.longitude)
-    }
-
-    /// The distance in meters along the Earth's surface (haversine).
-    func distance(to other: GeoPoint) -> Double {
-        let radians = Double.pi / 180
-        let dLat = (other.latitude - latitude) * radians
-        let dLon = (other.longitude - longitude) * radians
-        let a = sin(dLat / 2) * sin(dLat / 2)
-            + cos(latitude * radians) * cos(other.latitude * radians) * sin(dLon / 2) * sin(dLon / 2)
-        return 6_371_000 * 2 * atan2(sqrt(a), sqrt(1 - a))
     }
 }
 

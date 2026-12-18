@@ -54,13 +54,7 @@ final class CalendarModel {
     /// The streaks and the days to fill now. Computed from the repository's entries on each read: read it once per
     /// screen update. Conflict copies fill their day but never make it crowded.
     var stats: HabitStats {
-        var days: [String] = []
-        var copyDays: [String] = []
-        for entry in repository.entries {
-            if entry.conflictOf == nil { days.append(entry.day) } else { copyDays.append(entry.day) }
-        }
-        return HabitStats(
-            entryDays: days, today: today, start: chosenStart.flatMap { CalendarDay($0) }, conflictCopyDays: copyDays)
+        HabitStats(entries: repository.entries, today: today, start: chosenStart.flatMap { CalendarDay($0) })
     }
 
     /// The months the calendar shows: from the month of the habit start or of the first entry up to today (the

@@ -2,11 +2,12 @@ import OpenJournalCore
 import SwiftUI
 
 /// The journal (screen 1): a timeline of entry cards with collages, newest journal day first, grouped by month.
-/// "+" opens Today's photos, then the editor; a card opens the reading view (screen 4). The Calendar button opens the
-/// calendar with the streaks; More › Settings opens Settings (screen 8) as a sheet. A journal day asked for elsewhere
-/// (`AppModel.habitRoute`: a calendar tap on an empty day, a day to fill) opens here when no sheet is up: Today's
-/// photos on that day, then the editor. The search field sits next to "+" in the bottom bar; while the search is open,
-/// its results (screen 7) take the place of the cards.
+/// "+" opens Today's photos, then the editor; a card opens the reading view (screen 4). The Places button opens every
+/// entry on one map; the Calendar button opens the calendar with the streaks (and from it, the Stats page); More ›
+/// Settings opens Settings (screen 8) as a sheet. A journal day asked for elsewhere (`AppModel.habitRoute`: a calendar
+/// tap on an empty day, a day to fill) opens here when no sheet is up: Today's photos on that day, then the editor. The
+/// search field sits next to "+" in the bottom bar; while the search is open, its results (screen 7) take the place of
+/// the cards.
 ///
 /// The timeline is lazy: only the cards on screen are drawn, with thumbnails. Entries come decrypted from the
 /// repository; nothing here decrypts or logs them.
@@ -140,6 +141,11 @@ struct JournalListView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityHidden(true)
+        }
+        ToolbarItem(placement: .topBarTrailing) {
+            Button { path.append(.places(nil)) } label: { Image(systemName: "map") }
+                .accessibilityLabel("Places")
+                .accessibilityIdentifier("placesButton")
         }
         ToolbarItem(placement: .topBarTrailing) {
             Button { path.append(.calendar) } label: { Image(systemName: "calendar") }
@@ -276,6 +282,10 @@ struct JournalListView: View {
                     entryID: id, repository: repository, edit: { openEditor($0) }, changed: { model.startSync() },
                     deleted: { model.startSync() })
             }
+        case .entryMap(let id):
+            if let repository = model.repository {
+                EntryMapView(entryID: id, repository: repository)
+            }
         case .calendar:
             if let calendar = model.calendar {
                 CalendarView(model: calendar, open: open, showDaysToFill: { path.append(.daysToFill) })
@@ -287,6 +297,18 @@ struct JournalListView: View {
         case .daysToFill:
             if let calendar = model.calendar {
                 DaysToFillView(model: calendar, open: { model.open(day: $0) }, showDay: { path.append(.day($0)) })
+            }
+        case .places(let focus):
+            if let repository = model.repository, let positions = model.photoPositions {
+                PlacesView(
+                    repository: repository, positions: positions, focus: focus, today: today,
+                    open: { path.append(.entry($0)) })
+                // A new store (a new Immich key) makes a new page model.
+                .id(ObjectIdentifier(positions))
+            }
+        case .stats:
+            if let stats = model.stats, let calendar = model.calendar {
+                StatsView(model: stats, firstWeekday: calendar.firstWeekday)
             }
         }
     }

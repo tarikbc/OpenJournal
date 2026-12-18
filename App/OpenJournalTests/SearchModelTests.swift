@@ -1,6 +1,8 @@
 import Foundation
 import OpenJournalCore
+import SwiftUI
 import Testing
+import UIKit
 @testable import OpenJournal
 
 /// Search in the app: it runs after a pause in typing, off the main actor, on the entries in memory; a newer query
@@ -176,6 +178,20 @@ struct SearchModelTests {
         #expect(bold == ["praia", "coração"])
         let title = try #require(hit.title.map(SearchResultsView.attributed))
         #expect(String(title.characters) == "Dia de praia")
+    }
+
+    /// The marks use the accent. In dark mode the accent is the lighter #8276EE, which reads on the dark rows.
+    @Test func marksUseTheAccent() throws {
+        #expect(SearchResultsView.markColor == Color.accentColor)
+        let accent = try #require(UIColor(named: "AccentColor"))
+        func rgb(_ style: UIUserInterfaceStyle) -> [Int] {
+            var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
+            accent.resolvedColor(with: UITraitCollection(userInterfaceStyle: style))
+                .getRed(&red, green: &green, blue: &blue, alpha: &alpha)
+            return [red, green, blue].map { Int(($0 * 255).rounded()) }
+        }
+        #expect(rgb(.light) == [0x5B, 0x4B, 0xDB])
+        #expect(rgb(.dark) == [0x82, 0x76, 0xEE])
     }
 
     // MARK: Lock

@@ -61,16 +61,23 @@ final class EditorUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Remove place Pinheiros market"].waitForExistence(timeout: 5))
 
         // Saved: the card shows the day's title and the text styled, as a bullet; the entry opens in the reading view,
-        // then in the editor with all three.
+        // then in the editor with all three. The title says the date, so the card's footer has only the place and the
+        // reading view's date line only the time.
         app.buttons["doneButton"].tap()
         let row = app.staticTexts["• Cold and bright"]
         XCTAssertTrue(row.waitForExistence(timeout: 10))
         XCTAssertTrue(app.staticTexts["Friday, 18 Dec 2026"].exists)
+        let card = app.buttons.matching(identifier: "entryCard").firstMatch
+        XCTAssertTrue(card.label.contains("Pinheiros market"), card.label)
+        XCTAssertFalse(card.label.contains("Today"), card.label)
         row.tap()
         let edit = app.buttons["editEntryButton"]
         XCTAssertTrue(edit.waitForExistence(timeout: 10))
         XCTAssertTrue(app.descendants(matching: .any)["entryPlaceCard"].exists)
         XCTAssertEqual(app.staticTexts["entryTitle"].label, "Friday, 18 Dec 2026")
+        let dateLine = app.staticTexts["entryDateLine"]
+        XCTAssertTrue(dateLine.exists)
+        XCTAssertFalse(dateLine.label.localizedCaseInsensitiveContains("December"), dateLine.label)
         edit.tap()
         XCTAssertTrue(app.buttons["Remove place Pinheiros market"].waitForExistence(timeout: 10))
         XCTAssertEqual(app.textViews["entryBodyEditor"].value as? String, "Cold and bright\n")

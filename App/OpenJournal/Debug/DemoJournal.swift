@@ -4,7 +4,8 @@ import OpenJournalCore
 
 /// Demo entries for the `-uitest-demo-journal` launch argument (with `-uitest-memory`): a few made-up entries around
 /// today's journal day, with the demo Immich photos (`DemoImmich`), a photo still on the iPhone (`DemoPhotoLibrary`),
-/// places, and Apple Journal extras. Fake data only, for screenshots and UI checks.
+/// places, and Apple Journal extras. Fake data only, for screenshots and UI checks. An entry written in OpenJournal has
+/// no `source`, as the editor writes it; the Apple Journal ones have the import's source.
 enum DemoJournal {
     /// The demo entries around `now`, sealed with `key` at revision 1, for the in-memory server.
     static func sealed(key: JournalKey, now: Date = Date()) -> [(id: UUID, blob: Data)] {
@@ -69,7 +70,7 @@ enum DemoJournal {
                     - Ana laughing at the **pastel** line
                     """,
                 media: [immich(1), immich(3, .video), immich(2), immich(4), immich(5)], places: [market, square],
-                source: "iphone"),
+                source: nil),
             Entry(
                 id: UUID(uuidString: "D0000000-0000-4000-8000-000000000002")!, day: swimDay, timeZone: zone,
                 createdAt: at(swimDay, 21, 5), updatedAt: at(swimDay, 21, 5), title: "Late swim",
@@ -78,7 +79,7 @@ enum DemoJournal {
                 places: [
                     Place(name: "Ubatuba", address: "São Paulo", latitude: -23.4336, longitude: -45.0711, source: .search)
                 ],
-                source: "iphone"),
+                source: nil),
             Entry(
                 id: UUID(uuidString: "D0000000-0000-4000-8000-000000000003")!, day: rainDay, timeZone: zone,
                 createdAt: at(rainDay, 22, 10), updatedAt: at(rainDay, 22, 10), title: "Rainy Thursday",
@@ -100,7 +101,7 @@ enum DemoJournal {
                     Extra(kind: "workout", text: "Outdoor Run · 8.2 km · 46 min"),
                     Extra(kind: "activity", text: "Walking · 12408 steps"),
                 ],
-                source: "iphone"),
+                source: nil),
             Entry(
                 id: UUID(uuidString: "D0000000-0000-4000-8000-000000000005")!, day: dinnerDay, timeZone: zone,
                 createdAt: at(dinnerDay, 23, 40), updatedAt: at(dinnerDay, 23, 40), title: "Dinner at Girondino",
@@ -111,7 +112,7 @@ enum DemoJournal {
                         name: "Café Girondino", address: "Centro, São Paulo", latitude: -23.5450, longitude: -46.6340,
                         source: .search)
                 ],
-                source: "iphone"),
+                source: nil),
             Entry(
                 id: UUID(uuidString: "D0000000-0000-4000-8000-000000000006")!, day: snowDay, timeZone: zone,
                 createdAt: at(snowDay, 0, 0), updatedAt: at(snowDay, 0, 0), title: nil,
@@ -134,7 +135,7 @@ enum DemoJournal {
                         name: "Praia do Félix", address: "Ubatuba, São Paulo", latitude: -23.3925,
                         longitude: -44.9667, source: .search)
                 ],
-                source: "iphone"),
+                source: nil),
             Entry(
                 id: UUID(uuidString: "D0000000-0000-4000-8000-000000000008")!, day: newYearDay, timeZone: zone,
                 createdAt: at(newYearDay, 22, 0), updatedAt: at(newYearDay, 22, 0), title: "Jantar em casa",
@@ -165,7 +166,7 @@ enum DemoJournal {
                 Entry(
                     id: UUID(), day: day, timeZone: zone, createdAt: written, updatedAt: written,
                     title: titles[entries.count % titles.count],
-                    body: "A made-up entry for the demo journal.\nGrateful for a calm day.", source: "iphone"))
+                    body: "A made-up entry for the demo journal.\nGrateful for a calm day.", source: nil))
         }
         for offset in stride(from: 1_100, through: 1_091, by: -1) { add(offset, hour: 22) }
         for offset in stride(from: 838, through: 4, by: -1) {

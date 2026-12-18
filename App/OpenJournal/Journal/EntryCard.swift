@@ -19,8 +19,10 @@ struct EntryCardContent: Equatable {
     let mood: String?
     /// Imported from Apple Journal (plan 3b).
     let isImported: Bool
+    /// The title is the day's default title (`EntryDay.isDateTitle`): the footer leaves out the day.
+    let titleIsDate: Bool
 
-    init(entry: Entry, today: String) {
+    init(entry: Entry, today: String, locale: Locale = .current) {
         id = entry.id
         let title = entry.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         self.title = title.isEmpty ? nil : title
@@ -31,11 +33,13 @@ struct EntryCardContent: Equatable {
         pendingCount = Self.pendingCount(entry.media)
         mood = Self.mood(entry.extras)
         isImported = Self.isImported(entry)
+        titleIsDate = EntryDay.isDateTitle(entry.title, of: entry.day, locale: locale)
     }
 
-    /// "Today · Pinheiros market".
+    /// "Today · Pinheiros market". Without the day when the title is the day's default title (it says the date): only
+    /// the place, or nothing.
     var footer: String {
-        [dayText, placeName].compactMap { $0 }.joined(separator: " · ")
+        [titleIsDate ? nil : dayText, placeName].compactMap { $0 }.joined(separator: " · ")
     }
 
     static let previewLines = 6
@@ -81,7 +85,8 @@ struct EntryCardContent: Equatable {
 }
 
 /// One timeline card (screen 1): the collage, chips (mood, "Imported", the sync badges), the title, a few lines of
-/// text, the day and place, and an actions button. The card opens the reading view; Edit and Delete are in its menu.
+/// text, the day and place (no day under a title that is the day's default), and an actions button. The card opens the
+/// reading view; Edit and Delete are in its menu.
 struct EntryCard: View {
     let entry: Entry
     let content: EntryCardContent
@@ -127,17 +132,23 @@ struct EntryCard: View {
                         .foregroundStyle(content.title == nil ? .primary : .secondary)
                         .lineLimit(3)
                 }
-                Label {
-                    Text(content.footer)
-                } icon: {
-                    Image(systemName: content.placeName == nil ? "calendar" : "mappin.and.ellipse")
+                if content.footer.isEmpty {
+                    // The actions button's line.
+                    Color.clear
+                        .frame(height: 32)
+                } else {
+                    Label {
+                        Text(content.footer)
+                    } icon: {
+                        Image(systemName: content.placeName == nil ? "calendar" : "mappin.and.ellipse")
+                    }
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    // Room for the actions button on the same line.
+                    .padding(.trailing, 44)
+                    .frame(minHeight: 32, alignment: .leading)
                 }
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                // Room for the actions button on the same line.
-                .padding(.trailing, 44)
-                .frame(minHeight: 32, alignment: .leading)
             }
             .multilineTextAlignment(.leading)
             .padding(.horizontal, 18)

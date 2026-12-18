@@ -105,6 +105,7 @@ struct RootView: View {
                 .environment(\.pendingPhotoLoader, model.library)
                 .environment(\.videoPlayback, model.videoPlayback)
                 .environment(\.mapSnapshots, model.mapSnapshots)
+                .environment(\.photoPositions, model.photoPositions)
         }
     }
 
