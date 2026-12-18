@@ -218,11 +218,14 @@ func todaySource(_ a: [ImmichAsset]) -> FakeSource { FakeSource([dayString: a]) 
         let rotated = immich("I1", w: 4000, h: 3000)
         let r = try await h.run([h.entry([a])], source: todaySource([rotated]), comparer: FakeComparer())
         #expect(r[0].status == .matched)
-        // A different shape never matches.
+        // A different shape never matches; at the same second it is offered for review.
         let b = h.asset("b")
         let square = immich("I2", w: 3000, h: 3000)
         let r2 = try await h.run([h.entry([b])], source: todaySource([square]), comparer: FakeComparer(["I2": 0]))
-        #expect(r2[0].status == .unmatched)
+        #expect(r2[0].status == .review && r2[0].candidates == ["I2"] && r2[0].note == "edited copy?")
+        let c = h.asset("c", date: nil)
+        let r3 = try await h.run([h.entry([c])], source: todaySource([square]), comparer: FakeComparer(["I2": 0]))
+        #expect(r3[0].status == .unmatched)
     }
 
     @Test func videoDurationMustAgree() async throws {
@@ -231,7 +234,7 @@ func todaySource(_ a: [ImmichAsset]) -> FakeSource { FakeSource([dayString: a]) 
         let ok = try await h.run([h.entry([v])], source: todaySource([immich("V1", type: "VIDEO", duration: 11000)]), comparer: FakeComparer())
         #expect(ok[0].status == .matched)
         let bad = try await h.run([h.entry([v])], source: todaySource([immich("V2", type: "VIDEO", duration: 20000)]), comparer: FakeComparer(["V2": 0]))
-        #expect(bad[0].status == .unmatched)
+        #expect(bad[0].status == .review && bad[0].note == "edited copy?")
     }
 
     @Test func immichDurationIsMilliseconds() async throws {
@@ -240,7 +243,7 @@ func todaySource(_ a: [ImmichAsset]) -> FakeSource { FakeSource([dayString: a]) 
         let ok = try await h.run([h.entry([v])], source: todaySource([immich("V1", type: "VIDEO", duration: 1365)]), comparer: FakeComparer())
         #expect(ok[0].status == .matched)
         let bad = try await h.run([h.entry([v])], source: todaySource([immich("V2", type: "VIDEO", duration: 4352)]), comparer: FakeComparer(["V2": 0]))
-        #expect(bad[0].status == .unmatched)
+        #expect(bad[0].status == .review && bad[0].note == "edited copy?")
     }
 
     @Test func typeMustAgree() async throws {
@@ -448,6 +451,38 @@ func todaySource(_ a: [ImmichAsset]) -> FakeSource { FakeSource([dayString: a]) 
         let cmp = FakeComparer()
         _ = try await h.run([h.entry([a])], source: src, comparer: cmp)
         #expect(cmp.calls.first == "a.heic|E")
+    }
+
+    @Test func croppedCopyOffersTimeOriginal() async throws {
+        var h = Harness()
+        // A 1:1 crop in the journal. Immich holds the 4:3 original at the same second, and a
+        // square shot of the same table 5 minutes later that looks alike.
+        let a = h.asset("a", info: MediaInfo(isVideo: false, width: 3000, height: 3000, duration: nil))
+        let src = todaySource([immich("Orig"), immich("Other", at: base.addingTimeInterval(300), w: 3000, h: 3000)])
+        let cmp = FakeComparer(["Orig": 0.7, "Other": 0.1])
+        let r = try await h.run([h.entry([a])], source: src, comparer: cmp)
+        // Never automatic: review, with the time original first.
+        #expect(r[0].status == .review && r[0].immichAssetId == nil)
+        #expect(r[0].candidates == ["Orig", "Other"])
+        #expect(r[0].note == "edited copy?" && !r[0].retry)
+        #expect(r[0].timeDiff == 0)
+        // A trimmed video: the original at the same second is longer.
+        let v = h.asset("v", kind: .video, ext: "mov", info: MediaInfo(isVideo: true, width: 4000, height: 3000, duration: 4))
+        let full = todaySource([immich("Full", type: "VIDEO", duration: 20000)])
+        let r2 = try await h.run([h.entry([v])], source: full, comparer: FakeComparer(["Full": 0.2]))
+        #expect(r2[0].status == .review && r2[0].candidates == ["Full"] && r2[0].note == "edited copy?")
+        // A time candidate that passes every filter behaves as before; the edited one is
+        // offered after it, for a correction.
+        let b = h.asset("b")
+        let both = todaySource([immich("Same"), immich("Crop", w: 3000, h: 3000)])
+        let r3 = try await h.run([h.entry([b])], source: both, comparer: FakeComparer(["Same": 0.2, "Crop": 0.3]))
+        #expect(r3[0].status == .matched && r3[0].immichAssetId == "Same" && r3[0].method == .time)
+        #expect(r3[0].candidates == ["Crop"])
+        // Trashed assets, other types and live-photo motion parts are never time candidates.
+        let c = h.asset("c")
+        let others = todaySource([immich("T", w: 3000, h: 3000, trashed: true), immich("V", type: "VIDEO")])
+        let r4 = try await h.run([h.entry([c])], source: others, comparer: FakeComparer(["T": 0, "V": 0]))
+        #expect(r4[0].status == .unmatched)
     }
 
     @Test func liveMotionVideoIsDropped() async throws {

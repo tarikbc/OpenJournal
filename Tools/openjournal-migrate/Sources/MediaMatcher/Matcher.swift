@@ -317,9 +317,13 @@ public struct Matcher: Sendable {
         // Filters run before any picture comparison. Unknown size or duration passes.
         let motionParts = Set(candidates.compactMap(\.livePhotoVideoId))
         let exportDuration = info.duration
-        let filtered = candidates.filter { c in
+        let typeOnly = candidates.filter { c in
             guard !c.isTrashed, c.type == wantedType else { return false }
             if c.type == .video, motionParts.contains(c.id) { return false }
+            return true
+        }
+        /// Shape and length: an edited copy (a crop, a trimmed video) fails these.
+        func shapeAgrees(_ c: ImmichAsset) -> Bool {
             guard aspectAgrees(info: info, c) else { return false }
             if wantsVideo, let a = exportDuration, a > 0, let b = c.durationSeconds, b > 0,
                 abs(a - b) > 1
@@ -328,6 +332,7 @@ public struct Matcher: Sendable {
             }
             return true
         }
+        let filtered = typeOnly.filter(shapeAgrees)
 
         /// Candidates whose comparison failed, in the order tried. They stay reviewable.
         var failed: [String] = []
@@ -398,25 +403,35 @@ public struct Matcher: Sendable {
             return out
         }
 
+        func merged(_ a: [String], _ b: [String]) -> [String] {
+            a + b.filter { !a.contains($0) }
+        }
+
         var pool = filtered
         if let date {
-            let near = filtered.filter {
+            // Time candidates come from the type-only list, so an edited copy's original
+            // (a crop, a trimmed video) is still found at its second.
+            let nearAll = typeOnly.filter {
                 abs($0.fileCreatedAt.timeIntervalSince(date)) <= config.timeTolerance
             }
+            let near = nearAll.filter(shapeAgrees)
+            let edited = nearAll.filter { !shapeAgrees($0) }.map(\.id)
             if near.count == 1 {
                 let c = near[0]
                 let s = try await scoreAll([c])
                 // A failed comparison leaves the time match for review, never trusted alone.
-                guard let d = s.first?.1 else { return finish(reviewOrUnmatched([c.id])) }
+                guard let d = s.first?.1 else {
+                    return finish(reviewOrUnmatched(merged([c.id], edited)))
+                }
                 if d <= config.reviewDistance {
                     return finish(
                         make(
                             MatchResult(
                                 entryFile: entry.sourceFile, assetId: asset.id,
                                 status: .matched, immichAssetId: c.id, method: .time,
-                                distance: d), timeDiff: diff(c), alt: [c.id]))
+                                distance: d), timeDiff: diff(c), alt: merged([c.id], edited)))
                 }
-                return finish(reviewOrUnmatched([c.id]))
+                return finish(reviewOrUnmatched(merged([c.id], edited)))
             }
             if near.count > 1 {
                 let s = try await scoreAll(near)
@@ -427,13 +442,26 @@ public struct Matcher: Sendable {
                                 entryFile: entry.sourceFile, assetId: asset.id,
                                 status: .matched, immichAssetId: s[0].0.id,
                                 method: .timeAndPicture, distance: s[0].1),
-                            timeDiff: diff(s[0].0), alt: plausible(s, limit: nil)))
+                            timeDiff: diff(s[0].0),
+                            alt: merged(plausible(s, limit: nil), edited)))
                 }
-                return finish(reviewOrUnmatched(review(s, limit: nil)))
+                let ids = merged(review(s, limit: nil), edited)
+                return finish(reviewOrUnmatched(Array(ids.prefix(Matcher.maxReviewCandidates))))
             }
             pool = filtered.sorted {
                 (abs($0.fileCreatedAt.timeIntervalSince(date)), $0.id)
                     < (abs($1.fileCreatedAt.timeIntervalSince(date)), $1.id)
+            }
+            if !edited.isEmpty {
+                // Only an edited copy at the same second: never automatic. Review with the
+                // time candidates first (closest picture first), then the picture candidates.
+                let e = try await scoreAll(typeOnly.filter { edited.contains($0.id) })
+                let first = merged(e.map(\.0.id), edited)
+                let s = try await scoreAll(Array(pool.prefix(Matcher.maxPictureCandidates)))
+                let ids = merged(first, plausible(s, limit: config.reviewDistance))
+                return finish(
+                    reviewOrUnmatched(
+                        Array(ids.prefix(Matcher.maxReviewCandidates)), note: "edited copy?"))
             }
         } else {
             // The entry day first, then its neighbours.
