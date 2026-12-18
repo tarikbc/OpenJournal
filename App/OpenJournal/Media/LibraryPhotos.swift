@@ -294,6 +294,8 @@ actor LibraryPhotos: PendingPhotoLoading {
     nonisolated let library: any PhotoLibrary
     let cacheFile: URL
     let cacheCapacity: Int
+    /// How long `dayPhotos` waits for Immich's day search before it gives the iPhone's photos with the offline note.
+    let immichDeadline: Duration
 
     private struct Cached: Codable {
         var sha1: String
@@ -314,11 +316,12 @@ actor LibraryPhotos: PendingPhotoLoading {
 
     init(
         library: any PhotoLibrary = PhotoKitLibrary(), cacheFile: URL = LibraryPhotos.defaultCacheFile,
-        cacheCapacity: Int = 20_000
+        cacheCapacity: Int = 20_000, immichDeadline: Duration = .seconds(7)
     ) {
         self.library = library
         self.cacheFile = cacheFile
         self.cacheCapacity = cacheCapacity
+        self.immichDeadline = immichDeadline
     }
 
     // MARK: Access and assets
@@ -504,6 +507,10 @@ actor LibraryPhotos: PendingPhotoLoading {
     /// `progress` gets the list as it grows: Immich's assets of the day as soon as Immich answers (`checking` counts
     /// the iPhone photos hashed so far), then once per hashed iPhone photo. The first list of a day can wait on hashing
     /// long videos; the answer is the full list (`checking` nil).
+    ///
+    /// Immich that gives no answer within `immichDeadline` (a network that drops the packets: the request only fails
+    /// at the session's timeout) does not hold the iPhone's photos back: `progress` gets them with `immichOffline`,
+    /// unhashed. When Immich answers later, the lists go on as above; when it fails, that offline list is the answer.
     func dayPhotos(
         _ day: String, timeZone: TimeZone = .current, startHour: Int = 0, immich: (any ImmichAssetSearch)?,
         progress: (@Sendable (DayPhotos) -> Void)? = nil
@@ -515,15 +522,22 @@ actor LibraryPhotos: PendingPhotoLoading {
             return DayPhotos(items: [], immichOffline: false, access: access)
         }
         let local = await assets(onDay: day, timeZone: timeZone, startHour: startHour)
-        var dayAssets: [ImmichAsset]?
-        if let immich {
-            dayAssets = await Self.immichAssets(
-                day: window, nextDay: startHour > 0 ? try? DayWindow(day: nextDay) : nil, startHour: startHour,
-                immich: immich)
+        let offline = DayPhotos(items: local.map(DayPhotos.Item.onIPhone), immichOffline: true, access: access)
+        guard let immich, !Task.isCancelled else { return offline }
+        let next = startHour > 0 ? try? DayWindow(day: nextDay) : nil
+        let search = Task {
+            await Self.immichAssets(day: window, nextDay: next, startHour: startHour, immich: immich)
         }
-        guard let immich, let dayAssets, !Task.isCancelled else {
-            return DayPhotos(items: local.map(DayPhotos.Item.onIPhone), immichOffline: true, access: access)
+        let dayAssets: [ImmichAsset]?
+        switch await Self.answer(of: search, within: immichDeadline) {
+        case .some(let answer):
+            dayAssets = answer
+        case .none:
+            // No answer yet: the iPhone's photos now, with the note. Immich may still answer.
+            progress?(offline)
+            dayAssets = await withTaskCancellationHandler { await search.value } onCancel: { search.cancel() }
         }
+        guard let dayAssets, !Task.isCancelled else { return offline }
 
         // Photos first, then videos from the shortest: a long video does not hold up the rest.
         let hashOrder = local.sorted { a, b in
@@ -590,14 +604,42 @@ actor LibraryPhotos: PendingPhotoLoading {
         }
     }
 
+    /// The value of `task` when it comes within `deadline`; nil when the deadline passes first (`task` keeps running).
+    /// Cancelling the caller cancels `task`.
+    private static func answer<Value: Sendable>(
+        of task: Task<Value, Never>, within deadline: Duration
+    ) async -> Value? {
+        let once = Once()
+        let timer = Task { try? await Task.sleep(for: deadline) }
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Value?, Never>) in
+                Task {
+                    await timer.value
+                    if once.claim() { continuation.resume(returning: nil) }
+                }
+                Task {
+                    let value = await task.value
+                    timer.cancel()
+                    if once.claim() { continuation.resume(returning: value) }
+                }
+            }
+        } onCancel: {
+            task.cancel()
+            timer.cancel()
+        }
+    }
+
     /// Immich's assets of the day by local wall time, from `startHour`:00 of `day` to `startHour`:00 of `nextDay` (one
-    /// day search, or two when the day starts after midnight), oldest first. Nil when Immich cannot answer.
+    /// day search, or two at the same time when the day starts after midnight), oldest first. Nil when Immich cannot
+    /// answer.
     private static func immichAssets(
         day: DayWindow, nextDay: DayWindow?, startHour: Int, immich: any ImmichAssetSearch
     ) async -> [ImmichAsset]? {
-        guard let first = try? await immich.assets(on: day) else { return nil }
-        guard startHour > 0 else { return first }
-        guard let nextDay, let second = try? await immich.assets(on: nextDay) else { return nil }
+        guard startHour > 0 else { return try? await immich.assets(on: day) }
+        guard let nextDay else { return nil }
+        async let firstSearch = try? immich.assets(on: day)
+        async let secondSearch = try? immich.assets(on: nextDay)
+        guard let first = await firstSearch, let second = await secondSearch else { return nil }
         let hour = String(format: "%02d", startHour)
         let from = "\(day.day)T\(hour)"
         let to = "\(nextDay.day)T\(hour)"

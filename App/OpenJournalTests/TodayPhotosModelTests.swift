@@ -301,6 +301,110 @@ struct TodayPhotosModelTests {
         #expect(plain == lists.last)
     }
 
+    @Test func silentImmichShowsTheIPhoneAfterTheDeadline() async throws {
+        let day = "2026-12-17"
+        let id = UUID().uuidString.lowercased()
+        let gate = TestGate()
+        let library = FakePhotoLibrary(items: [
+            .init(asset: Self.libraryAsset("ONE", at: Self.local(day, 9)), original: [Data("1".utf8)]),
+            .init(asset: Self.libraryAsset("TWO", at: Self.local(day, 10)), original: [Data("2".utf8)]),
+        ])
+        let folder = TemporaryFolder()
+        defer { folder.cleanUp() }
+        let photos = LibraryPhotos(
+            library: library, cacheFile: folder.url.appendingPathComponent("sums.json"),
+            immichDeadline: .milliseconds(50))
+        // An Immich that does not answer until the gate opens (a network that drops the packets).
+        let search = FakeImmichSearch(
+            assets: [Self.immich(id, at: Self.local(day, 8))], beforeDaySearch: { await gate.wait() })
+        let model = TodayPhotosModel(
+            library: photos, immich: search, placeNames: nil, now: Self.local(day, 22), timeZone: .current)
+        let loading = Task { await model.load() }
+
+        // After the deadline: the iPhone's photos, with the note, not hashed, while Immich still has not answered.
+        #expect(await eventually { model.immichOffline && model.cells.count == 2 })
+        #expect(model.cells.allSatisfy { $0.isOnIPhone })
+        #expect(!model.isLoading)
+        #expect(model.summary == "On this iPhone · 2 photos")
+        #expect(library.reads.isEmpty)
+        // Both day searches of a day that starts at 05:00 run at the same time.
+        #expect(await eventually { search.dayCalls.count == 2 })
+        // A pick made now stays.
+        model.toggle(model.cells[1])
+
+        // Immich answers late: its list replaces the offline one, then the iPhone's photos are checked.
+        gate.open()
+        await loading.value
+        #expect(!model.immichOffline)
+        #expect(model.checking == nil)
+        #expect(model.cells.map(\.id) == ["immich/\(id)", "library/ONE", "library/TWO"])
+        #expect(Set(library.reads.map(\.id)) == ["ONE", "TWO"])
+        #expect(model.selection.map(\.id) == ["library/TWO"])
+    }
+
+    @Test func dayPhotoUpdatesAfterTheDeadline() async throws {
+        let day = "2026-12-17"
+        let id = UUID().uuidString.lowercased()
+        let library = FakePhotoLibrary(items: [
+            .init(asset: Self.libraryAsset("A", at: Self.local(day, 9)), original: [Data("a".utf8)])
+        ])
+        let folder = TemporaryFolder()
+        defer { folder.cleanUp() }
+        let photos = LibraryPhotos(
+            library: library, cacheFile: folder.url.appendingPathComponent("sums.json"),
+            immichDeadline: .milliseconds(20))
+
+        // Immich answers (or fails) half a second after the deadline. The first list must come before that.
+        func opensLater(_ gate: TestGate, _ opened: Flag) {
+            Task {
+                try? await Task.sleep(for: .milliseconds(500))
+                opened.value = true
+                gate.open()
+            }
+        }
+
+        // Late answer: the offline list first, then the lists of an answering Immich.
+        let lateGate = TestGate()
+        let lateOpened = Flag(false)
+        let late = FakeImmichSearch(
+            assets: [Self.immich(id, at: Self.local(day, 8))], beforeDaySearch: { await lateGate.wait() })
+        var lists: [DayPhotos] = []
+        var firstBeforeAnswer = false
+        opensLater(lateGate, lateOpened)
+        for await list in photos.dayPhotoUpdates(day, timeZone: .current, startHour: 5, immich: late) {
+            if lists.isEmpty { firstBeforeAnswer = !lateOpened.value }
+            lists.append(list)
+        }
+        #expect(firstBeforeAnswer)
+        #expect(lists.map(\.immichOffline) == [true, false, false, false])
+        #expect(lists[0].items.map(\.id) == ["library/A"])
+        #expect(lists[0].checking == nil)
+        #expect(lists.map(\.checking) == [
+            nil, DayPhotos.Checking(done: 0, total: 1), DayPhotos.Checking(done: 1, total: 1), nil,
+        ])
+        #expect(lists.last?.items.map(\.id) == ["immich/\(id)", "library/A"])
+
+        // Late failure: the offline list is also the answer.
+        let failGate = TestGate()
+        let failOpened = Flag(false)
+        let failing = FakeImmichSearch(failure: .timedOut, beforeDaySearch: { await failGate.wait() })
+        var failed: [DayPhotos] = []
+        var failedFirstBeforeAnswer = false
+        opensLater(failGate, failOpened)
+        for await list in photos.dayPhotoUpdates(day, timeZone: .current, startHour: 5, immich: failing) {
+            if failed.isEmpty { failedFirstBeforeAnswer = !failOpened.value }
+            failed.append(list)
+        }
+        #expect(failedFirstBeforeAnswer)
+        #expect(failed.count == 2)
+        #expect(failed.allSatisfy { $0.immichOffline && $0.items.map(\.id) == ["library/A"] })
+
+        // An answer within the deadline gives no offline list.
+        let answering = FakeImmichSearch(assets: [Self.immich(id, at: Self.local(day, 8))])
+        let quick = await photos.dayPhotos(day, timeZone: .current, startHour: 5, immich: answering)
+        #expect(!quick.immichOffline)
+    }
+
     // MARK: Picking and adding
 
     @Test func selectionOrderBecomesTheEntryOrder() async throws {

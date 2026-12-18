@@ -233,16 +233,20 @@ final class FakeImmichSearch: ImmichAssetSearch, @unchecked Sendable {
     private let assets: [ImmichAsset]
     private let failure: URLError.Code?
     private let duringChecksumSearch: (@MainActor @Sendable () async -> Void)?
+    private let beforeDaySearch: (@Sendable () async -> Void)?
     private var _checksumCalls: [[String]] = []
     private var _dayCalls: [String] = []
 
+    /// `beforeDaySearch` runs inside each day search before it answers (an Immich that does not answer yet).
     init(
         assets: [ImmichAsset] = [], failure: URLError.Code? = nil,
-        duringChecksumSearch: (@MainActor @Sendable () async -> Void)? = nil
+        duringChecksumSearch: (@MainActor @Sendable () async -> Void)? = nil,
+        beforeDaySearch: (@Sendable () async -> Void)? = nil
     ) {
         self.assets = assets
         self.failure = failure
         self.duringChecksumSearch = duringChecksumSearch
+        self.beforeDaySearch = beforeDaySearch
     }
 
     var checksumCalls: [[String]] { lock.withLock { _checksumCalls } }
@@ -261,6 +265,7 @@ final class FakeImmichSearch: ImmichAssetSearch, @unchecked Sendable {
 
     func assets(on window: DayWindow) async throws -> [ImmichAsset] {
         lock.withLock { _dayCalls.append(window.day) }
+        if let beforeDaySearch { await beforeDaySearch() }
         if let failure { throw URLError(failure) }
         return assets.filter { !$0.isTrashed && window.contains(localDateTime: $0.localDateTime) }
     }
