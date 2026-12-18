@@ -1,4 +1,5 @@
 import AppleJournalExport
+import CryptoKit
 import Foundation
 import Testing
 
@@ -31,7 +32,9 @@ private struct ReportFixture {
             sidecar: dated ? Sidecar(date: Date(timeIntervalSince1970: 1_796_990_400)) : nil)
     }
 
+    /// Saves `results` as `matches.json` (as a run does), then writes the report.
     func write(_ entries: [ExportEntry], _ results: [MatchResult], issues: Int = 0) async throws -> String {
+        try MatchStore.save(MatchFile(config: MatcherConfig(), results: results), out: out)
         let page = try await ReportWriter(out: out, exportRoot: root, cache: cache)
             .write(entries: entries, results: results, parseIssues: issues)
         #expect(page == out.appendingPathComponent("report.html"))
@@ -125,7 +128,7 @@ private func occurrences(of needle: String, in text: String) -> Int {
         func block(_ id: String) -> String {
             let start = html.range(of: #"data-asset-id="\#(id)""#)!.upperBound
             let rest = html[start...]
-            let end = rest.range(of: "data-asset-id=")?.lowerBound ?? rest.endIndex
+            let end = rest.range(of: "data-asset-id=")?.lowerBound ?? rest.range(of: "</main>")!.lowerBound
             return String(rest[..<end])
         }
         // Every automatic match can be corrected: the other candidates, "Not in Immich",
@@ -135,16 +138,16 @@ private func occurrences(of needle: String, in text: String) -> Int {
         #expect(a.contains(#"value="I2""#) && a.contains("thumbs/i-I2.jpg"))
         #expect(a.contains("Not in Immich") && a.contains("Keep the match"))
         #expect(a.contains("checked"))
-        // No stored candidates: only "Not in Immich" (and keep).
+        // No stored candidates: only "Not in Immich", "Leave out" (and keep).
         let b = block("B")
         #expect(b.contains(#"data-decision="override""#))
-        #expect(occurrences(of: #"type="radio""#, in: b) == 2)
-        #expect(b.contains("Not in Immich"))
+        #expect(occurrences(of: #"type="radio""#, in: b) == 3)
+        #expect(b.contains("Not in Immich") && b.contains("Leave out"))
         // Review items are a different kind of decision.
         #expect(block("C").contains(#"data-decision="review""#))
         #expect(!block("C").contains("override"))
         // The saved file says which kind each decision is.
-        #expect(ReportWriter.script.contains("kind: f.dataset.decision"))
+        #expect(ReportWriter.script.contains("kind: omit ? 'omit' : f.dataset.decision"))
     }
 
     @Test func reportCheckFilterListsRiskyMatches() async throws {
@@ -182,7 +185,7 @@ private func occurrences(of needle: String, in text: String) -> Int {
             let found = html.range(of: #"data-asset-id="\#(id)""#)!
             let open = html[..<found.lowerBound].range(of: "<", options: .backwards)!.lowerBound
             let rest = html[found.upperBound...]
-            let end = rest.range(of: "data-asset-id=")?.lowerBound ?? rest.endIndex
+            let end = rest.range(of: "data-asset-id=")?.lowerBound ?? rest.range(of: "</main>")!.lowerBound
             return String(html[open..<end])
         }
         // The filter, its rule, and its count.
@@ -199,6 +202,102 @@ private func occurrences(of needle: String, in text: String) -> Int {
         // The suggestion is pre-selected, so accepting it is one save.
         #expect(block("E").contains(#"value="I5" checked"#))
         #expect(!block("E").contains(#"value="I1" checked"#))
+    }
+
+    @Test func reportIsTiedToMatchesFile() async throws {
+        let f = try ReportFixture(pictures: ["A"], immich: [])
+        let file = "Entries/2026-12-11.html"
+        let entries = [ExportEntry(sourceFile: file, day: "2026-12-11", title: nil, assets: [f.asset("A")])]
+        let results = [MatchResult(entryFile: file, assetId: "A", status: .unmatched)]
+        func attribute(_ name: String, _ html: String) -> String? {
+            guard let r = html.range(of: #"\#(name)=""#) else { return nil }
+            return String(html[r.upperBound...].prefix { $0 != "\"" })
+        }
+        let html = try await f.write(entries, results)
+        // The page and matches.json carry the same report id ...
+        let id = try #require(attribute("data-report-id", html))
+        let saved = try #require(try MatchStore.load(out: f.out))
+        #expect(saved.reportId == id && id.count >= 32)
+        // ... and the page knows the SHA-256 of matches.json as written, for decisions.json.
+        let bytes = try Data(contentsOf: MatchStore.file(out: f.out))
+        let sha = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+        #expect(attribute("data-matches", html) == sha)
+        #expect(saved.results == results)
+        // A new report is a new id.
+        let again = try await f.write(entries, results)
+        #expect(attribute("data-report-id", again) != id)
+        // Without a matches.json (or with one from before schema 1) there is no report.
+        let bare = try ReportFixture(pictures: ["A"], immich: [])
+        let writer = ReportWriter(out: bare.out, exportRoot: bare.root, cache: bare.cache)
+        await #expect(throws: (any Error).self) {
+            _ = try await writer.write(entries: entries, results: results, parseIssues: 0)
+        }
+        try Data("[]".utf8).write(to: MatchStore.file(out: bare.out))
+        await #expect(throws: (any Error).self) {
+            _ = try await writer.write(entries: entries, results: results, parseIssues: 0)
+        }
+        #expect(try Data(contentsOf: MatchStore.file(out: bare.out)) == Data("[]".utf8))
+    }
+
+    @Test func reportKeepsAndLoadsDecisions() async throws {
+        let f = try ReportFixture(pictures: ["A"], immich: [])
+        let file = "Entries/2026-12-11.html"
+        let entries = [ExportEntry(sourceFile: file, day: "2026-12-11", title: nil, assets: [f.asset("A")])]
+        let html = try await f.write(entries, [MatchResult(entryFile: file, assetId: "A", status: .review, candidates: ["I1"])])
+        let script = ReportWriter.script
+        // Every choice is kept in the browser under a key with the report id.
+        #expect(script.contains("localStorage.setItem(storeKey"))
+        #expect(script.contains("localStorage.getItem(storeKey)"))
+        #expect(script.contains("'openjournal-decisions:' + body.dataset.reportId"))
+        #expect(script.contains("document.addEventListener('change'"))
+        // A saved file can be loaded back.
+        #expect(html.contains(#"<input type="file" id="load""#) && html.contains("Load decisions"))
+        #expect(script.contains("new FileReader()") && script.contains("readAsText"))
+        // decisions.json: {"schema": 1, "matches": <sha256 of matches.json>, "decisions": [...]}.
+        #expect(script.contains("{ schema: 1, matches: fingerprint, decisions: decisions() }"))
+        #expect(script.contains("var fingerprint = body.dataset.matches;"))
+        #expect(script.contains("kind: omit ? 'omit' : f.dataset.decision"))
+        #expect(script.contains("immichAssetId: omit || c.value === '' ? null : c.value"))
+        // Still one hashed script and no inline handlers.
+        #expect(occurrences(of: "<script", in: html) == 1)
+        #expect(html.range(of: #"\son[a-z]+="#, options: .regularExpression) == nil)
+        let hash = Data(SHA256.hash(data: Data(script.utf8))).base64EncodedString()
+        // The policy sits in an attribute, so its quotes are escaped.
+        #expect(html.contains("script-src &#39;sha256-\(hash)&#39;"))
+        #expect(!script.contains("http") && !script.contains("fetch("))
+    }
+
+    @Test func everyItemCanBeLeftOut() async throws {
+        let f = try ReportFixture(pictures: ["A", "B", "C", "D"], immich: ["I1"])
+        let file = "Entries/2026-12-11.html"
+        let entries = [
+            ExportEntry(
+                sourceFile: file, day: "2026-12-11", title: nil,
+                assets: [f.asset("A"), f.asset("B"), f.asset("C"), f.asset("D", kind: .multiPinMap)]),
+        ]
+        let results = [
+            MatchResult(entryFile: file, assetId: "A", status: .matched, immichAssetId: "I1", method: .time, distance: 0.2),
+            MatchResult(entryFile: file, assetId: "B", status: .review, candidates: ["I1"]),
+            MatchResult(entryFile: file, assetId: "C", status: .unmatched),
+            MatchResult(entryFile: file, assetId: "D", status: .skipped),
+        ]
+        let html = try await f.write(entries, results)
+        let main = String(html[..<html.range(of: "</main>")!.lowerBound])
+        let parts = main.components(separatedBy: "data-asset-id=").dropFirst()
+        #expect(parts.count == 4)
+        for part in parts {
+            #expect(occurrences(of: "data-omit", in: part) == 1)
+            #expect(part.contains("Leave out"))
+        }
+        // Unmatched and skipped items start as kept; leaving out is a choice.
+        for part in parts.suffix(2) {
+            #expect(part.contains(#"data-decision="other""#))
+            #expect(part.contains(#"data-keep checked"#))
+        }
+        // "Not in Immich" is told apart from "Leave out" and "Keep".
+        #expect(parts.first!.contains("data-none") && parts.dropFirst().first!.contains("data-none"))
+        // The matched item says which asset it holds, so a loaded choice of the same asset fits.
+        #expect(parts.first!.contains(#"data-immich-asset-id="I1""#))
     }
 
     @Test func timeApartWording() {

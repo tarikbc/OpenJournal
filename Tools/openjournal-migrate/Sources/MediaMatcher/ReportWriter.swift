@@ -4,7 +4,9 @@ import Foundation
 
 /// Writes `<out>/report.html`: one self-contained page to check the matches and decide the
 /// review items. Pictures are local files under `<out>/thumbs/`; the page loads nothing
-/// from the network, and its Content-Security-Policy forbids it.
+/// from the network, and its Content-Security-Policy forbids it. Each build gives the page and
+/// `matches.json` a new report id; the page keeps its choices in the browser under that id and
+/// saves them as `decisions.json` with the SHA-256 of `matches.json`.
 public struct ReportWriter: Sendable {
     public let out: URL
     public let exportRoot: URL
@@ -35,7 +37,8 @@ public struct ReportWriter: Sendable {
         }
     }
 
-    /// Writes the page for the entries that have results, and returns its URL.
+    /// Writes the page for the entries that have results, and returns its URL. Needs the
+    /// `matches.json` of the run in `out`: it gets the page's report id.
     public func write(entries: [ExportEntry], results: [MatchResult], parseIssues: Int)
         async throws -> URL
     {
@@ -71,8 +74,9 @@ public struct ReportWriter: Sendable {
         let pictures = Pictures(
             export: await exportThumbnails(files), immich: immichThumbnails(ids))
 
+        let stamp = try MatchStore.stampReport(out: out)
         let url = out.appendingPathComponent("report.html")
-        try Data(page(rows, pictures: pictures, parseIssues: parseIssues).utf8)
+        try Data(page(rows, pictures: pictures, parseIssues: parseIssues, stamp: stamp).utf8)
             .write(to: url, options: .atomic)
         return url
     }
@@ -185,7 +189,9 @@ public struct ReportWriter: Sendable {
         "'sha256-\(Data(SHA256.hash(data: Data(text.utf8))).base64EncodedString())'"
     }
 
-    private func page(_ rows: [Row], pictures: Pictures, parseIssues: Int) -> String {
+    private func page(
+        _ rows: [Row], pictures: Pictures, parseIssues: Int, stamp: ReportStamp
+    ) -> String {
         let e = Self.escape
         let all = rows.flatMap(\.items)
         let counts = MatchCounts(all.map(\.result))
@@ -211,7 +217,7 @@ public struct ReportWriter: Sendable {
             <title>Journal media matches</title>
             <style>\(Self.css)</style>
             </head>
-            <body data-filter="all">
+            <body data-filter="all" data-report-id="\(e(stamp.reportId))" data-matches="\(e(stamp.matches))">
             <header>
             <h1>Journal media matches</h1>
             <ul class="summary">\(stat(counts.total, "assets"))\(stat(counts.matched, "matched", "c-matched"))\(stat(checks, "to check", "c-review"))\(stat(counts.review, "review", "c-review"))\(stat(counts.unmatched, "unmatched", "c-unmatched"))\(stat(counts.skipped, "skipped"))</ul>
@@ -222,8 +228,11 @@ public struct ReportWriter: Sendable {
             <button type="button" data-filter-button="review">Review only</button>
             <button type="button" data-filter-button="unmatched">Unmatched only</button>
             <span id="decided"></span>
+            <button type="button" id="load-button">Load decisions</button>
+            <input type="file" id="load" accept=".json,application/json" hidden>
             <button type="button" id="save">Save decisions</button>
             </nav>
+            <p id="status" role="status"></p>
             </header>
             <main>
 
@@ -268,8 +277,9 @@ public struct ReportWriter: Sendable {
             caption: asset.kind == .video ? "Journal video" : "Journal")
         let check = needsCheck(r)
         let cls = "asset s-\(r.status.rawValue)" + (check ? " chk" : "")
+        let held = r.status == .matched ? r.immichAssetId.map { #" data-immich-asset-id="\#(e($0))""# } ?? "" : ""
         let attrs =
-            #"class="\#(cls)" data-asset-id="\#(e(r.assetId))" data-entry-file="\#(e(r.entryFile))""#
+            #"class="\#(cls)" data-asset-id="\#(e(r.assetId))" data-entry-file="\#(e(r.entryFile))"\#(held)"#
         let note = r.note.map { " · " + e($0) } ?? ""
         let flag = check ? #"<span class="flag">Check</span> "# : ""
         let apart = r.timeDiff.map { " · " + Self.apart($0) } ?? ""
@@ -284,10 +294,10 @@ public struct ReportWriter: Sendable {
             case nil: method = "earlier decision"
             }
             let distance = r.distance.map { String(format: " · distance %.3f", $0) } ?? ""
-            // A correction: keep the match (the default), another candidate, or none.
+            // A correction: keep the match (the default), another candidate, none, or leave out.
             let name = "o\(index)"
             let keep = #"<label class="choice no"><input type="radio" name="\#(name)" value="" data-keep checked><span>Keep the match</span></label>"#
-            let override = #"<details class="override" data-decision="override"><summary>Wrong match</summary><div class="pics">\#(keep)\#(choices(r.candidates, name: name, pictures: pictures))</div></details>"#
+            let override = #"<details class="override" data-decision="override"><summary>Wrong match or leave out</summary><div class="pics">\#(keep)\#(choices(r.candidates, name: name, pictures: pictures))</div></details>"#
             return #"<div \#(attrs)><div class="pics">\#(ours)\#(theirs)</div><p class="meta">\#(flag)Matched by \#(method)\#(distance)\#(apart)\#(note)</p>\#(override)</div>"#
         case .review:
             let name = "c\(index)"
@@ -299,13 +309,20 @@ public struct ReportWriter: Sendable {
             let suggested = r.suggested == nil ? "" : " · suggested, pre-selected"
             return #"<fieldset \#(attrs) data-decision="review"><legend>Review</legend><div class="pics">\#(ours)\#(choices(r.candidates, name: name, pictures: pictures, selected: r.suggested))</div><p class="meta">Choose the same picture\#(first)\#(suggested)\#(note)</p></fieldset>"#
         case .unmatched:
-            return #"<div \#(attrs)><div class="pics">\#(ours)</div><p class="meta">Not found in Immich\#(note)</p></div>"#
+            return #"<div \#(attrs)><div class="pics">\#(ours)</div><p class="meta">Not found in Immich\#(note)</p>\#(leaveOut(index))</div>"#
         case .skipped:
-            return #"<div \#(attrs)><div class="pics">\#(ours)</div><p class="meta">Skipped: \#(e(asset.kind.rawValue))</p></div>"#
+            return #"<div \#(attrs)><div class="pics">\#(ours)</div><p class="meta">Skipped: \#(e(asset.kind.rawValue))</p>\#(leaveOut(index))</div>"#
         }
     }
 
-    /// One radio per candidate (with its picture), then "Not in Immich". `selected` starts checked.
+    /// Import (the default) or leave out, for an item with nothing else to decide.
+    private func leaveOut(_ index: Int) -> String {
+        let name = "x\(index)"
+        return #"<div class="leave" data-decision="other"><label><input type="radio" name="\#(name)" value="" data-keep checked> Import</label><label><input type="radio" name="\#(name)" value="" data-omit> Leave out</label></div>"#
+    }
+
+    /// One radio per candidate (with its picture), then "Not in Immich" and "Leave out" (the
+    /// import neither links nor uploads it). `selected` starts checked.
     private func choices(
         _ ids: [String], name: String, pictures: Pictures, selected: String? = nil
     ) -> String {
@@ -316,7 +333,8 @@ public struct ReportWriter: Sendable {
             let caption = "Candidate \(i + 1) · \(id.prefix(8))" + (on ? " · suggested" : "")
             html += #"<label class="choice"><input type="radio" name="\#(name)" value="\#(e(id))"\#(on ? " checked" : "")>\#(figure(pictures.immich[id], caption: caption))</label>"#
         }
-        html += #"<label class="choice no"><input type="radio" name="\#(name)" value=""><span>Not in Immich</span></label>"#
+        html += #"<label class="choice no"><input type="radio" name="\#(name)" value="" data-none><span>Not in Immich</span></label>"#
+        html += #"<label class="choice no"><input type="radio" name="\#(name)" value="" data-omit><span>Leave out</span></label>"#
         return html
     }
 
@@ -339,6 +357,8 @@ public struct ReportWriter: Sendable {
         button.on{border-color:var(--fg);font-weight:600}
         #decided{margin-left:auto;color:var(--muted);font-variant-numeric:tabular-nums}
         #save{background:var(--fg);color:var(--bg);border-color:var(--fg)}
+        #status{margin:4px 0 0;color:var(--muted);font-size:12px}
+        #status:empty{display:none}
         main{padding:4px 20px 40px}
         .entry{border-bottom:1px solid var(--line);padding:12px 0}
         .entry h2{font-size:15px;margin:0}
@@ -363,6 +383,9 @@ public struct ReportWriter: Sendable {
         .override summary{cursor:pointer;color:var(--muted);font-size:12px}
         .override .pics{margin-top:6px}
         .s-matched:has(.override input:checked:not([data-keep])){border-left-color:var(--bad)}
+        .leave{display:flex;gap:14px;margin-top:6px;font-size:12px;color:var(--muted)}
+        .leave label{display:flex;gap:4px;align-items:center;cursor:pointer}
+        .asset:has([data-omit]:checked){opacity:.55}
         body[data-filter="review"] .asset:not(.s-review),body[data-filter="unmatched"] .asset:not(.s-unmatched){display:none}
         body[data-filter="review"] .entry:not(:has(.s-review)),body[data-filter="unmatched"] .entry:not(:has(.s-unmatched)){display:none}
         body[data-filter="check"] .asset:not(.chk){display:none}
@@ -372,6 +395,8 @@ public struct ReportWriter: Sendable {
     static let script = """
         (function () {
           var body = document.body;
+          var fingerprint = body.dataset.matches;
+          var storeKey = 'openjournal-decisions:' + body.dataset.reportId;
           var buttons = document.querySelectorAll('[data-filter-button]');
           buttons.forEach(function (b) {
             b.addEventListener('click', function () {
@@ -380,28 +405,76 @@ public struct ReportWriter: Sendable {
             });
           });
           var items = document.querySelectorAll('[data-decision]');
+          var byKey = {};
+          items.forEach(function (f) {
+            var a = f.closest('.asset');
+            byKey[a.dataset.entryFile + '|' + a.dataset.assetId] = f;
+          });
           var reviews = document.querySelectorAll('[data-decision="review"]').length;
           var count = document.getElementById('decided');
+          var status = document.getElementById('status');
+          var load = document.getElementById('load');
+          // Each entry: kind (review, override or omit), assetId, entryFile, immichAssetId
+          // (null for "Not in Immich" and for omit). Kept matches and undecided items are left out.
           function decisions() {
             var out = [];
             items.forEach(function (f) {
               var c = f.querySelector('input[type=radio]:checked');
               if (!c || c.hasAttribute('data-keep')) { return; }
               var a = f.closest('.asset');
-              out.push({ kind: f.dataset.decision, assetId: a.dataset.assetId,
-                entryFile: a.dataset.entryFile, immichAssetId: c.value === '' ? null : c.value });
+              var omit = c.hasAttribute('data-omit');
+              out.push({ kind: omit ? 'omit' : f.dataset.decision, assetId: a.dataset.assetId,
+                entryFile: a.dataset.entryFile, immichAssetId: omit || c.value === '' ? null : c.value });
             });
             return out;
           }
-          function update() {
-            var d = decisions();
-            var r = d.filter(function (x) { return x.kind === 'review'; }).length;
-            count.textContent = r + ' of ' + reviews + ' review items chosen, ' + (d.length - r) + ' wrong matches marked';
+          // Checks the choice that decision d stands for. False when the item or the choice is gone.
+          function choose(d) {
+            var f = d && byKey[d.entryFile + '|' + d.assetId];
+            if (!f) { return false; }
+            var radios = f.querySelectorAll('input[type=radio]');
+            for (var i = 0; i < radios.length; i++) {
+              var r = radios[i];
+              var hit = d.kind === 'omit' ? r.hasAttribute('data-omit')
+                : d.immichAssetId === null ? r.hasAttribute('data-none')
+                : r.value !== '' && r.value === d.immichAssetId;
+              if (hit) { r.checked = true; return true; }
+            }
+            var held = f.closest('.asset').dataset.immichAssetId;
+            var keep = f.querySelector('input[data-keep]');
+            if (keep && d.kind !== 'omit' && d.immichAssetId !== null && held === d.immichAssetId) {
+              keep.checked = true;
+              return true;
+            }
+            return false;
           }
-          document.addEventListener('change', update);
+          function remember() {
+            try { localStorage.setItem(storeKey, JSON.stringify(decisions())); } catch (e) {}
+          }
+          function update() {
+            var chosen = 0, marked = 0, omitted = 0;
+            items.forEach(function (f) {
+              var c = f.querySelector('input[type=radio]:checked');
+              if (f.dataset.decision === 'review' && c) { chosen++; }
+              if (c && c.hasAttribute('data-omit')) { omitted++; }
+              else if (f.dataset.decision === 'override' && c && !c.hasAttribute('data-keep')) { marked++; }
+            });
+            count.textContent = chosen + ' of ' + reviews + ' review items chosen, ' + marked +
+              ' wrong matches marked, ' + omitted + ' left out';
+          }
+          try {
+            var kept = JSON.parse(localStorage.getItem(storeKey) || '[]');
+            if (Array.isArray(kept)) { kept.forEach(choose); }
+          } catch (e) {}
+          document.addEventListener('change', function (ev) {
+            if (ev.target === load) { return; }
+            remember();
+            update();
+          });
           update();
           document.getElementById('save').addEventListener('click', function () {
-            var blob = new Blob([JSON.stringify(decisions(), null, 2) + '\\n'], { type: 'application/json' });
+            var file = { schema: 1, matches: fingerprint, decisions: decisions() };
+            var blob = new Blob([JSON.stringify(file, null, 2) + '\\n'], { type: 'application/json' });
             var a = document.createElement('a');
             a.href = URL.createObjectURL(blob);
             a.download = 'decisions.json';
@@ -409,6 +482,33 @@ public struct ReportWriter: Sendable {
             a.click();
             a.remove();
             setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000);
+            status.textContent = 'Saved decisions.json. Move it next to matches.json.';
+          });
+          // Load decisions: the page takes the choices of a saved file (other items go back to
+          // their first state).
+          document.getElementById('load-button').addEventListener('click', function () { load.click(); });
+          load.addEventListener('change', function () {
+            var picked = load.files && load.files[0];
+            if (!picked) { return; }
+            var reader = new FileReader();
+            reader.addEventListener('load', function () {
+              var data = null;
+              try { data = JSON.parse(reader.result); } catch (e) {}
+              var list = Array.isArray(data) ? data
+                : data && Array.isArray(data.decisions) ? data.decisions : null;
+              if (!list) { status.textContent = 'This file is not a decisions file.'; return; }
+              document.querySelectorAll('input[type=radio]').forEach(function (r) {
+                r.checked = r.defaultChecked;
+              });
+              var done = list.filter(choose).length;
+              remember();
+              update();
+              var same = data && data.matches === fingerprint;
+              status.textContent = 'Loaded ' + done + ' of ' + list.length + ' choices.' +
+                (same ? '' : ' The file is from another report: check the choices before you save.');
+            });
+            reader.readAsText(picked);
+            load.value = '';
           });
         })();
         """

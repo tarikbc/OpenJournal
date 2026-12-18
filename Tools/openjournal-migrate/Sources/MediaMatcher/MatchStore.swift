@@ -60,6 +60,13 @@ public struct MatchFile: Codable, Sendable, Equatable {
     }
 }
 
+/// What ties a report to `matches.json`: the report id in both, and the SHA-256 (hex) of
+/// `matches.json` as written, which the report copies into `decisions.json`.
+public struct ReportStamp: Sendable, Equatable {
+    public let reportId: String
+    public let matches: String
+}
+
 /// `<out>/matches.json`: every result so far, so a stopped run can resume.
 public enum MatchStore {
     public static func file(out: URL) -> URL {
@@ -94,6 +101,18 @@ public enum MatchStore {
             return MatchFile(schema: 0, matcherVersion: 1, config: nil, reportId: nil, results: [])
         }
         return try JSONDecoder().decode(MatchFile.self, from: data)
+    }
+
+    /// Gives `matches.json` a new random report id and returns it with the SHA-256 of the file
+    /// as written. Refuses a missing file and one from before schema 1 (left untouched).
+    public static func stampReport(out: URL) throws -> ReportStamp {
+        guard var matches = try load(out: out), matches.schema == MatchFile.currentSchema else {
+            throw CocoaError(.fileReadNoSuchFile)
+        }
+        matches.reportId = UUID().uuidString.lowercased()
+        let data = try save(matches, out: out)
+        let sha = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        return ReportStamp(reportId: matches.reportId!, matches: sha)
     }
 
     /// Results by `Matcher.key(entryFile:assetId:)`, the form `Matcher.match` takes.
