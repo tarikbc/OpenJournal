@@ -12,13 +12,15 @@ import OpenJournalCore
 /// as `uploaded`; without it they count as `notInImmich`). Every entry is sealed with a throwaway
 /// key to check its size. Outcomes: over the size limit → `tooLarge`; no record → `created`; the
 /// record's hash equals → `unchanged`; else `updated`. The builder's ids may come from any key:
-/// `ImportHash` does not depend on them.
+/// `ImportHash` does not depend on them. Two entries that give one id throw
+/// `ImporterError.duplicateEntryIds`, as in a commit run.
 public enum DryRunner {
     public static func run(
         _ plan: ImportPlan, builder: EntryBuilder, state: ImportState?, uploadUnmatched: Bool,
         server: (any ImportServer)? = nil, uploader: (any MediaUploading)? = nil
     ) throws -> ImportReport {
         guard plan.isRunnable else { return .refused(plan, mode: .dryRun) }
+        _ = try Importer.entryIds(plan, builder.ids)
         let key = JournalKey.generate()
         var uploaded = state?.immichUploads ?? [:]
         var placeholders = 0

@@ -167,6 +167,12 @@ actor FakeImportServer: ImportServer {
     /// The entry is gone (a restore from an older snapshot).
     func remove(_ id: UUID) { entries[id] = nil }
 
+    /// A restore from a snapshot: the entries of the snapshot, and a new feed id.
+    func restore(_ snapshot: [UUID: Stored], feedId newId: String) {
+        entries = snapshot
+        feedId = newId
+    }
+
     /// The stored version of `id`, opened with `key`.
     func payload(_ id: UUID, key: JournalKey) throws -> EntryPayload? {
         guard let stored = entries[id] else { return nil }

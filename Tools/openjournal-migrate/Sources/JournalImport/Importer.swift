@@ -8,6 +8,17 @@ public enum ImporterError: Error, Equatable, Sendable {
     case planNotRunnable
     /// An audio file of the export cannot be read, or changed after its entry was built.
     case attachmentUnreadable
+    /// The server's feed id is not the one of the last run: it was restored or reset since, and
+    /// the import has stored entries before. Nothing is sent: a write now could bring back an
+    /// entry the app deleted, or turn an app edit into a conflict copy, when an app has not yet
+    /// synced with the restored server. Accept it (`acceptRestoredServer`) only after every app
+    /// has synced with the restored server.
+    case serverRestored
+    /// The builder's ids are not made from the unlocked journal key.
+    case idsFromAnotherKey
+    /// Two entries of the plan give the same entry id (for example two spellings of one file
+    /// name in other Unicode normal forms): nothing is sent.
+    case duplicateEntryIds
 }
 
 /// The commit run: stores the plan's entries on the OpenJournal server.
@@ -40,24 +51,36 @@ public enum ImporterError: Error, Equatable, Sendable {
 /// Any error other than `conflict` and `tooLarge` stops the run: the state is saved and the
 /// error is rethrown (a network error, `unauthorized`, `feedChanged` when a `PUT` answers with
 /// another feed id, an uploader error, an `EntryBuildError`).
+///
+/// Before any call: the plan must be runnable, `builder.ids` must come from `key`, and no two
+/// entries may give the same id. Before any write: the state keeps the feed id of the last run.
+/// When the pull has another one and the state has a record of a plan entry, the run throws
+/// `serverRestored` (nothing uploaded, nothing stored) unless `acceptRestoredServer` is set. A
+/// restored server can hold an older version, or none, of an entry an app has edited or deleted
+/// since; a write before that app syncs would bring the entry back or make a conflict copy. The
+/// first run, and an accepted run, store the feed id.
 public struct Importer: Sendable {
     private let server: any ImportServer
     private let key: JournalKey
     private let builder: EntryBuilder
     private let uploader: (any MediaUploading)?
     private let out: URL
+    private let acceptRestoredServer: Bool
     private let now: @Sendable () -> Date
 
     /// `builder.ids` must be made from `key`. `out` is the out folder (it must exist).
+    /// `acceptRestoredServer`: continue on a feed id that is not the state's (only after every
+    /// app has synced with the restored server).
     public init(
         server: any ImportServer, key: JournalKey, builder: EntryBuilder, uploader: (any MediaUploading)?, out: URL,
-        now: @escaping @Sendable () -> Date = { Date() }
+        acceptRestoredServer: Bool = false, now: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.server = server
         self.key = key
         self.builder = builder
         self.uploader = uploader
         self.out = out
+        self.acceptRestoredServer = acceptRestoredServer
         self.now = now
     }
 
@@ -65,8 +88,21 @@ public struct Importer: Sendable {
     /// the report (`mode = .commit`).
     public func commit(_ plan: ImportPlan, state: inout ImportState) async throws -> ImportReport {
         guard plan.isRunnable else { throw ImporterError.planNotRunnable }
+        let check = "openjournal-import-key-check"
+        guard builder.ids.entryID(sourceFile: check) == ImportIDs(key: key).entryID(sourceFile: check) else {
+            throw ImporterError.idsFromAnotherKey
+        }
+        let wanted = try Self.entryIds(plan, builder.ids)
         let pull = try await server.allChanges(since: 0)
-        let wanted = Set(plan.entries.map { builder.ids.entryID(sourceFile: $0.entry.sourceFile) })
+        if state.feedId != pull.feedId {
+            let hasRecords = plan.entries.contains { resolved in
+                let id = builder.ids.entryID(sourceFile: resolved.entry.sourceFile)
+                return state.record(for: resolved.entry.sourceFile)?.id == id
+            }
+            if state.feedId != nil, hasRecords, !acceptRestoredServer { throw ImporterError.serverRestored }
+            state.feedId = pull.feedId
+            try state.save(out: out)
+        }
         var latest: [UUID: Change] = [:]
         for change in pull.changes where wanted.contains(change.id) {
             if let kept = latest[change.id], kept.seq >= change.seq { continue }
@@ -183,6 +219,13 @@ public struct Importer: Sendable {
         // stale. This entry is stored; the next run pulls again.
         guard result.feedId == feedId else { throw OpenJournalAPIError.feedChanged }
         return EntryResult(outcome: outcome, built: built)
+    }
+
+    /// The plan's entry ids; throws `duplicateEntryIds` when two entries give one id.
+    static func entryIds(_ plan: ImportPlan, _ ids: ImportIDs) throws -> Set<UUID> {
+        let wanted = Set(plan.entries.map { ids.entryID(sourceFile: $0.entry.sourceFile) })
+        guard wanted.count == plan.entries.count else { throw ImporterError.duplicateEntryIds }
+        return wanted
     }
 
     private func sealed(_ entry: Entry, revision: UInt64) throws -> Data {

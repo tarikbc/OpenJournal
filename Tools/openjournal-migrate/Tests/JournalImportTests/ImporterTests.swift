@@ -35,14 +35,19 @@ struct ImportRig {
         return ImportRig(f: f, plan: plan, key: key, builder: builder, server: FakeImportServer())
     }
 
-    func importer(uploader: (any MediaUploading)? = nil) -> Importer {
-        Importer(server: server, key: key, builder: builder, uploader: uploader, out: out, now: { Self.later })
+    func importer(uploader: (any MediaUploading)? = nil, acceptRestoredServer: Bool = false) -> Importer {
+        Importer(
+            server: server, key: key, builder: builder, uploader: uploader, out: out,
+            acceptRestoredServer: acceptRestoredServer, now: { Self.later })
     }
 
     /// A commit run from the state file (a new state when there is none), as the runner does it.
-    func commit(_ plan: ImportPlan? = nil, uploader: (any MediaUploading)? = nil) async throws -> ImportReport {
+    func commit(
+        _ plan: ImportPlan? = nil, uploader: (any MediaUploading)? = nil, acceptRestoredServer: Bool = false
+    ) async throws -> ImportReport {
         var state = try ImportState.load(out: out) ?? ImportState(server: Self.serverKey)
-        return try await importer(uploader: uploader).commit(plan ?? self.plan, state: &state)
+        return try await importer(uploader: uploader, acceptRestoredServer: acceptRestoredServer)
+            .commit(plan ?? self.plan, state: &state)
     }
 
     func savedState() throws -> ImportState? { try ImportState.load(out: out) }
@@ -128,6 +133,7 @@ func permissions(_ url: URL) -> Int? {
         }
         let state = try #require(try rig.savedState())
         #expect(state.server == ImportRig.serverKey)
+        #expect(state.feedId == (await rig.server.feedId))
         #expect(state.record(for: e2)?.id == rig.id(e2))
         #expect(state.record(for: e2)?.revision == 1)
         #expect(state.entries.count == 3)
@@ -577,9 +583,106 @@ func permissions(_ url: URL) -> Int? {
         await #expect(throws: OpenJournalAPIError.feedChanged) { try await rig.commit() }
         #expect(await rig.server.putEntryIds == [rig.id(e1)])
         #expect(try rig.savedState()?.record(for: e1)?.revision == 1)
+        #expect(try rig.savedState()?.feedId == String(repeating: "a", count: 32))
+
+        // The next run sees the new feed id: it holds every write until the restore is accepted.
+        await #expect(throws: ImporterError.serverRestored) { try await rig.commit() }
+        #expect(await rig.server.putEntryIds == [rig.id(e1)])
+        let report = try await rig.commit(acceptRestoredServer: true)
+        #expect(outcomes(report) == [e1: .unchanged, e2: .created, e3: .created])
+        #expect(try rig.savedState()?.feedId == String(repeating: "b", count: 32))
+    }
+
+    @Test func restoredBetweenRunsHoldsWrites() async throws {
+        let rig = try await ImportRig.make()
+        defer { rig.f.remove() }
+        _ = try await rig.commit()
+        let snapshot = await rig.server.entries
+        let oldFeed = await rig.server.feedId
+        // The phone deletes entry 1 and edits entry 3; then the server goes back to the snapshot
+        // taken before (entry 2 was not in it yet).
+        let tombstone = EntryPayload.deleted(id: rig.id(e1), deletedAt: ImportRig.later)
+        try await rig.server.store(tombstone, id: rig.id(e1), revision: 2, key: rig.key)
+        try await rig.editInApp(e3)
+        let appEdit = try #require(await rig.server.entries[rig.id(e3)])
+        var restored = snapshot
+        restored[rig.id(e2)] = nil
+        let newFeed = String(repeating: "c", count: 32)
+        await rig.server.restore(restored, feedId: newFeed)
+        let callsBefore = await rig.server.calls.count
+        let stateBefore = try Data(contentsOf: ImportState.file(out: rig.out))
+        // Entry 2 has media to upload: the hold comes before any upload too.
+        let uploader = FakeUploader()
+
+        await #expect(throws: ImporterError.serverRestored) { try await rig.commit(uploader: uploader) }
+        #expect(await rig.server.calls.dropFirst(callsBefore) == [.allChanges(since: 0)])
+        #expect(await uploader.calls.isEmpty)
+        #expect(await rig.server.entries == restored)
+        #expect(try Data(contentsOf: ImportState.file(out: rig.out)) == stateBefore)
+        #expect(try rig.savedState()?.feedId == oldFeed)
+
+        // The phone syncs with the restored server (it pushes its deletion and its edit again);
+        // then the import is accepted and goes on by the normal rules.
+        try await rig.server.store(tombstone, id: rig.id(e1), revision: 2, key: rig.key)
+        await rig.server.storeBlob(appEdit.blob, id: rig.id(e3), revision: appEdit.revision)
+        let report = try await rig.commit(uploader: uploader, acceptRestoredServer: true)
+        #expect(outcomes(report) == [e1: .deletedInApp, e2: .uploadedAgain, e3: .changedInApp])
+        #expect(await uploader.names == ["P4"])
+        #expect(await rig.server.entries[rig.id(e1)]?.revision == 2)
+        #expect(await rig.server.entries[rig.id(e3)]?.blob == appEdit.blob)
+        #expect(await rig.server.entries[rig.id(e3)]?.revision == 2)
+        #expect(try await rig.serverEntry(e3)?.body == "Edited in the app.")
+        #expect(try rig.savedState()?.feedId == newFeed)
+        // Accepted once: the next run goes on without the option.
+        #expect(try await rig.commit(uploader: uploader).entries.count == 3)
+    }
+
+    @Test func restoredServerWithoutRecordsContinues() async throws {
+        let rig = try await ImportRig.make()
+        defer { rig.f.remove() }
+        try ImportState(server: ImportRig.serverKey, feedId: String(repeating: "d", count: 32)).save(out: rig.out)
 
         let report = try await rig.commit()
-        #expect(outcomes(report) == [e1: .unchanged, e2: .created, e3: .created])
+        #expect(report.entries.allSatisfy { $0.outcome == .created })
+        #expect(try rig.savedState()?.feedId == (await rig.server.feedId))
+    }
+
+    @Test func builderFromAnotherKeyIsRefused() async throws {
+        let rig = try await ImportRig.make()
+        defer { rig.f.remove() }
+        let other = EntryBuilder(
+            exportRoot: rig.builder.exportRoot, timeZone: rig.builder.timeZone,
+            ids: ImportIDs(key: JournalKey.generate()))
+        var state = ImportState(server: ImportRig.serverKey)
+        let importer = Importer(server: rig.server, key: rig.key, builder: other, uploader: nil, out: rig.out)
+
+        await #expect(throws: ImporterError.idsFromAnotherKey) { try await importer.commit(rig.plan, state: &state) }
+        #expect(await rig.server.calls.isEmpty)
+        #expect(try rig.savedState() == nil)
+    }
+
+    @Test func duplicateEntryIdsAreRefused() async throws {
+        let rig = try await ImportRig.make()
+        defer { rig.f.remove() }
+        let first = try rig.entry(e3)
+        let nfc = "Entries/2026-03-05_Caf\u{00E9}.html"
+        let nfd = "Entries/2026-03-05_Cafe\u{0301}.html"
+        #expect(nfc == nfd && !nfc.utf8.elementsEqual(nfd.utf8))
+        func copy(named name: String) -> ResolvedEntry {
+            ResolvedEntry(
+                entry: ExportEntry(
+                    sourceFile: name, day: first.entry.day, title: first.entry.title, assets: first.entry.assets),
+                day: first.day, assets: first.assets)
+        }
+        var plan = rig.plan
+        plan.entries += [copy(named: nfc), copy(named: nfd)]
+
+        await #expect(throws: ImporterError.duplicateEntryIds) { try await rig.commit(plan) }
+        #expect(await rig.server.calls.isEmpty)
+        #expect(try rig.savedState() == nil)
+        #expect(throws: ImporterError.duplicateEntryIds) {
+            try DryRunner.run(plan, builder: rig.builder, state: nil, uploadUnmatched: false)
+        }
     }
 
     @Test func stateFileRoundTripAndDamage() throws {
@@ -591,7 +694,7 @@ func permissions(_ url: URL) -> Int? {
 
         #expect(try ImportState.load(out: folder) == nil)
         let id = UUID()
-        var state = ImportState(server: ImportRig.serverKey, immichUploads: ["k": "im-1"])
+        var state = ImportState(server: ImportRig.serverKey, feedId: "ff", immichUploads: ["k": "im-1"])
         state.setRecord(ImportState.Record(id: id, revision: 3, hash: "ab"), for: "Entries/Cafe\u{0301}.html")
         try state.save(out: folder)
         let loaded = try #require(try ImportState.load(out: folder))

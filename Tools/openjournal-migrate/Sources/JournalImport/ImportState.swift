@@ -23,6 +23,9 @@ public struct ImportState: Codable, Equatable, Sendable, CustomStringConvertible
 
     /// The OpenJournal server the entries were stored on (`MatchOptions.serverKey` form).
     public var server: String
+    /// The server's feed id at the last commit run (nil before the first one). Another feed id
+    /// means the server was restored or reset since: see `Importer`.
+    public var feedId: String?
     /// Entry file (NFC form) → what the import stored for it.
     public var entries: [String: Record]
     /// `AssetRef.key` → the Immich id of an asset the import uploaded.
@@ -62,8 +65,11 @@ public struct ImportState: Codable, Equatable, Sendable, CustomStringConvertible
         }
     }
 
-    public init(server: String, entries: [String: Record] = [:], immichUploads: [String: String] = [:]) {
+    public init(
+        server: String, feedId: String? = nil, entries: [String: Record] = [:], immichUploads: [String: String] = [:]
+    ) {
         self.server = server
+        self.feedId = feedId
         self.entries = entries
         self.immichUploads = immichUploads
     }
@@ -100,7 +106,7 @@ public struct ImportState: Codable, Equatable, Sendable, CustomStringConvertible
         try PrivateFile.write(data, to: Self.file(out: out))
     }
 
-    private enum Keys: String, CodingKey { case schema, server, entries, immichUploads }
+    private enum Keys: String, CodingKey { case schema, server, feedId, entries, immichUploads }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
@@ -108,6 +114,7 @@ public struct ImportState: Codable, Equatable, Sendable, CustomStringConvertible
             throw DecodingError.dataCorruptedError(forKey: .schema, in: c, debugDescription: "Other schema")
         }
         server = try c.decode(String.self, forKey: .server)
+        feedId = try c.decodeIfPresent(String.self, forKey: .feedId)
         entries = try c.decode([String: Record].self, forKey: .entries)
         immichUploads = try c.decode([String: String].self, forKey: .immichUploads)
     }
@@ -116,6 +123,7 @@ public struct ImportState: Codable, Equatable, Sendable, CustomStringConvertible
         var c = encoder.container(keyedBy: Keys.self)
         try c.encode(Self.schema, forKey: .schema)
         try c.encode(server, forKey: .server)
+        try c.encode(feedId, forKey: .feedId)
         try c.encode(entries, forKey: .entries)
         try c.encode(immichUploads, forKey: .immichUploads)
     }
