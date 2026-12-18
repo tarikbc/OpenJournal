@@ -35,7 +35,8 @@ struct LibraryAddResult: Equatable, Sendable {
 /// first (`hasUnsavedChanges`, `cancel()`). Nothing here logs entry text, identifiers or coordinates.
 ///
 /// The day is a journal day (`EntryDay`), from any past day up to `latestDay`: never a day in the future. Media are
-/// kept in order and found by their link (never by position); a photo-only or place-only entry is valid.
+/// kept in order, and the editor removes and moves them by position: an entry can hold the same link twice (from an
+/// older version or another device), and each stays its own item. A photo-only or place-only entry is valid.
 @MainActor @Observable
 final class EditorDraft: OpenEditorDraft {
     var day: Date
@@ -60,8 +61,8 @@ final class EditorDraft: OpenEditorDraft {
     /// Fixed fields of a new entry, made once.
     @ObservationIgnored private let template: Entry
     @ObservationIgnored private var inFlight: Task<Void, Error>?
-    /// Opaque drag payloads for the media row, made per link for this editor only.
-    @ObservationIgnored private var dragTokens: [MediaLink: String] = [:]
+    /// The start of this editor's drag payloads for the media row: random, so a payload means nothing elsewhere.
+    @ObservationIgnored private let dragPrefix = "openjournal-media-\(UUID().uuidString)-"
 
     /// `entry` nil starts a new entry on `day` (the journal day of `now` when nil or not a day), with `media` and
     /// `places` (for example the picks of Today's photos). An open entry keeps its own day, media and places.
@@ -116,41 +117,41 @@ final class EditorDraft: OpenEditorDraft {
 
     // MARK: Media
 
-    func removeMedia(_ link: MediaLink) {
-        media.removeAll { $0.link == link }
+    /// Removes the item at `index` only (the same link elsewhere in the entry stays).
+    func removeMedia(at index: Int) {
+        guard media.indices.contains(index) else { return }
+        media.remove(at: index)
     }
 
-    /// Moves the item with `link` to the place of the item with `target` (a drop on that item).
-    func moveMedia(_ link: MediaLink, to target: MediaLink) {
-        guard link != target, let from = media.firstIndex(where: { $0.link == link }),
-            let to = media.firstIndex(where: { $0.link == target })
-        else { return }
+    /// Moves the item at `from` to the place of the item at `to` (a drop on that item).
+    func moveMedia(from: Int, to: Int) {
+        guard from != to, media.indices.contains(from), media.indices.contains(to) else { return }
         let item = media.remove(at: from)
         media.insert(item, at: to)
     }
 
-    /// Moves the item with `link` one place to the left (`step` -1) or to the right (+1).
-    func moveMedia(_ link: MediaLink, by step: Int) {
-        guard canMoveMedia(link, by: step), let from = media.firstIndex(where: { $0.link == link }) else { return }
-        media.swapAt(from, from + step)
+    /// Moves the item at `index` one place to the left (`step` -1) or to the right (+1).
+    func moveMedia(at index: Int, by step: Int) {
+        guard canMoveMedia(at: index, by: step) else { return }
+        media.swapAt(index, index + step)
     }
 
-    func canMoveMedia(_ link: MediaLink, by step: Int) -> Bool {
-        guard let from = media.firstIndex(where: { $0.link == link }) else { return false }
-        return media.indices.contains(from + step)
+    func canMoveMedia(at index: Int, by step: Int) -> Bool {
+        media.indices.contains(index) && media.indices.contains(index + step)
     }
 
-    /// A drag payload for the item with `link`: a random token that means nothing outside this editor, so no asset id or
-    /// photo identifier leaves the app in a drag.
-    func dragToken(for link: MediaLink) -> String {
-        if let token = dragTokens[link] { return token }
-        let token = "openjournal-media-" + UUID().uuidString
-        dragTokens[link] = token
-        return token
+    /// A drag payload for the item at `index`: this editor's random prefix and the position, so no asset id or photo
+    /// identifier leaves the app in a drag.
+    func dragToken(forMediaAt index: Int) -> String {
+        dragPrefix + String(index)
     }
 
-    func link(forDragToken token: String) -> MediaLink? {
-        dragTokens.first { $0.value == token }?.key
+    /// The position a drag payload of this editor names, when there is an item there.
+    func mediaIndex(forDragToken token: String) -> Int? {
+        guard token.hasPrefix(dragPrefix), let index = Int(token.dropFirst(dragPrefix.count)),
+            media.indices.contains(index)
+        else { return nil }
+        return index
     }
 
     /// Adds photos and videos picked in the system photo picker (`PhotosPicker` identifiers), in the order picked: an

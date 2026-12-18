@@ -3,7 +3,8 @@ import OpenJournalCore
 import Testing
 @testable import OpenJournal
 
-/// The full editor's draft: media kept in order by link, photos from the photo picker, places, and the journal day.
+/// The full editor's draft: media kept in order and changed by position, photos from the photo picker, places, and the
+/// journal day.
 @MainActor
 struct EditorDraftEditingTests {
     static let noon = LibraryPhotosTests.noon
@@ -30,7 +31,7 @@ struct EditorDraftEditingTests {
         return bytes
     }
 
-    @Test func mediaAddRemoveAndOrderByLink() async throws {
+    @Test func mediaAddRemoveAndOrderByPosition() async throws {
         let journal = try TestJournal()
         defer { journal.cleanUp() }
         let repository = journal.repository
@@ -42,35 +43,41 @@ struct EditorDraftEditingTests {
         #expect(draft.media == [a, b, c])
 
         // A drop on another item takes its place: to the right, then back to the left.
-        draft.moveMedia(a.link, to: c.link)
+        draft.moveMedia(from: 0, to: 2)
         #expect(draft.media == [b, c, a])
-        draft.moveMedia(a.link, to: b.link)
+        draft.moveMedia(from: 2, to: 0)
         #expect(draft.media == [a, b, c])
         // One step left or right; nothing past the ends.
-        draft.moveMedia(c.link, by: -1)
+        draft.moveMedia(at: 2, by: -1)
         #expect(draft.media == [a, c, b])
-        #expect(!draft.canMoveMedia(a.link, by: -1))
-        #expect(!draft.canMoveMedia(b.link, by: 1))
-        draft.moveMedia(b.link, by: 1)
-        draft.moveMedia(a.link, by: -1)
+        #expect(!draft.canMoveMedia(at: 0, by: -1))
+        #expect(!draft.canMoveMedia(at: 2, by: 1))
+        draft.moveMedia(at: 2, by: 1)
+        draft.moveMedia(at: 0, by: -1)
         #expect(draft.media == [a, c, b])
-        // Two items with the same type and position keep apart: they are found by their link.
+        // Adding skips a link that is there already.
         let twin = Self.immich(4)
         draft.add(media: [twin, a], places: [])
         #expect(draft.media == [a, c, b, twin])
-        draft.removeMedia(a.link)
+        draft.removeMedia(at: 0)
         #expect(draft.media == [c, b, twin])
-        // An unknown link changes nothing.
-        draft.removeMedia(Self.immich(9).link)
-        draft.moveMedia(Self.immich(9).link, to: c.link)
+        // A position that is not there changes nothing.
+        draft.removeMedia(at: 3)
+        draft.removeMedia(at: -1)
+        draft.moveMedia(from: 5, to: 0)
+        draft.moveMedia(from: 0, to: 3)
         #expect(draft.media == [c, b, twin])
 
         // A drag carries a token that means nothing outside the editor: no asset id, no photo identifier.
-        let token = draft.dragToken(for: b.link)
-        #expect(token == draft.dragToken(for: b.link))
+        let token = draft.dragToken(forMediaAt: 1)
+        #expect(token == draft.dragToken(forMediaAt: 1))
         #expect(!token.contains("B/L0/001") && !token.contains("6f1c2a50"))
-        #expect(draft.link(forDragToken: token) == b.link)
-        #expect(draft.link(forDragToken: "B/L0/001") == nil)
+        #expect(draft.mediaIndex(forDragToken: token) == 1)
+        #expect(draft.mediaIndex(forDragToken: "B/L0/001") == nil)
+        #expect(draft.mediaIndex(forDragToken: draft.dragToken(forMediaAt: 7)) == nil)
+        // Another editor's token names nothing here.
+        let other = EditorDraft(repository: repository, entry: nil, media: [a, b])
+        #expect(draft.mediaIndex(forDragToken: other.dragToken(forMediaAt: 1)) == nil)
 
         // The order is what is saved.
         #expect(await draft.finish() == .saved)
@@ -85,9 +92,39 @@ struct EditorDraftEditingTests {
         // Removing all photos of a photo-only entry leaves nothing to save: Done is off.
         let saved = try #require(repository.entries.first)
         let edit = EditorDraft(repository: repository, entry: saved)
-        for ref in edit.media { edit.removeMedia(ref.link) }
+        while !edit.media.isEmpty { edit.removeMedia(at: 0) }
         #expect(edit.hasUnsavedChanges)
         #expect(!edit.canFinish)
+    }
+
+    @Test func sameLinkTwiceStaysApart() async throws {
+        let journal = try TestJournal()
+        defer { journal.cleanUp() }
+        let repository = journal.repository
+        try await repository.load()
+        let a = Self.immich(1)
+        let b = Self.pending("B/L0/001")
+        // An entry with one photo twice (from an older version or another device).
+        let entry = try await repository.save(
+            Entry(
+                id: UUID(), day: "2026-12-10", timeZone: "UTC", createdAt: Date(), updatedAt: Date(), body: "twice",
+                media: [a, b, a]),
+            original: nil)
+        let draft = EditorDraft(repository: repository, entry: entry)
+
+        // The media row keys each tile by its position and link: no two tiles share an id.
+        let tiles = EditorView.tiles(draft.media)
+        #expect(Set(tiles.map(\.id)).count == 3)
+        #expect(tiles.map(\.index) == [0, 1, 2])
+        // Move and remove change that one tile only.
+        draft.moveMedia(at: 2, by: -1)
+        #expect(draft.media == [a, a, b])
+        draft.moveMedia(from: 0, to: 2)
+        #expect(draft.media == [a, b, a])
+        draft.removeMedia(at: 2)
+        #expect(draft.media == [a, b])
+        #expect(await draft.finish() == .saved)
+        #expect(repository.entries.first?.media == [a, b])
     }
 
     @Test func libraryPicksBecomeImmichOrPendingLinksInsideTheEntry() async throws {

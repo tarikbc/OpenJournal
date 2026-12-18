@@ -223,8 +223,8 @@ struct EditorView: View {
     private var mediaRow: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
-                ForEach(Array(draft.media.enumerated()), id: \.element.link) { index, ref in
-                    mediaTile(ref, index: index)
+                ForEach(Self.tiles(draft.media)) { tile in
+                    mediaTile(tile.ref, index: tile.index)
                 }
                 if draft.addingFromLibrary > 0 {
                     ProgressView()
@@ -266,7 +266,7 @@ struct EditorView: View {
             }
             .overlay(alignment: .topTrailing) {
                 Button {
-                    draft.removeMedia(ref.link)
+                    draft.removeMedia(at: index)
                 } label: {
                     Image(systemName: "xmark")
                         .font(.system(size: compact ? 8 : 11, weight: .bold))
@@ -280,31 +280,48 @@ struct EditorView: View {
             .contentShape(shape)
             .onTapGesture { viewer = ViewerTarget(media: draft.media, index: index) }
             .contextMenu {
-                Button { draft.moveMedia(ref.link, by: -1) } label: { Label("Move Left", systemImage: "arrow.left") }
-                    .disabled(!draft.canMoveMedia(ref.link, by: -1))
-                Button { draft.moveMedia(ref.link, by: 1) } label: { Label("Move Right", systemImage: "arrow.right") }
-                    .disabled(!draft.canMoveMedia(ref.link, by: 1))
-                Button(role: .destructive) { draft.removeMedia(ref.link) } label: {
+                Button { draft.moveMedia(at: index, by: -1) } label: { Label("Move Left", systemImage: "arrow.left") }
+                    .disabled(!draft.canMoveMedia(at: index, by: -1))
+                Button { draft.moveMedia(at: index, by: 1) } label: { Label("Move Right", systemImage: "arrow.right") }
+                    .disabled(!draft.canMoveMedia(at: index, by: 1))
+                Button(role: .destructive) { draft.removeMedia(at: index) } label: {
                     Label("Remove", systemImage: "trash")
                 }
             }
-            .draggable(draft.dragToken(for: ref.link)) {
+            .draggable(draft.dragToken(forMediaAt: index)) {
                 MediaImageView(ref: ref, size: .thumbnail)
                     .frame(width: 72, height: 72)
                     .clipShape(.rect(cornerRadius: 12, style: .continuous))
             }
             .dropDestination(for: String.self) { tokens, _ in
-                guard let token = tokens.first, let link = draft.link(forDragToken: token) else { return }
-                draft.moveMedia(link, to: ref.link)
+                guard let token = tokens.first, let source = draft.mediaIndex(forDragToken: token) else { return }
+                draft.moveMedia(from: source, to: index)
             }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(Self.tileLabel(ref, index: index, count: count))
             .accessibilityAddTraits(.isButton)
             .accessibilityHint("Opens it full screen")
-            .accessibilityAction(named: "Remove") { draft.removeMedia(ref.link) }
-            .accessibilityAction(named: "Move left") { draft.moveMedia(ref.link, by: -1) }
-            .accessibilityAction(named: "Move right") { draft.moveMedia(ref.link, by: 1) }
+            .accessibilityAction(named: "Remove") { draft.removeMedia(at: index) }
+            .accessibilityAction(named: "Move left") { draft.moveMedia(at: index, by: -1) }
+            .accessibilityAction(named: "Move right") { draft.moveMedia(at: index, by: 1) }
             .accessibilityIdentifier("editorMediaTile")
+    }
+
+    /// One tile of the media row.
+    struct MediaTile: Identifiable {
+        /// Position and link: an entry can hold the same link twice, and each tile stays its own.
+        struct ID: Hashable {
+            let index: Int
+            let link: MediaLink
+        }
+
+        let index: Int
+        let ref: MediaRef
+        var id: ID { ID(index: index, link: ref.link) }
+    }
+
+    static func tiles(_ media: [MediaRef]) -> [MediaTile] {
+        media.enumerated().map { MediaTile(index: $0.offset, ref: $0.element) }
     }
 
     /// The row's outer corners are round like a card; the inner ones are small.
