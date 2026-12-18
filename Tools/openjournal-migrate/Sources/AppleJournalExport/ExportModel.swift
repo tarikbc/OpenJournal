@@ -89,14 +89,20 @@ public struct ExportAsset: Codable, Sendable, Equatable {
 
 public struct ExportEntry: Codable, Sendable, Equatable {
     public let sourceFile: String
-    /// `yyyy-MM-dd` from the file name.
+    /// `yyyy-MM-dd`: the journal date. It is the date in the page header (`div.pageHeader`)
+    /// when that parses, otherwise the file name day.
     public let day: String
+    /// `yyyy-MM-dd` from the file name (the day the entry was written). Always set.
+    public let fileDay: String
     public let title: String?
     public let assets: [ExportAsset]
 
-    public init(sourceFile: String, day: String, title: String?, assets: [ExportAsset]) {
+    public init(
+        sourceFile: String, day: String, fileDay: String? = nil, title: String?, assets: [ExportAsset]
+    ) {
         self.sourceFile = sourceFile
         self.day = day
+        self.fileDay = fileDay ?? day
         self.title = title
         self.assets = assets
     }
@@ -111,6 +117,12 @@ public struct ParseIssue: Codable, Sendable, Equatable {
         /// A second asset with the same id in one entry, so the same `(entry file, id)` key.
         /// Kept; `detail` is the id (the file for an empty id). Matching uses the first one.
         case duplicateAssetId
+        /// The page has a `pageHeader` whose text is not an English full date. Kept with the
+        /// file name day; `detail` is nil.
+        case headerDateUnreadable
+        /// The header date is more than 2 days from the file name day. Kept with the header
+        /// date; `detail` is the file name day.
+        case headerDateFar
     }
 
     public let file: String
@@ -134,5 +146,20 @@ public struct ExportParseResult: Sendable {
         self.root = root
         self.entries = entries
         self.issues = issues
+    }
+}
+
+extension ExportEntry {
+    private enum CodingKeys: String, CodingKey { case sourceFile, day, fileDay, title, assets }
+
+    /// Older files have no `fileDay`: it falls back to `day`.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let day = try c.decode(String.self, forKey: .day)
+        self.init(
+            sourceFile: try c.decode(String.self, forKey: .sourceFile), day: day,
+            fileDay: try c.decodeIfPresent(String.self, forKey: .fileDay),
+            title: try c.decodeIfPresent(String.self, forKey: .title),
+            assets: try c.decode([ExportAsset].self, forKey: .assets))
     }
 }
