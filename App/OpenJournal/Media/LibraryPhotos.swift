@@ -429,6 +429,20 @@ actor LibraryPhotos: PendingPhotoLoading {
         }.count
     }
 
+    /// True when this iPhone can confirm a time match for `photo` (`PendingResolver`): OpenJournal sees the whole
+    /// library, the photo is still here as it was linked (its kind, its size, its time), and no other photo or video
+    /// here has that kind and size within `ImmichMatch.timeTolerance`. With limited access, or for a photo this iPhone
+    /// does not have (deleted, outside the limited selection, a link made on another device), a burst twin cannot be
+    /// ruled out: false.
+    func confirmsTimeMatch(for photo: PendingPhoto, type: MediaType) async -> Bool {
+        guard library.access() == .full, let asset = await library.asset(localIdentifier: photo.localIdentifier),
+            ImmichMatch.isSameKind(asset.type, type),
+            ImmichMatch.isSameSize(asset.pixelWidth, asset.pixelHeight, photo.pixelWidth, photo.pixelHeight),
+            abs(asset.capturedAt.timeIntervalSince(photo.capturedAt)) <= ImmichMatch.timeTolerance
+        else { return false }
+        return await countSimilar(to: photo, type: type) == 1
+    }
+
     private func checksum(of asset: LibraryAsset, allowsNetwork: Bool) async throws -> String {
         loadCacheIfNeeded()
         let key = Self.cacheKey(asset)

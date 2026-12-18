@@ -68,9 +68,11 @@ enum ImmichMatch {
 ///
 /// For each pending link in the shown entries: the Immich asset with the same SHA-1, else the one Immich asset taken
 /// within 1 s with the same kind and pixel size (left pending when Immich has more than one, when that asset has the
-/// checksum of another pending photo, or when this iPhone has more than one such photo). Each entry with a match is
-/// saved through `JournalRepository.save(_:original:)` with the entry as shown at that moment as `original`, so an edit
-/// that reached the store meanwhile is never overwritten: the save becomes a copy and both versions stay.
+/// checksum of another pending photo, or when this iPhone cannot confirm it: it must see the whole library, still have
+/// the photo, and have no second such photo). A match whose Immich asset is in the entry already is left pending, so
+/// no entry links one photo twice. Each entry with a match is saved through `JournalRepository.save(_:original:)` with
+/// the entry as shown at that moment as `original`, so an edit that reached the store meanwhile is never overwritten:
+/// the save becomes a copy and both versions stay.
 ///
 /// An entry whose server revision this app cannot read (`JournalRepository.hasUnreadableRevision`) is skipped: its
 /// save could only make a copy. An entry open in the editor (`isOpen`) is skipped too, so the editor's next save never
@@ -94,6 +96,8 @@ struct PendingResolver {
         var skipped = 0
         /// Entries with pending links left alone because they are open in the editor (a later run links them).
         var open = 0
+        /// Pending links left pending because their Immich asset is in the entry already (one photo twice).
+        var alreadyInEntry = 0
     }
 
     let search: any ImmichAssetSearch
@@ -154,9 +158,11 @@ struct PendingResolver {
             if let asset = byChecksum[photo.sha1Base64], ImmichMedia.isAssetId(asset.id) { matches[photo] = asset.id }
         }
 
-        // 2. The same capture time and pixel size.
+        // 2. The same capture time and pixel size, only when this iPhone can rule out a burst twin: it sees the whole
+        // library and still has the photo (`LibraryPhotos.confirmsTimeMatch`). Otherwise the photo stays pending.
         let claimed = Set(matches.values)
-        let rest = wanted.filter { matches[$0.key] == nil }
+        let canConfirm = library?.access() == .full
+        let rest = canConfirm ? wanted.filter { matches[$0.key] == nil } : [:]
         var dayAssets: [String: [ImmichAsset]] = [:]
         for day in Set(rest.values.flatMap(\.days)).sorted() {
             guard !Task.isCancelled, let window = try? DayWindow(day: day) else { continue }
@@ -170,11 +176,9 @@ struct PendingResolver {
                 capturedAt: photo.capturedAt, width: photo.pixelWidth, height: photo.pixelHeight, type: info.type,
                 in: pool)
             guard candidates.count == 1, let asset = candidates.first, ImmichMedia.isAssetId(asset.id),
-                !claimed.contains(asset.id)
+                !claimed.contains(asset.id), let library,
+                await library.confirmsTimeMatch(for: photo, type: info.type)
             else { continue }
-            if let library, let similar = await library.countSimilar(to: photo, type: info.type), similar > 1 {
-                continue
-            }
             matches[photo] = asset.id
         }
         guard !matches.isEmpty else { return report }
@@ -197,8 +201,17 @@ struct PendingResolver {
             else { continue }
             var updated = current
             var changed = 0
+            var linked = Set(updated.media.compactMap { ref -> String? in
+                if case .immich(let id) = ref.link { id } else { nil }
+            })
             for index in updated.media.indices {
                 guard case .pending(let photo) = updated.media[index].link, let assetId = matches[photo] else {
+                    continue
+                }
+                // The entry has this Immich asset already (added again from Immich, or a second pending link to the
+                // same file): one photo twice in an entry. This link stays pending.
+                guard linked.insert(assetId).inserted else {
+                    report.alreadyInEntry += 1
                     continue
                 }
                 updated.media[index].link = .immich(assetId: assetId)

@@ -51,8 +51,14 @@ struct PendingResolverTests {
         let other = try await repository.save(Self.entry("No photos", media: []), original: nil)
         _ = await repository.sync()
         #expect(repository.unsyncedIDs.isEmpty)
+        // This iPhone sees the whole library and still has the converted photo, with no twin: the time match holds.
+        let library = LibraryPhotos(
+            library: FakePhotoLibrary(items: [
+                .init(asset: LibraryPhotosTests.asset("CONVERTED/L0/001", at: converted.capturedAt), original: nil)
+            ]),
+            cacheFile: journal.folder.url.appendingPathComponent("checksums.json"))
 
-        let report = await resolver(search).resolve(in: repository)
+        let report = await resolver(search, library: library).resolve(in: repository)
 
         #expect(report == .init(pending: 2, resolved: 2, saved: 1, copies: 0, immichOffline: false))
         let shown = try #require(repository.entries.first { $0.id == entry.id })
@@ -284,6 +290,100 @@ struct PendingResolverTests {
         #expect(repository.entries.first { $0.id == walk.id }?.media == [
             MediaRef(link: .immich(assetId: secondId), type: .photo)
         ])
+    }
+
+    @Test func timeMatchNeedsTheWholeLibraryAndThePhoto() async throws {
+        let journal = try TestJournal()
+        defer { journal.cleanUp() }
+        let repository = journal.repository
+        // Edited on this iPhone after it was added: Immich has a file with another checksum, at the same second.
+        let photo = Self.photo("EDITED/L0/001", sha1: ImmichFixtures.checksum(1))
+        let assetId = UUID().uuidString.lowercased()
+        let search = FakeImmichSearch(assets: [
+            ImmichFixtures.asset(id: assetId, checksum: ImmichFixtures.checksum(9), takenAt: Self.noon)
+        ])
+        let entry = try await repository.save(
+            Self.entry("Edited", media: [MediaRef(link: .pending(photo), type: .photo)]), original: nil)
+        let here = LibraryPhotosTests.asset("EDITED/L0/001")
+        func library(_ access: LibraryAccess, _ assets: [LibraryAsset]) -> LibraryPhotos {
+            LibraryPhotos(
+                library: FakePhotoLibrary(access: access, items: assets.map { .init(asset: $0, original: nil) }),
+                cacheFile: journal.folder.url.appendingPathComponent("checksums-\(UUID().uuidString).json"))
+        }
+
+        // Limited access (a burst twin may be outside the selection), no access, no library: it stays pending, and
+        // Immich's day is not searched.
+        for access in [LibraryAccess.limited, .denied] {
+            let report = await resolver(search, library: library(access, [here])).resolve(in: repository)
+            #expect(report == .init(pending: 1))
+        }
+        #expect(await resolver(search).resolve(in: repository) == .init(pending: 1))
+        #expect(search.dayCalls.isEmpty)
+        // The whole library, but the photo is not on this iPhone (deleted, or a link made on another device): pending.
+        let gone = await resolver(search, library: library(.full, [])).resolve(in: repository)
+        #expect(gone == .init(pending: 1))
+        // Only a burst twin is here (the linked photo is gone): pending.
+        let twin = LibraryPhotosTests.asset("TWIN/L0/001", at: Self.noon.addingTimeInterval(0.3))
+        let twinOnly = await resolver(search, library: library(.full, [twin])).resolve(in: repository)
+        #expect(twinOnly == .init(pending: 1))
+        // The photo and its twin: pending.
+        let both = await resolver(search, library: library(.full, [here, twin])).resolve(in: repository)
+        #expect(both == .init(pending: 1))
+        #expect(repository.entries == [entry])
+        #expect(repository.unsyncedIDs == [entry.id])
+
+        // The whole library, the photo here, no twin: linked.
+        let confirmed = await resolver(search, library: library(.full, [here])).resolve(in: repository)
+        #expect(confirmed == .init(pending: 1, resolved: 1, saved: 1))
+        #expect(repository.entries.first?.media == [MediaRef(link: .immich(assetId: assetId), type: .photo)])
+    }
+
+    @Test func photoAlreadyInTheEntryStaysPending() async throws {
+        let journal = try TestJournal()
+        defer { journal.cleanUp() }
+        let repository = journal.repository
+        let photo = Self.photo("TWICE/L0/001", sha1: ImmichFixtures.checksum(1))
+        // The same file twice in the library (a duplicate), picked both times.
+        let duplicate = Self.photo("TWICE/L0/002", sha1: ImmichFixtures.checksum(1), at: Self.noon.addingTimeInterval(9))
+        let other = Self.photo("OTHER/L0/001", sha1: ImmichFixtures.checksum(2))
+        let assetId = UUID().uuidString.lowercased()
+        let otherId = UUID().uuidString.lowercased()
+        let search = FakeImmichSearch(assets: [
+            ImmichFixtures.asset(id: assetId, checksum: photo.sha1Base64, takenAt: Self.noon),
+            ImmichFixtures.asset(id: otherId, checksum: other.sha1Base64, takenAt: Self.noon),
+        ])
+        // Added from Immich, then again from this iPhone while Immich was offline.
+        let again = try await repository.save(
+            Self.entry(
+                "Again",
+                media: [
+                    MediaRef(link: .immich(assetId: assetId), type: .photo),
+                    MediaRef(link: .pending(photo), type: .photo),
+                    MediaRef(link: .pending(other), type: .photo),
+                ]),
+            original: nil)
+        let twice = try await repository.save(
+            Self.entry(
+                "Twice",
+                media: [MediaRef(link: .pending(photo), type: .photo), MediaRef(link: .pending(duplicate), type: .photo)]),
+            original: nil)
+
+        let report = await resolver(search).resolve(in: repository)
+
+        // Each entry links each Immich asset once; the second link to it stays pending, in its place.
+        #expect(report == .init(pending: 4, resolved: 2, saved: 2, alreadyInEntry: 2))
+        #expect(repository.entries.first { $0.id == again.id }?.media == [
+            MediaRef(link: .immich(assetId: assetId), type: .photo),
+            MediaRef(link: .pending(photo), type: .photo),
+            MediaRef(link: .immich(assetId: otherId), type: .photo),
+        ])
+        #expect(repository.entries.first { $0.id == twice.id }?.media == [
+            MediaRef(link: .immich(assetId: assetId), type: .photo),
+            MediaRef(link: .pending(duplicate), type: .photo),
+        ])
+        // The next run changes nothing.
+        let next = await resolver(search).resolve(in: repository)
+        #expect(next == .init(pending: 2, alreadyInEntry: 2))
     }
 
     @Test func timeMatchNeedsTimeAndSize() {
