@@ -1,0 +1,95 @@
+import Foundation
+
+public enum AssetKind: String, Codable, Sendable {
+    case photo, livePhoto, video, thirdPartyMedia, audio, music
+    case multiPinMap, genericMap, workoutRoute, workoutIcon
+    case motionActivity, stateOfMind, contact, link, unknown
+
+    /// Kinds that can be matched to a photo or video in Immich.
+    /// `thirdPartyMedia` is matchable only when its file is an image or video;
+    /// the matcher checks the file extension.
+    public var isMatchable: Bool {
+        switch self {
+        case .photo, .livePhoto, .video, .thirdPartyMedia: return true
+        default: return false
+        }
+    }
+}
+
+public struct Visit: Codable, Sendable, Equatable {
+    public var latitude: Double
+    public var longitude: Double
+    public var city: String?
+    public var placeName: String?
+
+    public init(latitude: Double, longitude: Double, city: String? = nil, placeName: String? = nil) {
+        self.latitude = latitude
+        self.longitude = longitude
+        self.city = city
+        self.placeName = placeName
+    }
+}
+
+/// Resource sidecar JSON. `date` is seconds since 2001-01-01 UTC in the file.
+public struct Sidecar: Codable, Sendable, Equatable {
+    public var date: Date?
+    public var placeName: String?
+    public var visits: [Visit]
+
+    public init(date: Date? = nil, placeName: String? = nil, visits: [Visit] = []) {
+        self.date = date
+        self.placeName = placeName
+        self.visits = visits
+    }
+
+    private enum CodingKeys: String, CodingKey { case date, placeName, visits }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        if let seconds = try c.decodeIfPresent(Double.self, forKey: .date) {
+            date = Date(timeIntervalSinceReferenceDate: seconds)
+        } else {
+            date = nil
+        }
+        placeName = try c.decodeIfPresent(String.self, forKey: .placeName)
+        visits = try c.decodeIfPresent([Visit].self, forKey: .visits) ?? []
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encodeIfPresent(date?.timeIntervalSinceReferenceDate, forKey: .date)
+        try c.encodeIfPresent(placeName, forKey: .placeName)
+        try c.encode(visits, forKey: .visits)
+    }
+}
+
+public struct ExportAsset: Codable, Sendable, Equatable {
+    /// The gridItem id (can differ from the file UUID, for example videos).
+    public let id: String
+    public let kind: AssetKind
+    /// Path relative to the export folder, for example `Resources/<UUID>.heic`.
+    public let file: String?
+    public let sidecar: Sidecar?
+
+    public init(id: String, kind: AssetKind, file: String?, sidecar: Sidecar?) {
+        self.id = id
+        self.kind = kind
+        self.file = file
+        self.sidecar = sidecar
+    }
+}
+
+public struct ExportEntry: Codable, Sendable, Equatable {
+    public let sourceFile: String
+    /// `yyyy-MM-dd` from the file name.
+    public let day: String
+    public let title: String?
+    public let assets: [ExportAsset]
+
+    public init(sourceFile: String, day: String, title: String?, assets: [ExportAsset]) {
+        self.sourceFile = sourceFile
+        self.day = day
+        self.title = title
+        self.assets = assets
+    }
+}
