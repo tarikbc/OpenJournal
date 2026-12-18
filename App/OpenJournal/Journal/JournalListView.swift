@@ -8,10 +8,16 @@ struct JournalListView: View {
     private struct EditorTarget: Identifiable {
         let id = UUID()
         let entry: Entry?
+        /// The picks of Today's photos for a new entry.
+        var start: TodaySelection?
     }
 
     @State private var editor: EditorTarget?
     @State private var addresses: AddressesModel?
+    /// Today's photos, opened by "+" before the editor.
+    @State private var todayPhotos: TodayPhotosModel?
+    /// The editor to open once Today's photos has closed (Add or Skip).
+    @State private var editorAfterPhotos: EditorTarget?
 
     var body: some View {
         NavigationStack {
@@ -33,7 +39,7 @@ struct JournalListView: View {
                     .accessibilityIdentifier("addressesButton")
                 }
                 ToolbarItem(placement: .bottomBar) {
-                    Button { editor = EditorTarget(entry: nil) } label: {
+                    Button { newEntry() } label: {
                         Image(systemName: "plus")
                     }
                     .buttonStyle(.glassProminent)
@@ -44,14 +50,34 @@ struct JournalListView: View {
             .sheet(item: $addresses) { addresses in
                 AddressesView(model: addresses)
             }
+            .sheet(item: $todayPhotos, onDismiss: openEditorAfterPhotos) { today in
+                TodayPhotosView(model: today) { selection in
+                    editorAfterPhotos = EditorTarget(entry: nil, start: selection)
+                }
+            }
             .sheet(item: $editor) { target in
                 if let repository = model.repository {
-                    SimpleEditorView(repository: repository, entry: target.entry) {
+                    SimpleEditorView(
+                        repository: repository, entry: target.entry, start: target.start,
+                        makeTodayPhotos: { model.makeTodayPhotosModel(day: $0, purpose: .addToEntry) }
+                    ) {
                         model.startSync()
                     }
                 }
             }
         }
+    }
+
+    /// "+" opens Today's photos on the journal day first; Add or Skip opens the editor after it.
+    private func newEntry() {
+        editorAfterPhotos = nil
+        todayPhotos = model.makeTodayPhotosModel(day: EntryDay.journalDay(for: Date()), purpose: .newEntry)
+    }
+
+    private func openEditorAfterPhotos() {
+        guard let next = editorAfterPhotos else { return }
+        editorAfterPhotos = nil
+        editor = next
     }
 
     private func list(_ repository: JournalRepository) -> some View {

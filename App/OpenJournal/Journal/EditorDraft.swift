@@ -12,6 +12,11 @@ final class EditorDraft {
     var day: Date
     var title: String
     var text: String
+    /// The photos and videos of the entry, in order: Immich links and pending links (photos still only on this
+    /// iPhone). Saved inside the sealed entry.
+    var media: [MediaRef]
+    /// The places of the entry, in order. Their coordinates live only inside the sealed entry.
+    var places: [Place]
     private(set) var isFinishing = false
 
     @ObservationIgnored private let repository: JournalRepository
@@ -22,15 +27,36 @@ final class EditorDraft {
     @ObservationIgnored private let template: Entry
     @ObservationIgnored private var inFlight: Task<Void, Error>?
 
-    init(repository: JournalRepository, entry: Entry?, now: Date = Date()) {
+    /// `entry` nil starts a new entry on `day` (the journal day of `now` when nil or not a day), with `media` and
+    /// `places` (for example the picks of Today's photos). An open entry keeps its own day, media and places.
+    init(
+        repository: JournalRepository, entry: Entry?, now: Date = Date(), day: String? = nil,
+        media: [MediaRef] = [], places: [Place] = []
+    ) {
         self.repository = repository
         original = entry
+        let newDay = day.flatMap { EntryDay.date(from: $0) == nil ? nil : $0 } ?? EntryDay.journalDay(for: now)
         template = entry ?? Entry(
-            id: UUID(), day: EntryDay.journalDay(for: now), timeZone: TimeZone.current.identifier,
+            id: UUID(), day: newDay, timeZone: TimeZone.current.identifier,
             createdAt: now, updatedAt: now, body: "")
-        day = EntryDay.date(from: template.day) ?? now
+        self.day = EntryDay.date(from: template.day) ?? now
         title = entry?.title ?? ""
         text = entry?.body ?? ""
+        self.media = entry?.media ?? []
+        self.places = entry?.places ?? []
+        if entry == nil { add(media: media, places: places) }
+    }
+
+    /// Adds photos and places after the ones already there, in their order. A link or a place name that is already
+    /// in the entry is not added twice.
+    func add(media newMedia: [MediaRef], places newPlaces: [Place]) {
+        for ref in newMedia where !media.contains(where: { $0.link == ref.link }) {
+            media.append(ref)
+        }
+        for place in newPlaces
+        where !places.contains(where: { PhotoPlaces.nameKey($0.name) == PhotoPlaces.nameKey(place.name) }) {
+            places.append(place)
+        }
     }
 
     private var normalizedTitle: String? {
@@ -39,10 +65,11 @@ final class EditorDraft {
     }
 
     private var isBlank: Bool {
-        normalizedTitle == nil && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        normalizedTitle == nil && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && media.isEmpty
+            && places.isEmpty
     }
 
-    /// Done is allowed: there is text and no save is finishing.
+    /// Done is allowed: there is text, a photo or a place, and no save is finishing.
     var canFinish: Bool { !isFinishing && !isBlank }
 
     private func current() -> Entry {
@@ -51,15 +78,18 @@ final class EditorDraft {
         if entry.day != dayString { entry.day = dayString }
         entry.title = normalizedTitle
         entry.body = text
+        entry.media = media
+        entry.places = places
         return entry
     }
 
-    /// Something typed is not saved yet: a new entry with text, or an open entry that differs from what is stored.
-    /// The sheet blocks the swipe down while this is true.
+    /// Something is not saved yet: a new entry with text, photos or places, or an open entry that differs from what is
+    /// stored. The sheet blocks the swipe down while this is true.
     var hasUnsavedChanges: Bool {
         guard let original else { return !isBlank }
         let now = current()
         return now.day != original.day || now.title != original.title || now.body != original.body
+            || now.media != original.media || now.places != original.places
     }
 
     /// Saves when there is something new to keep. Waits for a save that is already running.

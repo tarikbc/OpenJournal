@@ -48,4 +48,13 @@ struct AppConfigTests {
             info["NSPhotoLibraryUsageDescription"] as? String
                 == "OpenJournal shows your recent photos so you can add them to an entry. It never uploads them.")
     }
+
+    @Test func infoPlistExplainsLocationAndStopsTheLimitedAccessAlert() throws {
+        let info = try #require(Bundle.main.infoDictionary)
+        #expect(
+            info["NSLocationWhenInUseUsageDescription"] as? String
+                == "OpenJournal adds your current place to an entry when you ask.")
+        // With limited photo access, iOS never asks by itself; Today's photos offers "Choose more photos".
+        #expect(info["PHPhotoLibraryPreventAutomaticLimitedAccessAlert"] as? Bool == true)
+    }
 }

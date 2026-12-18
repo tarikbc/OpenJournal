@@ -162,6 +162,30 @@ struct AppModelTests {
         #expect(model.screen == .journal)
     }
 
+    @Test func placeNamesClearedOnLockAndTodayOpensOnTheDay() async throws {
+        let rig = try Rig()
+        let center = NotificationCenter()
+        let naming = FakePlaceNaming([(GeoPoint(latitude: 10, longitude: 10), "Somewhere")])
+        let names = PlaceNames(naming: naming)
+        let api = rig.api
+        let model = AppModel(
+            vault: rig.vault, config: rig.config, storeDirectory: rig.directory, makeAPI: { _, _ in api },
+            placeNames: names, now: { rig.clock.instant }, notificationCenter: center)
+        await model.unlock()
+        #expect(model.placeNames === names)
+        let today = model.makeTodayPhotosModel(day: "2026-12-16", purpose: .addToEntry)
+        #expect(today.day == "2026-12-16")
+        #expect(today.purpose == .addToEntry)
+        #expect(today.library === model.library)
+
+        // A looked-up point stays in memory only until the lock.
+        _ = await names.lookUp(GeoPoint(latitude: 10, longitude: 10))
+        #expect(names.cached(GeoPoint(latitude: 10, longitude: 10)) != nil)
+        center.post(name: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil)
+        #expect(model.screen == .locked)
+        #expect(names.cached(GeoPoint(latitude: 10, longitude: 10)) == nil)
+    }
+
     @Test func memoryCacheClearedOnLock() async throws {
         let rig = try Rig()
         let center = NotificationCenter()

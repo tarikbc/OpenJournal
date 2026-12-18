@@ -41,7 +41,8 @@ actor InMemoryJournalAPI: JournalAPI {
 }
 
 extension AppModel {
-    /// A set-up app with a generated key and fake settings, in memory, for UI tests.
+    /// A set-up app with a generated key and fake settings, in memory, for UI tests. Its photo library, Immich and place
+    /// names are the demo ones (`DemoPhotos`): no Photos access prompt and no network.
     static func uitestMemory() -> AppModel {
         let vault = MemoryVault()
         try? vault.storeJournalKey(.generate())
@@ -57,8 +58,13 @@ extension AppModel {
         let thumbnails = ThumbnailStore(
             directory: FileManager.default.temporaryDirectory
                 .appendingPathComponent("oj-uitest-thumbnails-\(UUID().uuidString)", isDirectory: true))
+        let library = LibraryPhotos(
+            library: DemoPhotoLibrary(),
+            cacheFile: FileManager.default.temporaryDirectory
+                .appendingPathComponent("oj-uitest-checksums-\(UUID().uuidString).json"))
         return AppModel(
-            vault: vault, config: config, storeDirectory: directory, makeAPI: { _, _ in api }, thumbnails: thumbnails)
+            vault: vault, config: config, storeDirectory: directory, makeAPI: { _, _ in api }, thumbnails: thumbnails,
+            library: library, placeNames: PlaceNames(naming: DemoPlaceNaming()), mediaSession: DemoImmich.session())
     }
 }
 #endif

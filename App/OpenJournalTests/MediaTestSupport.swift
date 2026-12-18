@@ -165,25 +165,34 @@ final class FakePhotoLibrary: PhotoLibrary, @unchecked Sendable {
     private let granted: LibraryAccess
     private let items: [Item]
     private let picture: UIImage?
+    private let beforeRead: (@Sendable () async -> Void)?
     private var _reads: [(id: String, allowsNetwork: Bool)] = []
     private var _listCalls = 0
     private var _imageSizes: [CGFloat] = []
+    private var _accessRequests = 0
 
-    init(access: LibraryAccess = .full, granted: LibraryAccess = .full, items: [Item] = [], picture: UIImage? = nil) {
+    /// `beforeRead` runs before each original is read (to hold hashing back).
+    init(
+        access: LibraryAccess = .full, granted: LibraryAccess = .full, items: [Item] = [], picture: UIImage? = nil,
+        beforeRead: (@Sendable () async -> Void)? = nil
+    ) {
         _access = access
         self.granted = granted
         self.items = items
         self.picture = picture
+        self.beforeRead = beforeRead
     }
 
     var reads: [(id: String, allowsNetwork: Bool)] { lock.withLock { _reads } }
     var listCalls: Int { lock.withLock { _listCalls } }
     var imageSizes: [CGFloat] { lock.withLock { _imageSizes } }
+    var accessRequests: Int { lock.withLock { _accessRequests } }
 
     func access() -> LibraryAccess { lock.withLock { _access } }
 
     func requestAccess() async -> LibraryAccess {
         lock.withLock {
+            _accessRequests += 1
             if _access == .notDetermined { _access = granted }
             return _access
         }
@@ -203,6 +212,7 @@ final class FakePhotoLibrary: PhotoLibrary, @unchecked Sendable {
         localIdentifier: String, allowsNetwork: Bool, receive: @escaping @Sendable (Data) -> Void
     ) async throws {
         lock.withLock { _reads.append((localIdentifier, allowsNetwork)) }
+        if let beforeRead { await beforeRead() }
         guard let item = items.first(where: { $0.asset.localIdentifier == localIdentifier }) else {
             throw LibraryError.notFound
         }
@@ -260,7 +270,8 @@ enum ImmichFixtures {
     /// Immich's JSON for an asset. `localDateTime` is the wall time in `zone` with a literal `Z`, as Immich writes it.
     static func json(
         id: String, type: ImmichAssetType = .image, checksum: String, takenAt: Date, zone: TimeZone = .gmt,
-        width: Int? = 4032, height: Int? = 3024, trashed: Bool = false
+        width: Int? = 4032, height: Int? = 3024, trashed: Bool = false, point: GeoPoint? = nil,
+        durationMs: Int? = nil, livePhotoVideoId: String? = nil
     ) -> [String: Any] {
         let wall = DateFormatter()
         wall.locale = Locale(identifier: "en_US_POSIX")
@@ -274,16 +285,20 @@ enum ImmichFixtures {
         ]
         if let width { json["width"] = width }
         if let height { json["height"] = height }
+        if let point { json["exifInfo"] = ["latitude": point.latitude, "longitude": point.longitude] }
+        if let durationMs { json["duration"] = durationMs }
+        if let livePhotoVideoId { json["livePhotoVideoId"] = livePhotoVideoId }
         return json
     }
 
     static func asset(
         id: String = UUID().uuidString.lowercased(), type: ImmichAssetType = .image, checksum: String,
-        takenAt: Date, zone: TimeZone = .gmt, width: Int? = 4032, height: Int? = 3024, trashed: Bool = false
+        takenAt: Date, zone: TimeZone = .gmt, width: Int? = 4032, height: Int? = 3024, trashed: Bool = false,
+        point: GeoPoint? = nil, durationMs: Int? = nil, livePhotoVideoId: String? = nil
     ) -> ImmichAsset {
         let json = json(
             id: id, type: type, checksum: checksum, takenAt: takenAt, zone: zone, width: width, height: height,
-            trashed: trashed)
+            trashed: trashed, point: point, durationMs: durationMs, livePhotoVideoId: livePhotoVideoId)
         return try! JSONDecoder().decode(ImmichAsset.self, from: JSONSerialization.data(withJSONObject: json))
     }
 
@@ -316,4 +331,64 @@ final class TestJournal {
     }
 
     func cleanUp() { folder.cleanUp() }
+}
+
+// MARK: Today's photos fakes
+
+/// Opens once; every `wait()` before that waits, and every one after returns at once.
+final class TestGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var isOpen = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func wait() async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let now = lock.withLock {
+                if isOpen { return true }
+                waiters.append(continuation)
+                return false
+            }
+            if now { continuation.resume() }
+        }
+    }
+
+    func open() {
+        let waiting = lock.withLock {
+            isOpen = true
+            defer { waiters = [] }
+            return waiters
+        }
+        waiting.forEach { $0.resume() }
+    }
+}
+
+/// A fake reverse geocoder: the name of the nearest known point within 300 m. It records each point asked and how
+/// many lookups ran at the same time.
+final class FakePlaceNaming: PlaceNaming, @unchecked Sendable {
+    private let lock = NSLock()
+    private let names: [(point: GeoPoint, name: String)]
+    private var _calls: [GeoPoint] = []
+    private var running = 0
+    private var _mostAtOnce = 0
+    let failing = Flag(false)
+
+    init(_ names: [(point: GeoPoint, name: String)]) {
+        self.names = names
+    }
+
+    var calls: [GeoPoint] { lock.withLock { _calls } }
+    var mostAtOnce: Int { lock.withLock { _mostAtOnce } }
+
+    func placeName(for point: GeoPoint) async throws -> PlaceName? {
+        lock.withLock {
+            _calls.append(point)
+            running += 1
+            _mostAtOnce = max(_mostAtOnce, running)
+        }
+        defer { lock.withLock { running -= 1 } }
+        // Long enough for a second lookup to overlap if the gate let it.
+        try? await Task.sleep(for: .milliseconds(5))
+        if failing.value { throw URLError(.notConnectedToInternet) }
+        return names.first { $0.point.distance(to: point) < 300 }.map { PlaceName(name: $0.name, address: "Town") }
+    }
 }

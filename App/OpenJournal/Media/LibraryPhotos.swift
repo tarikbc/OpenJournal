@@ -40,6 +40,9 @@ struct LibraryAsset: Sendable, Hashable, Identifiable {
     let pixelHeight: Int
     /// Seconds; 0 for photos.
     let duration: TimeInterval
+    /// Where it was taken (`PHAsset.location`), when the photo has a place. Kept in memory only: it goes into an entry
+    /// only inside the sealed entry, as a place the user adds.
+    var location: GeoPoint? = nil
 
     var id: String { localIdentifier }
 }
@@ -177,7 +180,7 @@ struct PhotoKitLibrary: PhotoLibrary {
         return LibraryAsset(
             localIdentifier: asset.localIdentifier, type: type, capturedAt: capturedAt,
             modifiedAt: asset.modificationDate, pixelWidth: asset.pixelWidth, pixelHeight: asset.pixelHeight,
-            duration: asset.duration)
+            duration: asset.duration, location: GeoPoint(asset.location))
     }
 
     /// One PhotoKit data request and its continuation. The request finishes once: by PhotoKit's completion, or by the
@@ -324,10 +327,13 @@ actor LibraryPhotos: PendingPhotoLoading {
 
     func requestAccess() async -> LibraryAccess { await library.requestAccess() }
 
-    /// The photos and videos taken on `day` ("yyyy-MM-dd", from 00:00 to 24:00 in `timeZone`), oldest first. Empty
-    /// without access or for a day that does not exist.
-    func assets(onDay day: String, timeZone: TimeZone = .current) async -> [LibraryAsset] {
-        guard library.access().canRead, let range = Self.range(ofDay: day, in: timeZone) else { return [] }
+    /// The photos and videos taken on `day` ("yyyy-MM-dd", from `startHour`:00 of that day to `startHour`:00 of the
+    /// next day in `timeZone`; 00:00 to 24:00 by default), oldest first. Empty without access or for a day that does
+    /// not exist.
+    func assets(onDay day: String, timeZone: TimeZone = .current, startHour: Int = 0) async -> [LibraryAsset] {
+        guard library.access().canRead, let range = Self.range(ofDay: day, in: timeZone, startHour: startHour) else {
+            return []
+        }
         return await library.assets(from: range.start, to: range.end)
     }
 
@@ -336,20 +342,37 @@ actor LibraryPhotos: PendingPhotoLoading {
         return await library.asset(localIdentifier: localIdentifier)
     }
 
-    /// 00:00 of `day` and 00:00 of the next day in `timeZone`.
-    static func range(ofDay day: String, in timeZone: TimeZone) -> (start: Date, end: Date)? {
+    /// `startHour`:00 of `day` and `startHour`:00 of the next day in `timeZone` (00:00 and the next 00:00 by default).
+    static func range(ofDay day: String, in timeZone: TimeZone, startHour: Int = 0) -> (start: Date, end: Date)? {
         let parts = day.split(separator: "-", omittingEmptySubsequences: false)
         guard day.count == 10, parts.count == 3, let year = Int(parts[0]), let month = Int(parts[1]),
-            let dayOfMonth = Int(parts[2])
+            let dayOfMonth = Int(parts[2]), (0..<24).contains(startHour)
         else { return nil }
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = timeZone
-        guard let start = calendar.date(from: DateComponents(year: year, month: month, day: dayOfMonth)),
-            calendar.dateComponents([.year, .month, .day], from: start)
+        guard let midnight = calendar.date(from: DateComponents(year: year, month: month, day: dayOfMonth)),
+            calendar.dateComponents([.year, .month, .day], from: midnight)
                 == DateComponents(year: year, month: month, day: dayOfMonth),
-            let end = calendar.date(byAdding: .day, value: 1, to: start)
+            let nextMidnight = calendar.date(byAdding: .day, value: 1, to: midnight)
+        else { return nil }
+        guard startHour > 0 else { return (midnight, nextMidnight) }
+        let next = calendar.dateComponents([.year, .month, .day], from: nextMidnight)
+        guard
+            let start = calendar.date(
+                from: DateComponents(year: year, month: month, day: dayOfMonth, hour: startHour)),
+            let end = calendar.date(
+                from: DateComponents(year: next.year, month: next.month, day: next.day, hour: startHour))
         else { return nil }
         return (start, end)
+    }
+
+    /// The calendar day after `day` ("yyyy-MM-dd"), or nil for a day that does not exist.
+    static func dayAfter(_ day: String) -> String? {
+        guard let range = range(ofDay: day, in: .gmt) else { return nil }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .gmt
+        let c = calendar.dateComponents([.year, .month, .day], from: range.end)
+        return String(format: "%04d-%02d-%02d", c.year ?? 0, c.month ?? 0, c.day ?? 0)
     }
 
     // MARK: Checksums
@@ -474,30 +497,59 @@ actor LibraryPhotos: PendingPhotoLoading {
     /// while this iPhone has no second such photo. Immich offline or not set: the iPhone's photos only, with
     /// `immichOffline`. Hashing never downloads from iCloud here: an original that is not on the iPhone counts by time
     /// and size only.
+    ///
+    /// The day runs from `startHour`:00 to `startHour`:00 of the next day (local time; Immich by its local wall time).
+    /// Today's photos uses `EntryDay.dayEndsAtHour`, so a photo taken after midnight belongs to the evening before.
+    ///
+    /// `progress` gets the list as it grows: Immich's assets of the day as soon as Immich answers (`checking` counts
+    /// the iPhone photos hashed so far), then once per hashed iPhone photo. The first list of a day can wait on hashing
+    /// long videos; the answer is the full list (`checking` nil).
     func dayPhotos(
-        _ day: String, timeZone: TimeZone = .current, immich: (any ImmichAssetSearch)?
+        _ day: String, timeZone: TimeZone = .current, startHour: Int = 0, immich: (any ImmichAssetSearch)?,
+        progress: (@Sendable (DayPhotos) -> Void)? = nil
     ) async -> DayPhotos {
         let access = library.access()
-        guard let window = try? DayWindow(day: day), Self.range(ofDay: day, in: timeZone) != nil else {
+        guard let window = try? DayWindow(day: day), let nextDay = Self.dayAfter(day),
+            Self.range(ofDay: day, in: timeZone, startHour: startHour) != nil
+        else {
             return DayPhotos(items: [], immichOffline: false, access: access)
         }
-        let local = await assets(onDay: day, timeZone: timeZone)
+        let local = await assets(onDay: day, timeZone: timeZone, startHour: startHour)
         var dayAssets: [ImmichAsset]?
-        if let immich { dayAssets = try? await immich.assets(on: window) }
-        guard let immich, let dayAssets else {
+        if let immich {
+            dayAssets = await Self.immichAssets(
+                day: window, nextDay: startHour > 0 ? try? DayWindow(day: nextDay) : nil, startHour: startHour,
+                immich: immich)
+        }
+        guard let immich, let dayAssets, !Task.isCancelled else {
             return DayPhotos(items: local.map(DayPhotos.Item.onIPhone), immichOffline: true, access: access)
         }
 
+        // Photos first, then videos from the shortest: a long video does not hold up the rest.
+        let hashOrder = local.sorted { a, b in
+            let keyA = (a.type == .video ? 1 : 0, a.duration)
+            let keyB = (b.type == .video ? 1 : 0, b.duration)
+            return keyA < keyB
+        }
+        let immichOnly = dayAssets.map(DayPhotos.Item.immich)
+        if !local.isEmpty {
+            progress?(DayPhotos(
+                items: immichOnly, immichOffline: false, access: access,
+                checking: DayPhotos.Checking(done: 0, total: local.count)))
+        }
         var sums: [String: String] = [:]
-        for asset in local {
+        for (index, asset) in hashOrder.enumerated() {
             guard !Task.isCancelled else { break }
             if let sum = try? await checksum(of: asset, allowsNetwork: false) { sums[asset.localIdentifier] = sum }
+            progress?(DayPhotos(
+                items: immichOnly, immichOffline: false, access: access,
+                checking: DayPhotos.Checking(done: index + 1, total: local.count)))
         }
         saveCacheIfChanged()
         let wanted = Set(sums.values).sorted()
         let found = wanted.isEmpty ? [:] : ((try? await immich.assets(withChecksums: wanted)) ?? [:])
 
-        var items = dayAssets.map(DayPhotos.Item.immich)
+        var items = immichOnly
         var shown = Set(dayAssets.map(\.id))
         let claimed = Set(found.values.map(\.id))
         for asset in local {
@@ -519,6 +571,41 @@ actor LibraryPhotos: PendingPhotoLoading {
         }
         items.sort { $0.capturedAt != $1.capturedAt ? $0.capturedAt < $1.capturedAt : $0.id < $1.id }
         return DayPhotos(items: items, immichOffline: false, access: access)
+    }
+
+    /// The same list as `dayPhotos`, as a stream: each `progress` list, then the full list, then the end. Stopping the
+    /// reading (or cancelling its task) stops the work.
+    nonisolated func dayPhotoUpdates(
+        _ day: String, timeZone: TimeZone = .current, startHour: Int = 0, immich: (any ImmichAssetSearch)?
+    ) -> AsyncStream<DayPhotos> {
+        AsyncStream { continuation in
+            let task = Task {
+                let final = await self.dayPhotos(
+                    day, timeZone: timeZone, startHour: startHour, immich: immich,
+                    progress: { continuation.yield($0) })
+                if !Task.isCancelled { continuation.yield(final) }
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    /// Immich's assets of the day by local wall time, from `startHour`:00 of `day` to `startHour`:00 of `nextDay` (one
+    /// day search, or two when the day starts after midnight), oldest first. Nil when Immich cannot answer.
+    private static func immichAssets(
+        day: DayWindow, nextDay: DayWindow?, startHour: Int, immich: any ImmichAssetSearch
+    ) async -> [ImmichAsset]? {
+        guard let first = try? await immich.assets(on: day) else { return nil }
+        guard startHour > 0 else { return first }
+        guard let nextDay, let second = try? await immich.assets(on: nextDay) else { return nil }
+        let hour = String(format: "%02d", startHour)
+        let from = "\(day.day)T\(hour)"
+        let to = "\(nextDay.day)T\(hour)"
+        var seen = Set<String>()
+        // Immich writes local wall time with a literal `Z`: the strings sort in time order.
+        return (first + second)
+            .filter { $0.localDateTime >= from && $0.localDateTime < to && seen.insert($0.id).inserted }
+            .sorted { $0.localDateTime < $1.localDateTime }
     }
 }
 
@@ -545,8 +632,17 @@ struct DayPhotos: Sendable, Equatable {
         }
     }
 
+    /// How many of the day's iPhone photos were checked against Immich so far.
+    struct Checking: Sendable, Equatable {
+        var done: Int
+        var total: Int
+    }
+
     var items: [Item]
     /// Immich could not be asked (offline or not set): every iPhone photo shows as on this iPhone.
     var immichOffline: Bool
     var access: LibraryAccess
+    /// Set while the iPhone photos are still being checked (a list given to `progress`): `items` holds Immich's assets
+    /// only. Nil in the full list.
+    var checking: Checking? = nil
 }

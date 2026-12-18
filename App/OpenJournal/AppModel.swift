@@ -40,6 +40,8 @@ final class AppModel {
     @ObservationIgnored let videoPlayback = VideoPlayback()
     /// Photos still on this iPhone: the pictures of pending links, checksums, Today's photos.
     @ObservationIgnored let library: LibraryPhotos
+    /// Place names for photo points (Today's photos), one lookup at a time. Its memory cache is emptied on every lock.
+    @ObservationIgnored let placeNames: PlaceNames
     /// The running pending-link run (`resolvePending()`), if any. `lockNow()` cancels it.
     @ObservationIgnored private(set) var resolveTask: Task<Void, Never>?
 
@@ -77,6 +79,7 @@ final class AppModel {
         network: NetworkGeneration = NetworkGeneration(),
         thumbnails: ThumbnailStore = ThumbnailStore(),
         library: LibraryPhotos = LibraryPhotos(),
+        placeNames: PlaceNames = PlaceNames(naming: MapKitPlaceNaming()),
         mediaSession: URLSession? = nil,
         now: @escaping () -> ContinuousClock.Instant = { ContinuousClock.now },
         notificationCenter: NotificationCenter = .default
@@ -89,6 +92,7 @@ final class AppModel {
         self.network = network
         self.thumbnails = thumbnails
         self.library = library
+        self.placeNames = placeNames
         self.mediaSession = mediaSession
         self.lock = AppLock(vault: vault, now: now)
         lock.lockAfter = Self.clampedLockAfter(config.lockAfter)
@@ -217,6 +221,8 @@ final class AppModel {
         // Decoded pictures go too. The files in Caches/thumbnails stay (protected while the iPhone is locked).
         thumbnails.clearMemory()
         videoPlayback.stopAll()
+        // Photo points looked up for place names go too.
+        placeNames.clear()
         if screen == .journal { screen = .locked }
     }
 
@@ -323,6 +329,14 @@ final class AppModel {
                 self.resolvePending()
             }
         }
+    }
+
+    // MARK: Today's photos
+
+    /// The Today's photos sheet for `day`, on this iPhone's library and Immich through the media layer (the selector's
+    /// address, no URL cache). Without an Immich key it shows the iPhone's photos only.
+    func makeTodayPhotosModel(day: String, purpose: TodayPhotosModel.Purpose) -> TodayPhotosModel {
+        TodayPhotosModel(day: day, purpose: purpose, library: library, immich: media?.endpoint, placeNames: placeNames)
     }
 
     // MARK: Network

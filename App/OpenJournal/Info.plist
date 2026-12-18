@@ -29,8 +29,12 @@
 	<string>OpenJournal uses Face ID to unlock your journal.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>OpenJournal connects to your server and Immich on your home network.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>OpenJournal adds your current place to an entry when you ask.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>OpenJournal shows your recent photos so you can add them to an entry. It never uploads them.</string>
+	<key>PHPhotoLibraryPreventAutomaticLimitedAccessAlert</key>
+	<true/>
 	<key>UILaunchScreen</key>
 	<dict/>
 	<key>UISupportedInterfaceOrientations</key>
