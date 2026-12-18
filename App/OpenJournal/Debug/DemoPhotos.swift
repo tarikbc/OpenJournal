@@ -148,6 +148,10 @@ final class DemoImmich: URLProtocol, @unchecked Sendable {
     private static func answer(_ request: URLRequest) -> (Int, Data) {
         let parts = (request.url?.path ?? "").split(separator: "/").map(String.init)
         guard parts.count >= 2, parts[0] == "api" else { return (404, Data()) }
+        // Settings' Immich check: an Immich 3.
+        if parts[1...] == ["server", "version"] {
+            return (200, Data(#"{"major":3,"minor":0,"patch":0}"#.utf8))
+        }
         if parts[1] == "search", request.httpMethod == "POST" {
             return (200, search(body(of: request)))
         }

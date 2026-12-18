@@ -2,18 +2,21 @@ import XCTest
 
 final class AddressesUITests: XCTestCase {
     @MainActor
-    func testAddressesSheetOpensFromTheJournal() {
+    func testAddressesSheetOpensFromSettings() {
         let app = XCUIApplication()
         app.launchArguments += ["-uitest-memory"]
         app.launch()
 
-        // Addresses is in the More menu at the top right.
+        // Addresses is in Settings (More › Settings at the top right).
         let more = app.buttons["moreButton"]
         XCTAssertTrue(more.waitForExistence(timeout: 15))
         more.tap()
-        let button = app.buttons["addressesButton"]
-        XCTAssertTrue(button.waitForExistence(timeout: 5))
-        button.tap()
+        let settings = app.buttons["settingsButton"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 5))
+        settings.tap()
+        let row = app.buttons["addressesRow"]
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        row.tap()
 
         XCTAssertTrue(app.navigationBars["Addresses"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["https://journal.example.test"].exists)
@@ -22,7 +25,13 @@ final class AddressesUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["At home, the token and the Immich key travel unencrypted on your Wi-Fi."].exists)
         XCTAssertTrue(app.staticTexts["Using away address"].waitForExistence(timeout: 5))
 
-        app.buttons["Cancel"].tap()
-        XCTAssertTrue(app.buttons["newEntryButton"].waitForExistence(timeout: 5))
+        // Close the Addresses sheet, then Settings, before the timeline's "+".
+        app.navigationBars["Addresses"].buttons["Cancel"].tap()
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
+        app.buttons["settingsDoneButton"].tap()
+        XCTAssertTrue(app.navigationBars["Settings"].waitForNonExistence(timeout: 5))
+        let newEntry = app.buttons["newEntryButton"]
+        XCTAssertTrue(newEntry.waitForExistence(timeout: 5))
+        XCTAssertTrue(newEntry.isHittable)
     }
 }

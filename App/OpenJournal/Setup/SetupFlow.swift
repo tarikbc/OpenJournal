@@ -3,11 +3,9 @@ import LocalAuthentication
 import Observation
 import OpenJournalCore
 
-/// What the setup flow needs from the OpenJournal server.
-protocol SetupServer: Sendable {
+/// What the setup flow needs from the OpenJournal server: pairing, and the keyring (`KeyringServer`).
+protocol SetupServer: KeyringServer {
     func pair(code: String, deviceName: String) async throws -> PairResult
-    func keyring() async throws -> Keyring?
-    func createKeyring(_ keyring: Keyring) async throws
 }
 
 /// What the setup flow needs from Immich.
@@ -43,7 +41,10 @@ final class SetupFlow {
     }
 
     static let vaultMessage = "Could not save the key on this iPhone. Turn on a passcode and Face ID."
-    static let serverMessage = "Could not reach the server."
+    nonisolated static let immichVersionMessage = "This Immich version is not supported. OpenJournal needs Immich 3."
+    nonisolated static let immichRefusedMessage = "Immich refused the key. Check that it has asset.read and asset.view."
+    nonisolated static let immichUnreachableMessage = "Could not reach Immich."
+    nonisolated static let serverMessage = "Could not reach the server."
     static let noJournalMessage = "This server has no journal yet."
     static let noJournalOnLockMessage =
         "This server has no journal. Your entries stay on this iPhone; set up the server again from its backup."
@@ -54,6 +55,8 @@ final class SetupFlow {
     /// snapshot taken before this iPhone paired.
     nonisolated static let unpairedMessage =
         "This iPhone is no longer paired with the server. Your entries are safe on this iPhone."
+    static let invalidInviteMessage = "This invite code is not valid or has expired."
+    static let pairingLockedMessage = "Too many wrong codes. Make a new invite on the server."
 
     private(set) var step: Step
     private(set) var errorMessage: String?
@@ -197,23 +200,32 @@ final class SetupFlow {
         } else {
             selector = EndpointSelector(away: url, home: nil, probe: { _ in false })
         }
-        let immich = FailoverEndpoint(selector: selector) { makeImmich($0, key) }
+        let immich: FailoverEndpoint<any ImmichProbe> = FailoverEndpoint(selector: selector) { makeImmich($0, key) }
+        if let problem = await Self.immichKeyProblem(immich) { return fail(problem) }
+        do {
+            try vaultOp { try vault.store(key, for: .immichAPIKey) }
+        } catch {
+            return fail(Self.vaultMessage)
+        }
+        config.immichURL = url
+        config.immichHomeURL = homeURL
+        cameFromChoose = true
+        step = .choose(hasKeyring: hasKeyring)
+    }
+
+    /// Checks an Immich key before it is stored (setup, and Settings › Change Immich key): Immich 3, then a real asset
+    /// search with the key. Both calls only read. Nil when the key works, else the message to show.
+    nonisolated static func immichKeyProblem(_ immich: FailoverEndpoint<any ImmichProbe>) async -> String? {
         do {
             guard try await immich.perform({ try await $0.serverVersion() }).hasPrefix("3.") else {
-                return fail("This Immich version is not supported. OpenJournal needs Immich 3.")
+                return immichVersionMessage
             }
             try await immich.perform { try await $0.checkAccess() }
-            try vaultOp { try vault.store(key, for: .immichAPIKey) }
-            config.immichURL = url
-            config.immichHomeURL = homeURL
-            cameFromChoose = true
-            step = .choose(hasKeyring: hasKeyring)
+            return nil
         } catch ImmichError.unauthorized, ImmichError.forbidden {
-            fail("Immich refused the key. Check that it has asset.read and asset.view.")
-        } catch is VaultFailure {
-            fail(Self.vaultMessage)
+            return immichRefusedMessage
         } catch {
-            fail("Could not reach Immich.")
+            return immichUnreachableMessage
         }
     }
 
@@ -269,6 +281,7 @@ final class SetupFlow {
         } catch {
             return fail(Self.vaultMessage)
         }
+        config.cachedKeyring = current.keyring
         errorMessage = nil
         pending = nil
         step = .done
@@ -340,6 +353,7 @@ final class SetupFlow {
                 return fail("This recovery key does not open this journal.")
             }
             try vaultOp { try vault.storeJournalKey(journalKey) }
+            config.cachedKeyring = keyring
             pending = nil
             step = .done
         } catch {
@@ -369,9 +383,18 @@ final class SetupFlow {
         case is VaultFailure: return Self.vaultMessage
         case is NotPaired: return "Pair this iPhone with the server again."
         case OpenJournalAPIError.unauthorized: return Self.unpairedMessage
-        case OpenJournalAPIError.invalidInvite where pairing: return "This invite code is not valid or has expired."
-        case OpenJournalAPIError.pairingLocked where pairing: return "Too many wrong codes. Make a new invite on the server."
+        case _ where pairing: return Self.pairingMessage(for: error)
         default: return Self.serverMessage
+        }
+    }
+
+    /// The message for a failed pairing and the reads after it (setup's server step, Settings › Pair again).
+    static func pairingMessage(for error: Error) -> String {
+        switch error {
+        case OpenJournalAPIError.invalidInvite: invalidInviteMessage
+        case OpenJournalAPIError.pairingLocked: pairingLockedMessage
+        case OpenJournalAPIError.unauthorized: unpairedMessage
+        default: serverMessage
         }
     }
 

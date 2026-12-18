@@ -2,8 +2,11 @@ import OpenJournalCore
 import SwiftUI
 
 /// The journal (screen 1): a timeline of entry cards with collages, newest journal day first, grouped by month.
-/// "+" opens Today's photos, then the editor; a card opens the reading view (screen 4). Calendar and search come with
-/// plan 2b-2: the Calendar button is off until then, and no search field shows.
+/// "+" opens Today's photos, then the editor; a card opens the reading view (screen 4). The Calendar button opens the
+/// calendar with the streaks; More › Settings opens Settings (screen 8) as a sheet. A journal day asked for elsewhere
+/// (`AppModel.habitRoute`: a calendar tap on an empty day, a day to fill) opens here when no sheet is up: Today's
+/// photos on that day, then the editor. The search field sits next to "+" in the bottom bar; while the search is open,
+/// its results (screen 7) take the place of the cards.
 ///
 /// The timeline is lazy: only the cards on screen are drawn, with thumbnails. Entries come decrypted from the
 /// repository; nothing here decrypts or logs them.
@@ -11,12 +14,13 @@ struct JournalListView: View {
     let model: AppModel
 
     @Environment(\.scenePhase) private var scenePhase
-    @State private var path: [UUID] = []
+    @State private var path: [TimelineRoute] = []
     /// Today's journal day: the header and the cards' "Today", "Yesterday".
-    @State private var today = EntryDay.journalDay(for: Date())
+    @State private var today: String
     /// The editor sheet: its draft stays until the sheet's `onDismiss` has run.
     @State private var editorSheet = EditorSheet()
-    @State private var addresses: AddressesModel?
+    /// The Settings sheet (More › Settings). The lock closes it with the timeline.
+    @State private var showsSettings = false
     /// Today's photos, opened by "+" before the editor.
     @State private var todayPhotos: TodayPhotosModel?
     /// The picks of Today's photos (Add or Skip) for the new entry that opens once the sheet has closed.
@@ -24,12 +28,25 @@ struct JournalListView: View {
     /// The entry as its card showed it when Delete was chosen (the shown-entry rule).
     @State private var deleteTarget: Entry?
     @State private var deleteProblem: EntryDeletion.Outcome?
+    /// The search field is open (focused, or with text).
+    @State private var isSearchPresented = false
+    /// The Pair again sheet, from the "Not paired" note.
+    @State private var repair: RepairModel?
+
+    init(model: AppModel) {
+        self.model = model
+        _today = State(initialValue: model.journalDay())
+    }
 
     var body: some View {
         NavigationStack(path: $path) {
             Group {
                 if let repository = model.repository {
-                    timeline(repository)
+                    if let search = model.search, isSearchPresented || search.isActive {
+                        SearchResultsView(model: search)
+                    } else {
+                        timeline(repository)
+                    }
                 } else {
                     Color.clear
                 }
@@ -37,24 +54,35 @@ struct JournalListView: View {
             .background(Color(.systemGroupedBackground))
             .navigationTitle("Journal")
             .toolbar { toolbar }
-            .navigationDestination(for: UUID.self) { id in
-                if let repository = model.repository {
-                    EntryView(
-                        entryID: id, repository: repository, edit: { openEditor($0) },
-                        deleted: { model.startSync() })
+            .searchable(text: searchText, isPresented: $isSearchPresented, prompt: "Search")
+            .autocorrectionDisabled()
+            .onChange(of: isSearchPresented) { _, isPresented in searchPresentationChanged(isPresented) }
+            .navigationDestination(for: TimelineRoute.self) { route in
+                destination(route)
+            }
+            .sheet(isPresented: $showsSettings, onDismiss: showHabitRoute) {
+                SettingsView(model: model)
+            }
+            .sheet(item: $repair, onDismiss: showHabitRoute) { repair in
+                RepairView(model: repair)
+            }
+            .sheet(
+                item: $todayPhotos,
+                onDismiss: {
+                    openEditorAfterPhotos()
+                    showHabitRoute()
                 }
-            }
-            .sheet(item: $addresses) { addresses in
-                AddressesView(model: addresses)
-            }
-            .sheet(item: $todayPhotos, onDismiss: openEditorAfterPhotos) { today in
+            ) { today in
                 TodayPhotosView(model: today) { selection in
                     startAfterPhotos = selection
                 }
             }
             .sheet(
                 isPresented: $editorSheet.isPresented,
-                onDismiss: { [draft = editorSheet.target?.draft] in editorSheet.dismissed(draft, model: model) }
+                onDismiss: { [draft = editorSheet.target?.draft] in
+                    editorSheet.dismissed(draft, model: model)
+                    showHabitRoute()
+                }
             ) {
                 if let editor = editorSheet.target {
                     EditorView(draft: editor.draft, isNew: editor.isNew, services: model.editorServices()) {
@@ -77,8 +105,13 @@ struct JournalListView: View {
                 Text(EntryDeletion.message(outcome))
             }
         }
-        // The iPhone locked while the editor was open: its draft was saved (N1); open it again after the unlock.
-        .task { resumeEditor() }
+        // The iPhone locked while the editor was open: its draft was saved (N1); open it again after the unlock. A day
+        // asked for while the journal was locked opens after that editor closes.
+        .task {
+            resumeEditor()
+            showHabitRoute()
+        }
+        .onChange(of: model.habitRoute) { _, _ in showHabitRoute() }
         // The journal day changes at 05:00, not at midnight: check it now and then while the timeline is open.
         .task {
             while !Task.isCancelled {
@@ -94,6 +127,8 @@ struct JournalListView: View {
     // MARK: Toolbar
 
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
+        // iOS leaves a custom large title out of the accessibility tree: VoiceOver gets the same header above the
+        // timeline (`accessibleHeader`).
         ToolbarItem(placement: .largeTitle) {
             VStack(alignment: .leading, spacing: 0) {
                 Text(EntryDay.headerTitle(today).uppercased())
@@ -104,31 +139,27 @@ struct JournalListView: View {
                     .font(.largeTitle.bold())
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .accessibilityElement(children: .combine)
-            .accessibilityAddTraits(.isHeader)
-            .accessibilityIdentifier("journalHeader")
+            .accessibilityHidden(true)
         }
         ToolbarItem(placement: .topBarTrailing) {
-            // The calendar comes with plan 2b-2.
-            Button {} label: { Image(systemName: "calendar") }
-                .disabled(true)
+            Button { path.append(.calendar) } label: { Image(systemName: "calendar") }
                 .accessibilityLabel("Calendar")
-                .accessibilityHint("Not available yet")
                 .accessibilityIdentifier("calendarButton")
         }
         ToolbarItem(placement: .topBarTrailing) {
             Menu {
-                Button { addresses = model.makeAddressesModel() } label: {
-                    Label("Addresses", systemImage: "network")
+                Button { showsSettings = true } label: {
+                    Label("Settings", systemImage: "gearshape")
                 }
-                .accessibilityIdentifier("addressesButton")
+                .accessibilityIdentifier("settingsButton")
             } label: {
                 Image(systemName: "ellipsis")
             }
             .accessibilityLabel("More")
             .accessibilityIdentifier("moreButton")
         }
-        ToolbarSpacer(.flexible, placement: .bottomBar)
+        DefaultToolbarItem(kind: .search, placement: .bottomBar)
+        ToolbarSpacer(.fixed, placement: .bottomBar)
         ToolbarItem(placement: .bottomBar) {
             Button { newEntry() } label: {
                 Image(systemName: "plus")
@@ -144,6 +175,7 @@ struct JournalListView: View {
 
     private func timeline(_ repository: JournalRepository) -> some View {
         let sections = Timeline.sections(repository.entries, today: today)
+        let notices = SyncNotices(repository: repository)
         return ScrollView {
             LazyVStack(alignment: .leading, spacing: 12) {
                 if let note = model.syncNote {
@@ -152,13 +184,28 @@ struct JournalListView: View {
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 8)
                         .accessibilityIdentifier("syncNote")
+                    if note == .unpaired {
+                        Button("Pair again") { repair = model.makeRepairModel() }
+                            .font(.subheadline.weight(.semibold))
+                            .padding(.horizontal, 8)
+                            .accessibilityIdentifier("pairAgainButton")
+                    }
+                }
+                // Conflict copies of the last sync, entries that do not open.
+                ForEach(notices.timelineLines, id: \.self) { line in
+                    Label(line, systemImage: "info.circle")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 8)
+                        .accessibilityIdentifier("syncNotice")
                 }
                 ForEach(sections) { section in
                     Section {
                         ForEach(section.entries, id: \.id) { entry in
                             EntryCard(
                                 entry: entry, content: EntryCardContent(entry: entry, today: today),
-                                isUnsynced: repository.unsyncedIDs.contains(entry.id),
+                                badges: SyncNotices.badges(
+                                    for: entry, unsyncedIDs: repository.unsyncedIDs, notSent: notices.notSent),
                                 edit: { openEditor(entry) }, delete: { deleteTarget = entry })
                         }
                     } header: {
@@ -183,11 +230,87 @@ struct JournalListView: View {
         }
         .refreshable { await model.refresh() }
         .accessibilityIdentifier("timeline")
+        .safeAreaInset(edge: .top, spacing: 0) { accessibleHeader }
+    }
+
+    // MARK: Search
+
+    /// The search field's text: the open journal's search query.
+    private var searchText: Binding<String> {
+        Binding(get: { model.search?.query ?? "" }, set: { model.search?.query = $0 })
+    }
+
+    /// The search opened: make its index ahead of the first word. It closed (Cancel): no query and no chip are left.
+    private func searchPresentationChanged(_ isPresented: Bool) {
+        if isPresented {
+            model.search?.prepare()
+        } else {
+            model.search?.reset()
+        }
+    }
+
+    /// The large title's date and "Journal" for VoiceOver and UI tests: a heading one point high above the timeline's
+    /// cards, with no visible part (the large title shows them).
+    private var accessibleHeader: some View {
+        Color.clear
+            .frame(maxWidth: .infinity, minHeight: 1, maxHeight: 1)
+            .accessibilityElement()
+            .accessibilityLabel("\(EntryDay.headerTitle(today)), Journal")
+            .accessibilityAddTraits(.isHeader)
+            .accessibilityIdentifier("journalHeader")
     }
 
     private func refreshToday() {
-        let day = EntryDay.journalDay(for: Date())
+        let day = model.journalDay()
         if day != today { today = day }
+        model.calendar?.refreshToday()
+    }
+
+    // MARK: Pages
+
+    @ViewBuilder private func destination(_ route: TimelineRoute) -> some View {
+        switch route {
+        case .entry(let id):
+            if let repository = model.repository {
+                EntryView(
+                    entryID: id, repository: repository, edit: { openEditor($0) }, changed: { model.startSync() },
+                    deleted: { model.startSync() })
+            }
+        case .calendar:
+            if let calendar = model.calendar {
+                CalendarView(model: calendar, open: open, showDaysToFill: { path.append(.daysToFill) })
+            }
+        case .day(let day):
+            if let calendar = model.calendar {
+                DayEntriesView(day: day, model: calendar, moved: { model.startSync() })
+            }
+        case .daysToFill:
+            if let calendar = model.calendar {
+                DaysToFillView(model: calendar, open: { model.open(day: $0) }, showDay: { path.append(.day($0)) })
+            }
+        }
+    }
+
+    /// A calendar tap: the entry or the list of the day opens on top of the calendar; an empty day goes through the
+    /// app (`AppModel.open(day:)`), which opens Today's photos on it, then the editor.
+    private func open(_ route: JournalRoute) {
+        switch route {
+        case .newEntry(let day): model.open(day: day)
+        case .entry(let id): path.append(.entry(id))
+        case .day(let day): path.append(.day(day))
+        }
+    }
+
+    /// Shows the app's `habitRoute` once no sheet is up or still closing (else it waits for that sheet's `onDismiss`).
+    private func showHabitRoute() {
+        guard let route = model.habitRoute, !showsSettings, repair == nil, todayPhotos == nil, editorSheet.canOpen
+        else { return }
+        model.clearRoute()
+        switch route {
+        case .newEntry(let day): newEntry(on: day)
+        case .entry(let id): if path.last != .entry(id) { path.append(.entry(id)) }
+        case .day(let day): if path.last != .day(day) { path.append(.day(day)) }
+        }
     }
 
     // MARK: Editor
@@ -204,10 +327,11 @@ struct JournalListView: View {
         editorSheet.open(entry, start: start, model: model)
     }
 
-    /// "+" opens Today's photos on the journal day first; Add or Skip opens the editor after it.
-    private func newEntry() {
+    /// "+" opens Today's photos on the journal day first; Add or Skip opens the editor after it, on the day the sheet
+    /// shows then.
+    private func newEntry(on day: String? = nil) {
         startAfterPhotos = nil
-        todayPhotos = model.makeTodayPhotosModel(day: EntryDay.journalDay(for: Date()), purpose: .newEntry)
+        todayPhotos = model.makeTodayPhotosModel(day: day ?? model.journalDay(), purpose: .newEntry)
     }
 
     private func openEditorAfterPhotos() {
@@ -223,7 +347,7 @@ struct JournalListView: View {
         Task {
             let outcome = await EntryDeletion.delete(shown, in: repository)
             if outcome == .deleted {
-                path.removeAll { $0 == shown.id }
+                path.removeAll { $0 == .entry(shown.id) }
                 model.startSync()
             } else {
                 deleteProblem = outcome

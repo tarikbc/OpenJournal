@@ -6,9 +6,14 @@ import OpenJournalCore
 /// today's journal day, with the demo Immich photos (`DemoImmich`), a photo still on the iPhone (`DemoPhotoLibrary`),
 /// places, and Apple Journal extras. Fake data only, for screenshots and UI checks.
 enum DemoJournal {
-    /// The demo entries, sealed with `key` at revision 1, for the in-memory server.
-    static func sealed(key: JournalKey) -> [(id: UUID, blob: Data)] {
-        entries().compactMap { entry in
+    /// The demo entries around `now`, sealed with `key` at revision 1, for the in-memory server.
+    static func sealed(key: JournalKey, now: Date = Date()) -> [(id: UUID, blob: Data)] {
+        sealed(entries(now: now), key: key)
+    }
+
+    /// `entries` sealed with `key` at revision 1, for the in-memory server.
+    static func sealed(_ entries: [Entry], key: JournalKey) -> [(id: UUID, blob: Data)] {
+        entries.compactMap { entry in
             guard let blob = try? EntryCipher.seal(.entry(entry), id: entry.id, revision: 1, key: key) else {
                 return nil
             }
@@ -49,7 +54,9 @@ enum DemoJournal {
         let rainDay = day(5)
         let runDay = day(12)
         let dinnerDay = day(33)
+        let beachDay = day(70)
         let snowDay = day(340)
+        let newYearDay = day(400)
         return [
             Entry(
                 id: UUID(uuidString: "D0000000-0000-4000-8000-000000000001")!, day: marketDay, timeZone: zone,
@@ -117,7 +124,60 @@ enum DemoJournal {
                 ],
                 extras: [Extra(kind: "mood", text: "Joyful · Family")],
                 source: "apple-journal:demo-first-snow"),
+            Entry(
+                id: UUID(uuidString: "D0000000-0000-4000-8000-000000000007")!, day: beachDay, timeZone: zone,
+                createdAt: at(beachDay, 20, 15), updatedAt: at(beachDay, 20, 15), title: "Praia do Félix",
+                body: "Fomos à praia cedo. O mar estava calmo e o coração, leve.\nGrateful for the quiet morning.",
+                media: [immich(4)],
+                places: [
+                    Place(
+                        name: "Praia do Félix", address: "Ubatuba, São Paulo", latitude: -23.3925,
+                        longitude: -44.9667, source: .search)
+                ],
+                source: "iphone"),
+            Entry(
+                id: UUID(uuidString: "D0000000-0000-4000-8000-000000000008")!, day: newYearDay, timeZone: zone,
+                createdAt: at(newYearDay, 22, 0), updatedAt: at(newYearDay, 22, 0), title: "Jantar em casa",
+                body: "Jantar simples com a família.\n_Grateful_ for a slow week.",
+                source: "apple-journal:demo-dinner-at-home"),
         ]
+    }
+
+    /// About 850 short made-up entries shaped like the imported journal: ten days in a row 1,100 days ago, then a
+    /// daily habit from 838 days ago with some empty days and some days with two entries. The last days are fixed:
+    /// three days ago has two entries and two days ago is empty (a crowded day next to a day to fill), yesterday has
+    /// one entry, and today has none. Fake data only.
+    static func habit(now: Date = Date()) -> [Entry] {
+        let today = EntryDay.journalCalendarDay(for: now)
+        let titles = [
+            "Market day", "Quiet evening", "Long run", "Rainy afternoon", "Dinner with friends", "Slow Sunday",
+            "Back to work", "Beach walk", "Movie night", "Visiting family",
+        ]
+        let zone = TimeZone.current.identifier
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .current
+        var entries: [Entry] = []
+        func add(_ offset: Int, hour: Int) {
+            let day = today.adding(days: -offset).text
+            let noon = EntryDay.date(from: day) ?? now
+            let written = calendar.date(bySettingHour: hour, minute: 30, second: 0, of: noon) ?? noon
+            entries.append(
+                Entry(
+                    id: UUID(), day: day, timeZone: zone, createdAt: written, updatedAt: written,
+                    title: titles[entries.count % titles.count],
+                    body: "A made-up entry for the demo journal.\nGrateful for a calm day.", source: "iphone"))
+        }
+        for offset in stride(from: 1_100, through: 1_091, by: -1) { add(offset, hour: 22) }
+        for offset in stride(from: 838, through: 4, by: -1) {
+            let index = 838 - offset
+            guard index % 23 != 7 else { continue }
+            add(offset, hour: 21)
+            if index % 31 == 3 { add(offset, hour: 23) }
+        }
+        add(3, hour: 21)
+        add(3, hour: 23)
+        add(1, hour: 22)
+        return entries
     }
 }
 #endif

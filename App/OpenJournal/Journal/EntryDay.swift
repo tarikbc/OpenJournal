@@ -38,11 +38,17 @@ enum EntryDay {
 
     /// The day a new entry started at `now` is about (see `dayEndsAtHour`).
     static func journalDay(for now: Date) -> String {
-        let calendar = calendar()
-        guard calendar.component(.hour, from: now) < dayEndsAtHour,
-            let dayBefore = calendar.date(byAdding: .day, value: -1, to: now)
-        else { return string(from: now) }
-        return string(from: dayBefore)
+        journalDay(for: now, timeZone: .current)
+    }
+
+    /// The journal day at `now` on a clock in `timeZone`.
+    static func journalDay(for now: Date, timeZone: TimeZone) -> String {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        let moment = calendar.component(.hour, from: now) < dayEndsAtHour
+            ? calendar.date(byAdding: .day, value: -1, to: now) ?? now : now
+        let c = calendar.dateComponents([.year, .month, .day], from: moment)
+        return String(format: "%04d-%02d-%02d", c.year ?? 1970, c.month ?? 1, c.day ?? 1)
     }
 
     /// Whole days from `day` to `today` (positive: `day` is in the past). Nil when either is not a day.
@@ -65,22 +71,45 @@ enum EntryDay {
         }
     }
 
-    /// "Tuesday, 16 December" for the timeline's header.
-    static func headerTitle(_ day: String) -> String {
+    /// "Tuesday, 16 December" for the timeline's header (in the iPhone's language unless `locale` is given).
+    static func headerTitle(_ day: String, locale: Locale = .current) -> String {
         guard let date = date(from: day) else { return day }
-        return date.formatted(.dateTime.weekday(.wide).day().month(.wide))
+        return date.formatted(.dateTime.weekday(.wide).day().month(.wide).locale(locale))
     }
 
-    /// "Tuesday, 16 December 2026" for the reading view.
-    static func longTitle(_ day: String) -> String {
+    /// "Tuesday, 16 December 2026" for the reading view and the calendar.
+    static func longTitle(_ day: String, locale: Locale = .current) -> String {
         guard let date = date(from: day) else { return day }
-        return date.formatted(.dateTime.weekday(.wide).day().month(.wide).year())
+        return date.formatted(.dateTime.weekday(.wide).day().month(.wide).year().locale(locale))
+    }
+
+    /// "Tuesday".
+    static func weekdayTitle(_ day: String, locale: Locale = .current) -> String {
+        guard let date = date(from: day) else { return day }
+        return date.formatted(.dateTime.weekday(.wide).locale(locale))
+    }
+
+    /// The date in the iPhone's abbreviated or long style: "16 Dec 2026", "16 December 2026".
+    static func dateTitle(_ day: String, style: Date.FormatStyle.DateStyle, locale: Locale = .current) -> String {
+        guard let date = date(from: day) else { return day }
+        return date.formatted(Date.FormatStyle(date: style, time: .omitted, locale: locale))
+    }
+
+    /// Today's journal day (`journalDay(for:)`) as a calendar day.
+    static func journalCalendarDay(for now: Date) -> CalendarDay {
+        guard let day = CalendarDay(journalDay(for: now)) else {
+            preconditionFailure("journalDay(for:) always gives yyyy-MM-dd")
+        }
+        return day
     }
 
     /// The time the entry was written ("18:42"), in its own time zone, when that moment fits its journal day: on that
     /// day, or on the next day before `dayEndsAtHour`. Nil otherwise (an entry moved to another day, or an imported
-    /// entry whose time is not known), so the reading view never shows a time from another day.
+    /// entry whose time is not known), so the reading view never shows a time from another day. Nil for an Apple
+    /// Journal entry (`EntryCardContent.isImported`): its `createdAt` is a photo's capture time or 21:00, not when it
+    /// was written.
     static func timeText(of entry: Entry) -> String? {
+        guard !EntryCardContent.isImported(entry) else { return nil }
         let zone = TimeZone(identifier: entry.timeZone) ?? .current
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = zone

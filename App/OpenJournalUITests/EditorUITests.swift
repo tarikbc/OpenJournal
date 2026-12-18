@@ -31,7 +31,8 @@ final class EditorUITests: XCTestCase {
 
         // A place from the search.
         app.buttons["editorPlaceButton"].tap()
-        let search = app.searchFields.firstMatch
+        // The Place sheet's own field: the timeline's search field is still in the tree behind the sheets.
+        let search = app.otherElements["placePicker"].searchFields.firstMatch
         XCTAssertTrue(search.waitForExistence(timeout: 5))
         search.tap()
         search.typeText("market")

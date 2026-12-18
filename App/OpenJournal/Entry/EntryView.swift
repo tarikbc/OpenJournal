@@ -2,8 +2,9 @@ import OpenJournalCore
 import SwiftUI
 
 /// The reading view (screen 4): the collage to the top edge (tap a photo to see it full screen), the system's glass
-/// Back, a grouped Edit and More (Delete); the journal day and the time it was written, chips, the title, the Markdown
-/// text, the places (a card with a small Apple map for the first, chips for the rest) and the Apple Journal extras.
+/// Back, a grouped Edit and More (Delete); the journal day and the time it was written, chips (mood, "Imported", the
+/// sync badges), the conflict banner of a conflict copy, the not-sent note, the title, the Markdown text, the places
+/// (a card with a small Apple map for the first, chips for the rest) and the Apple Journal extras.
 ///
 /// It shows the entry with `entryID` as the repository holds it now, so an edit or a sync shows at once. Delete uses
 /// the entry as shown when Delete was chosen; the repository refuses it when the entry changed since.
@@ -12,6 +13,8 @@ struct EntryView: View {
     let repository: JournalRepository
     /// Opens the editor on the entry (the journal presents and registers it).
     let edit: (Entry) -> Void
+    /// After "Remove the mark" (the journal syncs it).
+    let changed: () -> Void
     /// After a delete (the journal syncs it).
     let deleted: () -> Void
 
@@ -26,6 +29,10 @@ struct EntryView: View {
     /// The entry as shown when Delete was chosen.
     @State private var deleteTarget: Entry?
     @State private var deleteProblem: EntryDeletion.Outcome?
+    /// Why "Remove the mark" failed.
+    @State private var markProblem: String?
+    /// True while "Remove the mark" runs: a second tap would find the copy changed since it was shown.
+    @State private var removingMark = false
     @State private var didDelete = false
     /// The height of the status bar and the glass buttons over the collage.
     @State private var topInset: CGFloat = 0
@@ -85,6 +92,11 @@ struct EntryView: View {
         } message: { outcome in
             Text(EntryDeletion.message(outcome))
         }
+        .alert("Could not remove the mark", isPresented: markProblemBinding, presenting: markProblem) { _ in
+            Button("OK", role: .cancel) {}
+        } message: { problem in
+            Text(problem)
+        }
     }
 
     private func content(_ entry: Entry) -> some View {
@@ -114,14 +126,28 @@ struct EntryView: View {
     }
 
     private func article(_ entry: Entry) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
+        let badges = SyncNotices.badges(
+            for: entry, unsyncedIDs: repository.unsyncedIDs, notSent: SyncNotices(repository: repository).notSent)
+        return VStack(alignment: .leading, spacing: 12) {
             Text(Self.dateLine(entry))
                 .font(.footnote.weight(.semibold))
                 .kerning(0.4)
                 .textCase(.uppercase)
                 .foregroundStyle(.secondary)
                 .accessibilityIdentifier("entryDateLine")
-            chips(entry)
+            // A conflict copy's banner says "Conflict copy": its chip would only repeat it.
+            chips(entry, badges: badges.filter { $0 != .conflictCopy })
+            if entry.conflictOf != nil {
+                ConflictBanner(
+                    otherVersionID: ConflictBanner.otherVersion(of: entry, in: repository.entries)?.id,
+                    isRemoving: removingMark, removeMark: { removeMark(entry) })
+            }
+            if badges.contains(.notSent) {
+                Label(Self.notSentNote, systemImage: EntryBadge.notSent.systemImage)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("notSentNote")
+            }
             if let title = entry.title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
                 Text(title)
                     .font(.title.bold())
@@ -156,22 +182,23 @@ struct EntryView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    @ViewBuilder private func chips(_ entry: Entry) -> some View {
+    @ViewBuilder private func chips(_ entry: Entry, badges: [EntryBadge]) -> some View {
         let moods = entry.extras.filter { $0.kind == "mood" }.map(\.text).filter { !$0.isEmpty }
         let imported = EntryCardContent.isImported(entry)
-        let unsynced = repository.unsyncedIDs.contains(entry.id)
         // "N photos still on iPhone" is on the collage.
-        if !moods.isEmpty || imported || unsynced {
+        if !moods.isEmpty || imported || !badges.isEmpty {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
                     ForEach(Array(moods.enumerated()), id: \.offset) { _, mood in MoodChip(text: mood) }
                     if imported { OutlineChip(text: "Imported") }
-                    if unsynced { OutlineChip(text: "Not synced", systemImage: "arrow.triangle.2.circlepath") }
+                    ForEach(badges, id: \.self) { BadgeChip(badge: $0) }
                 }
             }
             .scrollClipDisabled()
         }
     }
+
+    static let notSentNote = "The server did not take this version. OpenJournal tries again at each sync."
 
     private func otherPlaces(_ places: [Place]) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
@@ -193,6 +220,31 @@ struct EntryView: View {
     /// "Tuesday, 16 December 2026 · 18:42": the journal day, and the time it was written when that fits the day.
     static func dateLine(_ entry: Entry) -> String {
         [EntryDay.longTitle(entry.day), EntryDay.timeText(of: entry)].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    // MARK: Conflict copy
+
+    /// "Remove the mark" on the copy as shown. A copy that changed since (another device's edit) keeps its mark. One
+    /// call at a time.
+    private func removeMark(_ shown: Entry) {
+        guard !removingMark else { return }
+        removingMark = true
+        Task {
+            defer { removingMark = false }
+            do {
+                try await repository.removeConflictMark(shown)
+                changed()
+            } catch JournalRepositoryError.changedSinceShown {
+                markProblem =
+                    "This entry changed on another device. Read it again, then remove the mark if you still want to."
+            } catch {
+                markProblem = "Try again."
+            }
+        }
+    }
+
+    private var markProblemBinding: Binding<Bool> {
+        Binding(get: { markProblem != nil }, set: { if !$0 { markProblem = nil } })
     }
 
     // MARK: Delete

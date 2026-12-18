@@ -1,4 +1,5 @@
 import Foundation
+import OpenJournalCore
 import Testing
 @testable import OpenJournal
 
@@ -29,6 +30,24 @@ struct AppConfigTests {
         #expect(defaults.object(forKey: "oj.serverHomeURL") == nil)
         #expect(defaults.object(forKey: "oj.immichHomeURL") == nil)
         #expect(AppConfig(defaults: defaults).serverHomeURL == nil)
+    }
+
+    /// The keyring copy is the server's JSON under `oj.keyring`; a stored value that is not a keyring reads as nil.
+    @Test func cachedKeyringPersists() throws {
+        let suite = "AppConfigTests-\(UUID().uuidString)"
+        defer { UserDefaults().removePersistentDomain(forName: suite) }
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        var config = AppConfig(defaults: defaults)
+        #expect(config.cachedKeyring == nil)
+        let keyring = Keyring(keyVersion: 1, wrapped: Data([1, 2, 3]))
+        config.cachedKeyring = keyring
+        #expect(AppConfig(defaults: defaults).cachedKeyring == keyring)
+        let json = try #require(defaults.data(forKey: "oj.keyring"))
+        #expect(try JSONDecoder().decode(Keyring.self, from: json) == keyring)
+        defaults.set(Data("not a keyring".utf8), forKey: "oj.keyring")
+        #expect(config.cachedKeyring == nil)
+        config.cachedKeyring = nil
+        #expect(defaults.object(forKey: "oj.keyring") == nil)
     }
 
     /// Plain HTTP is allowed to local hosts only; every other load keeps the App Transport Security defaults.

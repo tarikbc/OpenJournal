@@ -85,6 +85,8 @@ final class TimelineUITests: XCTestCase {
         XCTAssertTrue(card.waitForExistence(timeout: 15))
         XCTAssertTrue(card.label.contains("Imported"), card.label)
         XCTAssertTrue(card.label.contains("Mood: Calm"), card.label)
+        // The third card starts under the bottom bar (search field and "+"): scroll it up first.
+        app.swipeUp()
         card.tap()
 
         let extra = app.descendants(matching: .any).matching(identifier: "entryExtra").firstMatch

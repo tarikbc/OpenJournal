@@ -2,6 +2,9 @@ import SwiftUI
 
 struct LockView: View {
     var needsRecoveryKey = false
+    /// Under the unlock button after a failed unlock (`AppLock.lockoutMessage`): Face ID is locked, or the Keychain
+    /// could not be read.
+    var message: String?
     let onUnlock: () -> Void
     let onUseRecoveryKey: () -> Void
 
@@ -30,8 +33,10 @@ struct LockView: View {
                 if needsRecoveryKey {
                     recoveryButton.buttonStyle(.glassProminent)
                     unlockButton.buttonStyle(.glass)
+                    messageText
                 } else {
                     unlockButton.buttonStyle(.glassProminent)
+                    messageText
                     recoveryButton.buttonStyle(.glass)
                 }
             }
@@ -50,6 +55,17 @@ private extension LockView {
                 .frame(maxWidth: .infinity)
         }
         .controlSize(.large)
+    }
+
+    @ViewBuilder var messageText: some View {
+        if let message {
+            Text(message)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
+                .accessibilityIdentifier("lockMessage")
+        }
     }
 
     var recoveryButton: some View {

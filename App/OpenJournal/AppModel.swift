@@ -6,10 +6,11 @@ import UIKit
 
 /// The app's top-level state: which screen shows, the lock, and the journal repository.
 ///
-/// One `LocalStore` and one `SyncEngine` live for the whole process (the store deletes unreferenced files when it
-/// opens, so a second instance on the same directory is a bug). Only the `JournalRepository`, which holds the
-/// key, is made on unlock and dropped on lock. The journal locks when the iPhone locks (protected data becomes
-/// unavailable), and after `lockAfter` in the background. Nothing here logs entry text, keys or tokens.
+/// One `LocalStore` lives for the whole process (the store deletes unreferenced files when it opens, so a second
+/// instance on the same directory is a bug). The `SyncEngine` on it lives until Pair again stores a new token
+/// (`replacePairing`). Only the `JournalRepository`, which holds the key, is made on unlock and dropped on lock. The
+/// journal locks when the iPhone locks (protected data becomes unavailable), and after `lockAfter` in the background.
+/// Nothing here logs entry text, keys or tokens.
 @MainActor @Observable
 final class AppModel {
     enum Screen: Equatable { case setup, locked, journal }
@@ -25,6 +26,12 @@ final class AppModel {
     private(set) var isCovered = true
     /// The last `sync()` error, or `nil` after a good sync. Drives `syncNote`.
     private(set) var lastSyncError: Error?
+    /// When the last sync with no error ended (`currentDate`), for Settings' "Synced …". Nil before the first one.
+    private(set) var lastSyncedAt: Date?
+    /// Settings › Appearance. The root view applies it, the lock screen included. Stored at once.
+    var appearance: Appearance {
+        didSet { config.appearance = appearance }
+    }
     /// Bumped when the lock screen should start a Face ID prompt again.
     private(set) var unlockRequest = 0
     /// A short message for a failure the user can read (never entry text or secrets).
@@ -63,9 +70,11 @@ final class AppModel {
     @ObservationIgnored private(set) var draftSaveTask: Task<Void, Never>?
 
     @ObservationIgnored private let vault: KeyVault
-    @ObservationIgnored private let config: AppConfig
+    @ObservationIgnored private(set) var config: AppConfig
     @ObservationIgnored private let storeDirectory: URL
     @ObservationIgnored private let makeAPI: @Sendable (URL, String) -> any JournalAPI
+    /// Immich for Settings' status check and the Immich key check (read only: a version, then an asset search).
+    @ObservationIgnored private let immichProbe: @Sendable (URL, String) -> ImmichProbe
     @ObservationIgnored private let endpoints: EndpointFactory
     /// Pick the server's and Immich's home or away address. Made once from the stored addresses and pairing; the
     /// Addresses sheet changes their home addresses.
@@ -74,7 +83,7 @@ final class AppModel {
     @ObservationIgnored private var networkMonitor: NetworkMonitor?
     /// Advanced on every network change and every return from the background: a home choice from before is dropped.
     @ObservationIgnored let network: NetworkGeneration
-    @ObservationIgnored private var store: LocalStore?
+    @ObservationIgnored private(set) var store: LocalStore?
     @ObservationIgnored private var engine: SyncEngine?
     @ObservationIgnored private var wasBackgrounded = false
     @ObservationIgnored private var isOpening = false
@@ -93,12 +102,64 @@ final class AppModel {
     @ObservationIgnored private var lockHold: BackgroundHold?
     /// The entry the editor had open when the journal locked: it opens again after the unlock.
     @ObservationIgnored private var resumeEntryID: UUID?
+    /// The calendar and the streaks. Made at unlock and dropped on lock, like the repository it reads.
+    private(set) var calendar: CalendarModel?
+    /// A journal day to open (`open(day:)`) that the timeline has not shown yet. It shows when no sheet is up.
+    private(set) var habitRoute: JournalRoute?
+    /// The day of `habitRoute`: the lock turns a route not yet shown back into a waiting day.
+    @ObservationIgnored private var habitRouteDay: DayRequest?
+    /// A day asked for while the journal was locked: it opens after the unlock, on the same journal day only.
+    @ObservationIgnored private var pendingDay: DayRequest?
+    /// The wall clock for journal days (today, a new entry's day, Today's photos, the calendar, the reminders). `now`
+    /// is the lock's.
+    @ObservationIgnored let currentDate: () -> Date
+    /// The reminder settings (Settings › Journal › Reminders). Made at unlock and dropped on lock, like the calendar.
+    private(set) var reminders: RemindersModel?
+    /// On-device search over the open journal. Made at unlock; the lock clears it (query, results, index) and drops it.
+    private(set) var search: SearchModel?
+    /// The iPhone's local notifications (a fake in tests).
+    @ObservationIgnored let notifications: any NotificationScheduling
+    /// The plain day marker that the bedtime check reads. The lock never deletes it.
+    @ObservationIgnored let marker: HabitMarker
+    /// The latest reschedule of the reminders (`entriesChanged()`). Each one runs after the one before it.
+    @ObservationIgnored private(set) var reminderTask: Task<Void, Never>?
+    /// A Keychain read threw in `route()` (the iPhone was not unlocked yet after a restart, for example in a background
+    /// launch for the bedtime check): the app stays locked and routes again at the next `.active` or unlock.
+    @ObservationIgnored private(set) var needsRoute = false
+    /// The server's keyring: kept, put back when the server lost it, and checked with a typed recovery key.
+    let keyrings: KeyringKeeper
+    @ObservationIgnored private let makeKeyringServer: @Sendable (URL, String) -> any KeyringServer
+    /// The server for Settings › Pair again: the pairing, then the keyring with the new token.
+    @ObservationIgnored private let makeSetupServer: @Sendable (URL, String?) -> any SetupServer
+    /// The keyring was read after a good sync of this unlock. Later syncs read it again only after a restore.
+    @ObservationIgnored private var keyringChecked = false
+    /// Set while `replacePairing` runs: no unlock until the old syncs ended and the new pairing is stored.
+    @ObservationIgnored private var isReplacingPairing = false
+    /// `replacePairing` waits here while an unlock opens the journal on the old engine (`unlocked()` resumes them).
+    @ObservationIgnored private var openWaiters: [CheckedContinuation<Void, Never>] = []
+    /// The unlock's step after the load, before the journal shows (tests hold it there). Nil in the app.
+    @ObservationIgnored private let openPause: (@Sendable () async -> Void)?
+    /// The running Settings › Check recovery key, which holds the journal key and the typed key: the lock stops it.
+    @ObservationIgnored private var recoveryCheck: Task<KeyringKeeper.CheckResult, Never>?
+    /// Where Settings' Markdown export writes (`ExportModel`). The lock and the launch delete every export in it.
+    @ObservationIgnored let exportDirectory: URL
+    /// The export's step before its zip (tests and the demo journal hold or fail it there).
+    @ObservationIgnored private let exportPause: @Sendable () async throws -> Void
+    /// The export Settings shows, while it holds it: the lock stops it.
+    @ObservationIgnored private weak var export: ExportModel?
 
     init(
         vault: KeyVault,
         config: AppConfig,
         storeDirectory: URL = AppModel.defaultStoreDirectory,
         makeAPI: @escaping @Sendable (URL, String) -> any JournalAPI = { OpenJournalClient(baseURL: $0, token: $1) },
+        makeKeyringServer: @escaping @Sendable (URL, String) -> any KeyringServer = {
+            OpenJournalClient(baseURL: $0, token: $1)
+        },
+        makeSetupServer: @escaping @Sendable (URL, String?) -> any SetupServer = {
+            OpenJournalClient(baseURL: $0, token: $1)
+        },
+        immichProbe: @escaping @Sendable (URL, String) -> ImmichProbe = { ImmichClient(baseURL: $0, apiKey: $1) },
         endpoints: EndpointFactory = EndpointFactory(),
         network: NetworkGeneration = NetworkGeneration(),
         thumbnails: ThumbnailStore = ThumbnailStore(),
@@ -109,12 +170,37 @@ final class AppModel {
         backgroundTime: (any BackgroundTime)? = nil,
         mediaSession: URLSession? = nil,
         now: @escaping () -> ContinuousClock.Instant = { ContinuousClock.now },
-        notificationCenter: NotificationCenter = .default
+        biometryLockedOut: @escaping @Sendable () -> Bool = AppLock.isBiometryLockedOut,
+        currentDate: @escaping () -> Date = Date.init,
+        notificationCenter: NotificationCenter = .default,
+        notifications: any NotificationScheduling = SystemNotifications(),
+        marker: HabitMarker = HabitMarker(),
+        exportDirectory: URL = FileManager.default.temporaryDirectory,
+        exportPause: @escaping @Sendable () async throws -> Void = {},
+        openPause: (@Sendable () async -> Void)? = nil
     ) {
         self.vault = vault
+        self.exportDirectory = exportDirectory
+        self.exportPause = exportPause
+        self.openPause = openPause
+        // A plain export from before (the app ended while it was open) never outlives the launch.
+        ExportModel.sweep(in: exportDirectory)
+        self.currentDate = currentDate
+        self.notifications = notifications
+        self.marker = marker
         self.config = config
+        appearance = config.appearance
         self.storeDirectory = storeDirectory
         self.makeAPI = makeAPI
+        self.makeKeyringServer = makeKeyringServer
+        self.makeSetupServer = makeSetupServer
+        // The keeper calls the server on this model's selector; `owner` holds this model once it exists.
+        let owner = Owner()
+        keyrings = KeyringKeeper(config: config) {
+            guard let model = owner.model else { throw KeyVaultError.notFound }
+            return try model.keyringEndpoint()
+        }
+        self.immichProbe = immichProbe
         self.endpoints = endpoints
         self.network = network
         self.thumbnails = thumbnails
@@ -124,8 +210,9 @@ final class AppModel {
         self.location = location ?? DeviceLocation()
         self.backgroundTime = backgroundTime ?? SystemBackgroundTime()
         self.mediaSession = mediaSession
-        self.lock = AppLock(vault: vault, now: now)
+        self.lock = AppLock(vault: vault, now: now, biometryLockedOut: biometryLockedOut)
         lock.lockAfter = Self.clampedLockAfter(config.lockAfter)
+        owner.model = self
         route()
         // The iPhone locks: save the open editor's draft, then drop the key and the decrypted entries now, not at the
         // next foreground.
@@ -157,9 +244,25 @@ final class AppModel {
 
     /// Picks the screen from what is stored. A half-finished setup resumes where it stopped. Setup never offers a
     /// new journal while the store folder holds data: a new key would never open those entries.
+    ///
+    /// A secret that cannot be read now (the read throws: before the first unlock after a restart, as in a background
+    /// launch for the bedtime check) is not a missing one: the app stays locked, never shows setup, and routes again
+    /// at the next `.active` or unlock. Only a secret that is not stored (nil) or empty leads to setup.
     func route() {
-        let hasToken = ((try? vault.secret(.deviceToken)) ?? nil).map { !$0.isEmpty } ?? false
-        let hasImmichKey = ((try? vault.secret(.immichAPIKey)) ?? nil).map { !$0.isEmpty } ?? false
+        needsRoute = false
+        let token: String?
+        let immichKey: String?
+        do {
+            token = try vault.secret(.deviceToken)
+            immichKey = try vault.secret(.immichAPIKey)
+        } catch {
+            needsRoute = true
+            setupFlow = nil
+            screen = .locked
+            return
+        }
+        let hasToken = token.map { !$0.isEmpty } ?? false
+        let hasImmichKey = immichKey.map { !$0.isEmpty } ?? false
         let start: SetupFlow.Step?
         if config.serverURL == nil || !hasToken {
             start = .server
@@ -206,7 +309,14 @@ final class AppModel {
     /// Reads the key (Face ID), opens the repository, loads, then syncs in the background.
     func unlock() async {
         // No Face ID prompt behind the recovery cover.
-        guard screen == .locked, repository == nil, recoveryFlow == nil else { return }
+        guard screen == .locked, repository == nil, recoveryFlow == nil, !isReplacingPairing else { return }
+        // The Keychain could not be read at launch: pick the screen first (it may be setup).
+        if needsRoute {
+            route()
+            // Still unreadable while the app is in front: the lock screen says so (the app stays locked).
+            if needsRoute { lock.keychainUnreadable() }
+            guard screen == .locked, !needsRoute else { return }
+        }
         guard await lock.unlock() else { return }
         await unlocked()
     }
@@ -215,21 +325,42 @@ final class AppModel {
     func unlocked() async {
         guard let key = lock.key, lock.state == .unlocked, repository == nil, !isOpening else { return }
         isOpening = true
-        defer { isOpening = false }
+        defer {
+            isOpening = false
+            // A Pair again that waited for this open goes on now.
+            let waiters = openWaiters
+            openWaiters = []
+            waiters.forEach { $0.resume() }
+        }
         lastSyncError = nil
+        keyringChecked = false
         do {
             let engine = try makeEngineIfNeeded()
             makeMediaIfNeeded()
             guard let store else { return }
             let repository = JournalRepository(store: store, engine: engine, key: key)
             try await repository.load()
+            if let openPause { await openPause() }
             // A lock during the load wins.
             guard lock.state == .unlocked, self.repository == nil else {
                 repository.close()
                 return
             }
             self.repository = repository
+            calendar = CalendarModel(repository: repository, config: config, now: currentDate)
+            reminders = RemindersModel(
+                config: config, center: notifications, marker: marker, now: currentDate,
+                onChange: { [weak self] in self?.entriesChanged() })
+            search = SearchModel(repository: repository)
             screen = .journal
+            observeEntries(of: repository)
+            entriesChanged()
+            // A waiting day opens only on the journal day it was asked on (a reminder tap from last night does not
+            // start an entry on yesterday the next morning).
+            if let waiting = pendingDay {
+                pendingDay = nil
+                if waiting.askedOn == journalDay() { open(day: waiting.day) }
+            }
             startSync()
         } catch {
             lock.lock()
@@ -276,18 +407,34 @@ final class AppModel {
         syncTasks.values.forEach { $0.cancel() }
         syncTasks = [:]
         syncTask = nil
+        // A running recovery-key check stops: it uploads nothing and keeps no keyring after the lock.
+        recoveryCheck?.cancel()
+        recoveryCheck = nil
         resolveTask?.cancel()
         resolveTask = nil
         resolveTaskID = nil
         resolveAgain = false
         repository?.close()
         repository = nil
+        calendar = nil
+        // The day marker stays: the bedtime check reads it while the journal is locked.
+        reminders = nil
+        // The search's query, results and index go too, also from a view that still holds the model.
+        search?.clear()
+        search = nil
+        // A day not shown yet waits for the next unlock; its route is chosen again from the entries then.
+        if habitRoute != nil, let habitRouteDay { pendingDay = habitRouteDay }
+        habitRoute = nil
+        habitRouteDay = nil
         // Decoded pictures go too. The files in Caches/thumbnails stay (protected while the iPhone is locked).
         thumbnails.clearMemory()
         videoPlayback.stopAll()
         // Photo points looked up for place names go too, and the map pictures of the entries' places.
         placeNames.clear()
         mapSnapshots.clear()
+        // The Markdown export: a running one stops, and every export file goes.
+        export?.finished()
+        ExportModel.sweep(in: exportDirectory)
         if screen == .journal { screen = .locked }
         // The N1 wait is over: give the background time back.
         lockHold?.end()
@@ -306,9 +453,16 @@ final class AppModel {
             if wasBackgrounded { network.advance() }
             lock.willEnterForeground()
             if lock.state == .locked, screen == .journal { lockNow() }
+            if needsRoute, screen == .locked, repository == nil { route() }
+            calendar?.refreshToday()
             if wasBackgrounded {
                 wasBackgrounded = false
-                if screen == .locked { unlockRequest += 1 }
+                // Locked: Face ID is asked again. Still open (back before `lockAfter`): sync now (2a M13).
+                if screen == .locked {
+                    unlockRequest += 1
+                } else if repository != nil, lock.state == .unlocked {
+                    startSync()
+                }
             }
         default:
             break
@@ -368,8 +522,14 @@ final class AppModel {
         let error = await repository.sync()
         guard self.repository === repository else { return }
         lastSyncError = error is CancellationError ? nil : error
+        if error == nil { lastSyncedAt = currentDate() }
         // Immich may be reachable when the server is not: resolve after a failed sync too.
         if resolvesPending, !Task.isCancelled { resolvePending() }
+        // The server's keyring: after the first good sync of each unlock, and after a sync that found it restored.
+        if error == nil, !Task.isCancelled, !keyringChecked || repository.lastSync?.restored == true {
+            keyringChecked = true
+            await keyrings.ensureOnServer()
+        }
     }
 
     // MARK: Pending links
@@ -410,10 +570,11 @@ final class AppModel {
 
     /// Makes the editor's draft (`entry` nil: a new entry, with the picks of Today's photos in `start`) and registers it
     /// as the open editor. Nil while the journal is locked.
-    func openEditor(entry: Entry?, start: TodaySelection? = nil, now: Date = Date()) -> EditorDraft? {
+    func openEditor(entry: Entry?, start: TodaySelection? = nil, now: Date? = nil) -> EditorDraft? {
         guard let repository, lock.state == .unlocked else { return nil }
         let draft = EditorDraft(
-            repository: repository, entry: entry, now: now, day: start?.day, media: start?.media ?? [],
+            repository: repository, entry: entry, now: now ?? currentDate(), day: start?.day,
+            media: start?.media ?? [],
             places: start?.places ?? [])
         editorOpened(draft)
         return draft
@@ -468,12 +629,85 @@ final class AppModel {
             makeTodayPhotos: { [unowned self] day in self.makeTodayPhotosModel(day: day, purpose: .addToEntry) })
     }
 
+    // MARK: Journal days
+
+    /// Today's journal day on `currentDate` (before 5 a.m., the day before).
+    func journalDay() -> String {
+        EntryDay.journalDay(for: currentDate())
+    }
+
+    /// Opens journal day `day` (a calendar tap, a day to fill): a new entry when it is empty, its entry, or the list of
+    /// its entries (`CalendarModel.route(for:entries:today:)`). The timeline shows `habitRoute` when no sheet is up.
+    /// While the journal is locked the day waits and opens after the unlock. A string that is not a day, or an empty
+    /// future day, opens nothing.
+    func open(day: String) {
+        guard let target = CalendarDay(day) else { return }
+        let request = DayRequest(day: target.text, askedOn: journalDay())
+        guard let repository, lock.state == .unlocked else {
+            pendingDay = request
+            return
+        }
+        pendingDay = nil
+        habitRoute = CalendarModel.route(for: target.text, entries: repository.entries, today: request.askedOn)
+        habitRouteDay = habitRoute == nil ? nil : request
+    }
+
+    /// A journal day to open, and the journal day it was asked on.
+    private struct DayRequest {
+        let day: String
+        let askedOn: String
+    }
+
+    // MARK: Reminders
+
+    /// The entries changed (or the reminder settings did): while the journal is open, the day marker gets the journal
+    /// days with an entry, and the daily reminders are scheduled again. It runs after the unlock, after every change of
+    /// `repository.entries` (a save, a delete, a move, a sync), and when `RemindersModel` changes a setting. The marker
+    /// and the notifications get journal days only, never entry content.
+    func entriesChanged() {
+        guard let repository, lock.state == .unlocked else { return }
+        let days = Set(repository.entries.map(\.day))
+        let today = journalDay()
+        try? marker.update(daysWithEntries: days, today: today)
+        let reminded = marker.read().lastNudgedDay.map { Set([$0]) } ?? []
+        let settings = config.reminderSettings
+        let now = currentDate()
+        let center = notifications
+        let previous = reminderTask
+        reminderTask = Task {
+            await previous?.value
+            await ReminderPlan.reschedule(
+                daysWithEntries: days, settings: settings, now: now, alreadyReminded: reminded, center: center)
+        }
+    }
+
+    /// Calls `entriesChanged()` after each change of `repository.entries`, while `repository` is the open one.
+    private func observeEntries(of repository: JournalRepository) {
+        withObservationTracking {
+            _ = repository.entries
+        } onChange: { [weak self, weak repository] in
+            Task { @MainActor in
+                guard let self, let repository, self.repository === repository else { return }
+                self.entriesChanged()
+                self.observeEntries(of: repository)
+            }
+        }
+    }
+
+    /// The timeline showed `habitRoute`.
+    func clearRoute() {
+        habitRoute = nil
+        habitRouteDay = nil
+    }
+
     // MARK: Today's photos
 
     /// The Today's photos sheet for `day`, on this iPhone's library and Immich through the media layer (the selector's
     /// address, no URL cache). Without an Immich key it shows the iPhone's photos only.
     func makeTodayPhotosModel(day: String, purpose: TodayPhotosModel.Purpose) -> TodayPhotosModel {
-        TodayPhotosModel(day: day, purpose: purpose, library: library, immich: media?.endpoint, placeNames: placeNames)
+        TodayPhotosModel(
+            day: day, purpose: purpose, library: library, immich: media?.endpoint, placeNames: placeNames,
+            now: currentDate())
     }
 
     // MARK: Network
@@ -500,6 +734,48 @@ final class AppModel {
         startSync()
     }
 
+    // MARK: Settings
+
+    /// Settings › Lock after: immediately, 1, 5, 15 minutes, 1 hour.
+    static let lockAfterChoices: [TimeInterval] = [0, 60, 300, 900, 3600]
+
+    /// Stores the time the journal stays open in the background and applies it at once (at most an hour).
+    func setLockAfter(_ seconds: TimeInterval) {
+        let seconds = Self.clampedLockAfter(seconds)
+        config.lockAfter = seconds
+        lock.lockAfter = seconds
+    }
+
+    /// A new Immich key is stored (Settings › Change Immich key): the video players stop, and the media layer is made
+    /// again on the stored key.
+    func immichKeyChanged() {
+        dropMedia()
+        makeMediaIfNeeded()
+    }
+
+    /// The Change Immich key page, or nil without an Immich address. A key that works is stored, then
+    /// `immichKeyChanged()` runs, then `onSaved`.
+    func makeImmichKeyModel(onSaved: @escaping @MainActor () -> Void = {}) -> ImmichKeyModel? {
+        guard let url = config.immichURL else { return nil }
+        _ = try? selectorsIfNeeded()
+        return ImmichKeyModel(
+            immichURL: url, selector: immichSelector, vault: vault, makeImmich: immichProbe,
+            onSaved: { [weak self] in
+                self?.immichKeyChanged()
+                onSaved()
+            })
+    }
+
+    /// Immich on its selector with the stored key, for Settings' status check. Nil without an Immich address or key.
+    func immichStatusEndpoint() -> FailoverEndpoint<any ImmichProbe>? {
+        _ = try? selectorsIfNeeded()
+        guard let selector = immichSelector, let key = (try? vault.secret(.immichAPIKey)) ?? nil, !key.isEmpty else {
+            return nil
+        }
+        let makeProbe = immichProbe
+        return FailoverEndpoint(selector: selector) { makeProbe($0, key) }
+    }
+
     /// The model for the Addresses sheet, or nil before setup is done.
     func makeAddressesModel() -> AddressesModel? {
         guard let server = try? selectorsIfNeeded(), let token = try? vault.secret(.deviceToken), !token.isEmpty
@@ -511,6 +787,71 @@ final class AppModel {
         return AddressesModel(
             config: config, server: server, immich: immichSelector, checks: checks,
             onSaved: { [weak self] in self?.networkSettled() })
+    }
+
+    /// Settings › Check recovery key, with the open journal's key (`KeyringKeeper.check`). Nil while it is locked,
+    /// and when the journal locked during the check (`lockNow()` stops it).
+    func checkRecoveryKey(_ text: String, again: String?) async -> KeyringKeeper.CheckResult? {
+        guard let key = lock.key, lock.state == .unlocked else { return nil }
+        let keyrings = self.keyrings
+        let task = Task { await keyrings.check(recoveryText: text, again: again, journalKey: key) }
+        recoveryCheck = task
+        let result = await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
+        if recoveryCheck == task { recoveryCheck = nil }
+        guard !task.isCancelled, lock.state == .unlocked else { return nil }
+        return result
+    }
+
+    /// Settings' Markdown export, on `exportDirectory` and the app's clock. While Settings holds one, the same one.
+    func makeExportModel() -> ExportModel {
+        if let export { return export }
+        let model = ExportModel(directory: exportDirectory, now: currentDate, pause: exportPause)
+        export = model
+        return model
+    }
+
+    // MARK: Pair again
+
+    /// The Pair again sheet, on the server's away address with this iPhone's keyring copy. Nil before setup.
+    func makeRepairModel() -> RepairModel? {
+        guard let url = config.serverURL else { return nil }
+        return RepairModel(
+            serverURL: url, deviceName: UIDevice.current.name, cachedKeyring: config.cachedKeyring,
+            makeServer: makeSetupServer, onPaired: { [weak self] in await self?.replacePairing($0) })
+    }
+
+    /// A new pairing replaces the old one (Pair again). An unlock that is opening the journal ends first; then the
+    /// journal locks, and every sync and the pending-link run are stopped and waited for; then the new token and
+    /// device id are stored, and the selectors, the sync engine and the media layer are dropped. The store stays: the
+    /// next unlock makes the engine, the repository and its models again on it, and its first sync sends the entries
+    /// that were not synced. No unlock runs before that (the lock screen's own unlock waits); then Face ID asks at
+    /// once.
+    func replacePairing(_ result: PairResult) async {
+        isReplacingPairing = true
+        // An unlock that is opening the journal on the old engine ends first, so its repository never shows after
+        // the new pairing: it shows now, and the lock below closes it with the rest.
+        while isOpening { await withCheckedContinuation { openWaiters.append($0) } }
+        let running = Array(syncTasks.values) + [resolveTask].compactMap { $0 }
+        lockNow()
+        for task in running { await task.value }
+        do {
+            try vault.store(result.token, for: .deviceToken)
+        } catch {
+            isReplacingPairing = false
+            errorMessage = SetupFlow.vaultMessage
+            return
+        }
+        config.deviceId = result.deviceId
+        serverSelector = nil
+        immichSelector = nil
+        engine = nil
+        dropMedia()
+        isReplacingPairing = false
+        unlockRequest += 1
     }
 
     // MARK: Helpers
@@ -530,6 +871,20 @@ final class AppModel {
         return server
     }
 
+    /// The server's keyring calls on the server's selector, with the stored token. Throws before setup.
+    private func keyringEndpoint() throws -> FailoverEndpoint<any KeyringServer> {
+        let selector = try selectorsIfNeeded()
+        guard let token = try vault.secret(.deviceToken), !token.isEmpty else { throw KeyVaultError.notFound }
+        let makeKeyringServer = self.makeKeyringServer
+        return FailoverEndpoint(selector: selector) { makeKeyringServer($0, token) }
+    }
+
+    /// Stops the video players and drops the media layer (a new Immich key, a new pairing).
+    private func dropMedia() {
+        videoPlayback.stopAll()
+        media = nil
+    }
+
     /// Makes the Immich media layer on Immich's selector. Without an Immich key the views show placeholders.
     private func makeMediaIfNeeded() {
         guard media == nil, let selector = immichSelector,
@@ -543,8 +898,14 @@ final class AppModel {
         if let engine { return engine }
         guard let token = (try vault.secret(.deviceToken)), !token.isEmpty else { throw KeyVaultError.notFound }
         let selector = try selectorsIfNeeded()
-        try FileManager.default.createDirectory(at: storeDirectory, withIntermediateDirectories: true)
-        let store = try LocalStore(directory: storeDirectory)
+        // One store for the folder: a new engine (after Pair again) works on the store that is open.
+        let store: LocalStore
+        if let open = self.store {
+            store = open
+        } else {
+            try FileManager.default.createDirectory(at: storeDirectory, withIntermediateDirectories: true)
+            store = try LocalStore(directory: storeDirectory)
+        }
         let makeAPI = self.makeAPI
         let api = FailoverJournalAPI(selector: selector) { makeAPI($0, token) }
         let engine = SyncEngine(api: api, store: store)
@@ -552,6 +913,11 @@ final class AppModel {
         self.engine = engine
         return engine
     }
+}
+
+/// The app model, once it exists, for closures made in its `init` (the keyring keeper's server).
+@MainActor private final class Owner {
+    weak var model: AppModel?
 }
 
 /// A main-queue block observer that is removed when this object goes away.

@@ -144,6 +144,26 @@ struct TimelineTests {
         #expect(EntryView.dateLine(entry("2026-12-10", createdAt: try at(16, 18))) == EntryDay.longTitle("2026-12-10"))
     }
 
+    /// An Apple Journal entry's `createdAt` is a photo's capture time or 21:00, not when it was written: the day list
+    /// and the reading view show no time for it.
+    @Test func importedEntryShowsNoTime() throws {
+        let zone = try #require(TimeZone(identifier: "America/Sao_Paulo"))
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = zone
+        let at = try #require(calendar.date(from: DateComponents(year: 2026, month: 12, day: 16, hour: 18, minute: 42)))
+        var style = Date.FormatStyle.dateTime.hour().minute()
+        style.timeZone = zone
+        let time = at.formatted(style)
+
+        let written = entry("2026-12-16", source: "iphone", createdAt: at)
+        #expect(EntryDay.timeText(of: written) == time)
+        #expect(EntryView.dateLine(written) == "\(EntryDay.longTitle("2026-12-16")) · \(time)")
+
+        let imported = entry("2026-12-16", source: "apple-journal:2026-12-16-walk", createdAt: at)
+        #expect(EntryDay.timeText(of: imported) == nil)
+        #expect(EntryView.dateLine(imported) == EntryDay.longTitle("2026-12-16"))
+    }
+
     // MARK: Cards
 
     @Test func cardContentShowsBadgesAndText() {
@@ -209,7 +229,7 @@ struct TimelineTests {
         let model = AppModel(
             vault: vault, config: config, storeDirectory: folder.url.appendingPathComponent("store"),
             makeAPI: { _, _ in TimelineOfflineAPI() }, thumbnails: ThumbnailStore(directory: folder.url),
-            library: library, mediaSession: immich.session)
+            library: library, mediaSession: immich.session, notifications: FakeNotifications(), marker: .temporary())
         await model.unlock()
         await model.syncTask?.value
         #expect(model.syncNote == .offline)
@@ -255,7 +275,10 @@ struct TimelineTests {
             ForEach(repository.entries, id: \.id) { entry in
                 EntryCard(
                     entry: entry, content: EntryCardContent(entry: entry, today: today),
-                    isUnsynced: repository.unsyncedIDs.contains(entry.id), edit: {}, delete: {})
+                    badges: SyncNotices.badges(
+                        for: entry, unsyncedIDs: repository.unsyncedIDs,
+                        notSent: SyncNotices(repository: repository).notSent),
+                    edit: {}, delete: {})
             }
         }
         .frame(width: 390)
@@ -264,7 +287,8 @@ struct TimelineTests {
         .environment(\.mapSnapshots, model.mapSnapshots)
         let image = try #require(ImageRenderer(content: timeline).uiImage)
         #expect(image.size.width > 0)
-        let reading = EntryView(entryID: saved[0].id, repository: repository, edit: { _ in }, deleted: {})
+        let reading = EntryView(
+            entryID: saved[0].id, repository: repository, edit: { _ in }, changed: {}, deleted: {})
             .frame(width: 390, height: 844)
             .environment(\.mediaLoader, media)
         #expect(ImageRenderer(content: reading).uiImage != nil)
@@ -290,7 +314,9 @@ struct TimelineTests {
         config.serverURL = URL(string: "https://journal.example.test")
         config.immichURL = URL(string: "https://immich.example.test")
         let api = InMemoryJournalAPI()
-        let model = AppModel(vault: vault, config: config, storeDirectory: folder.url, makeAPI: { _, _ in api })
+        let model = AppModel(
+            vault: vault, config: config, storeDirectory: folder.url, makeAPI: { _, _ in api },
+            makeKeyringServer: { _, _ in api }, notifications: FakeNotifications(), marker: .temporary())
         await model.unlock()
         await model.syncTask?.value
         let repository = try #require(model.repository)
@@ -356,7 +382,9 @@ struct TimelineTests {
         config.serverURL = URL(string: "https://journal.example.test")
         config.immichURL = URL(string: "https://immich.example.test")
         let api = InMemoryJournalAPI()
-        let model = AppModel(vault: vault, config: config, storeDirectory: folder.url, makeAPI: { _, _ in api })
+        let model = AppModel(
+            vault: vault, config: config, storeDirectory: folder.url, makeAPI: { _, _ in api },
+            makeKeyringServer: { _, _ in api }, notifications: FakeNotifications(), marker: .temporary())
         await model.unlock()
         model.mapSnapshots.store(TestPictures.image(), for: key)
         #expect(model.mapSnapshots.cached(key) != nil)

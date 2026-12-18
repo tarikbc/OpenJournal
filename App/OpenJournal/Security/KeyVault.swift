@@ -13,6 +13,9 @@ protocol KeyVault: Sendable {
     func journalKey(reason: String) async throws -> JournalKey
     func hasJournalKey() -> Bool
     func store(_ secret: String, for name: SecretName) throws
+    /// Nil when no such secret is stored. Throws when the Keychain cannot read it now: before the first unlock after a
+    /// restart (`errSecInteractionNotAllowed`, for example in a background launch for the bedtime check) or on another
+    /// Keychain failure. A throw never means "not stored".
     func secret(_ name: SecretName) throws -> String?
     func removeAll() throws
 }
@@ -161,6 +164,7 @@ final class MemoryVault: KeyVault, @unchecked Sendable {
     private var key: JournalKey?
     private var secrets: [SecretName: String] = [:]
     private var _failure: Error?
+    private var _secretFailure: Error?
     private var _lastReason: String?
     private var holding = false
     private var waiters: [CheckedContinuation<Void, Never>] = []
@@ -172,6 +176,13 @@ final class MemoryVault: KeyVault, @unchecked Sendable {
     var failure: Error? {
         get { lock.withLock { _failure } }
         set { lock.withLock { _failure = newValue } }
+    }
+
+    /// When set, `secret(_:)` throws this error, as the Keychain does before the first unlock after a restart
+    /// (`KeyVaultError.keychain(errSecInteractionNotAllowed)`).
+    var secretFailure: Error? {
+        get { lock.withLock { _secretFailure } }
+        set { lock.withLock { _secretFailure = newValue } }
     }
 
     var lastReason: String? { lock.withLock { _lastReason } }
@@ -211,7 +222,12 @@ final class MemoryVault: KeyVault, @unchecked Sendable {
 
     func hasJournalKey() -> Bool { lock.withLock { key != nil } }
     func store(_ secret: String, for name: SecretName) throws { lock.withLock { secrets[name] = secret } }
-    func secret(_ name: SecretName) throws -> String? { lock.withLock { secrets[name] } }
+    func secret(_ name: SecretName) throws -> String? {
+        try lock.withLock {
+            if let _secretFailure { throw _secretFailure }
+            return secrets[name]
+        }
+    }
     func removeAll() throws { lock.withLock { key = nil; secrets = [:] } }
 }
 #endif

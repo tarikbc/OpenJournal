@@ -1,4 +1,20 @@
 import Foundation
+import OpenJournalCore
+import SwiftUI
+
+/// Settings › Journal › Appearance. "Same as iPhone" follows the iPhone's light or dark mode.
+enum Appearance: String, CaseIterable, Sendable {
+    case system, light, dark
+
+    /// The scheme the app asks for; nil follows the iPhone.
+    var colorScheme: ColorScheme? {
+        switch self {
+        case .system: nil
+        case .light: .light
+        case .dark: .dark
+        }
+    }
+}
 
 /// Non-secret settings in UserDefaults. Secrets live in the Keychain only.
 struct AppConfig {
@@ -38,6 +54,42 @@ struct AppConfig {
     var lockAfter: TimeInterval {
         get { defaults.object(forKey: "oj.lockAfter") as? TimeInterval ?? 60 }
         set { defaults.set(newValue, forKey: "oj.lockAfter") }
+    }
+
+    /// Light, dark, or the iPhone's mode (the default). A stored value that is not an appearance reads as the default.
+    var appearance: Appearance {
+        get { defaults.string(forKey: "oj.appearance").flatMap(Appearance.init(rawValue:)) ?? .system }
+        set { defaults.set(newValue.rawValue, forKey: "oj.appearance") }
+    }
+
+    /// The chosen first day of the journaling habit ("yyyy-MM-dd"); nil = automatic (`HabitStats.automaticStart`).
+    /// A stored value that is not a day reads as nil, and setting one stores nothing.
+    var habitStart: String? {
+        get { defaults.string(forKey: "oj.habitStart").flatMap { CalendarDay($0)?.text } }
+        set { defaults.set(newValue.flatMap { CalendarDay($0)?.text }, forKey: "oj.habitStart") }
+    }
+
+    /// The daily reminder: off by default, at 22:30 (1350 minutes after midnight). A stored time that is not a time of
+    /// day reads as 22:30.
+    var reminderSettings: ReminderSettings {
+        get {
+            ReminderSettings(
+                dailyEnabled: defaults.bool(forKey: "oj.reminder.daily"),
+                minutes: ReminderSettings.clamped(
+                    (defaults.object(forKey: "oj.reminder.minutes") as? Int) ?? ReminderSettings.defaultMinutes))
+        }
+        set {
+            defaults.set(newValue.dailyEnabled, forKey: "oj.reminder.daily")
+            defaults.set(ReminderSettings.clamped(newValue.minutes), forKey: "oj.reminder.minutes")
+        }
+    }
+
+    /// This iPhone's copy of the keyring (the journal key wrapped with the recovery key), as the server had it, in the
+    /// server's JSON. It is not secret: only the recovery key opens it (`KeyringKeeper`). Never the journal key or the
+    /// recovery key. A stored value that is not a keyring reads as nil.
+    var cachedKeyring: Keyring? {
+        get { defaults.data(forKey: "oj.keyring").flatMap { try? JSONDecoder().decode(Keyring.self, from: $0) } }
+        set { defaults.set(newValue.flatMap { try? JSONEncoder().encode($0) }, forKey: "oj.keyring") }
     }
 
     /// Server URL, device token and journal key are all present.
