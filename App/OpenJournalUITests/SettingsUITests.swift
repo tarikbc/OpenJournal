@@ -9,10 +9,12 @@ final class SettingsUITests: XCTestCase {
         return calendar.date(from: DateComponents(year: 2026, month: 12, day: 18, hour: 21))!
     }
 
+    /// The app in British English: the relative time of "Synced …" does not depend on the simulator's language.
     @MainActor
     private func launch(_ arguments: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments += ["-uitest-memory", "-uitest-now", String(Self.evening.timeIntervalSince1970)] + arguments
+        app.launchArguments += ["-uitest-memory", "-uitest-now", String(Self.evening.timeIntervalSince1970)]
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_GB"] + arguments
         app.launch()
         return app
     }

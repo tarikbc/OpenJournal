@@ -138,7 +138,7 @@ struct SettingsTests {
         await model.unlock()
         await model.syncTask?.value
         #expect(status.server == .synced(wall, home: false))
-        #expect(SyncStatusModel.text(status.server, now: wall) == "Synced now · Away")
+        #expect(SyncStatusModel.text(status.server, now: wall, locale: english) == "Synced now · Away")
     }
 
     @Test func immichStatus() async throws {
