@@ -37,7 +37,8 @@ struct ClassStyles {
     private var rules: [String: [Rule]] = [:]
 
     init(css: String) {
-        var text = css.replacingOccurrences(of: #"/\*.*?\*/"#, with: " ", options: .regularExpression)
+        // `(?s)`: a comment can span lines.
+        var text = css.replacingOccurrences(of: #"(?s)/\*.*?\*/"#, with: " ", options: .regularExpression)
         for marker in ["<!--", "-->", "<![CDATA[", "]]>"] {
             text = text.replacingOccurrences(of: marker, with: " ")
         }

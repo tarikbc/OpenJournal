@@ -158,6 +158,12 @@ private func decodeEntities(_ text: String) -> String {
         #expect(try markdown(Pages.cssClasses) == "*b*\n***c***\n*d*\nf\ng\n- *e*")
     }
 
+    @Test func cssCommentOverLinesIsRemoved() throws {
+        // A comment that spans lines must not hide the rule after it.
+        let html = page(style: "/* an old\nrule */ span.s3{font-weight:bold}", #"<p><span class="s3">x</span></p>"#)
+        #expect(try markdown(html) == "**x**")
+    }
+
     @Test func tagBoldAndItalic() throws {
         #expect(try markdown(Pages.tags) == "**a**\n**b**\n*c*\n*d*\n***e***")
     }

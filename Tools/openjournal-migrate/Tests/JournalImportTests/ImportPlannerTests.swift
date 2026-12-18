@@ -534,7 +534,8 @@ extension ImportPlan {
     @Test func dayDecisionBadDayRefused() async throws {
         let f = try ImportFixtures.make()
         defer { f.remove() }
-        for bad in ["2026-02-30", "tomorrow", "2026-3-2", ""] {
+        // DayWindow alone reads "+3" as 3: a day is digits and dashes only.
+        for bad in ["2026-02-30", "tomorrow", "2026-3-2", "", "2026-+3-02", "+026-03-02", "2026-03-+2"] {
             let p = try await plan(
                 f, decisions: decided(f, [], days: [DayDecision(entryFile: e2, from: "2026-03-03", to: bad)]))
             #expect(p.problems == [problem(.dayDecisionBadDay, e2)])

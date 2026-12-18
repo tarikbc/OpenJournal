@@ -128,7 +128,8 @@ public enum ImportPlanner {
                 warnings.append(PlanProblem(kind: .dayDecisionWrongFrom, entryFile: entry.sourceFile))
             }
             guard let d = applies[entry.sourceFile] else { continue }
-            if (try? DayWindow(day: d.to)) == nil {
+            // Digits and dashes only: `DayWindow` reads "+3" as a number.
+            if !d.to.allSatisfy({ ("0"..."9").contains($0) || $0 == "-" }) || (try? DayWindow(day: d.to)) == nil {
                 problems.append(PlanProblem(kind: .dayDecisionBadDay, entryFile: entry.sourceFile))
             } else {
                 moved[entry.sourceFile] = d.to
