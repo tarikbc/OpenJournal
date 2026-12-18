@@ -7,17 +7,20 @@ struct JournalListView: View {
 
     private struct EditorTarget: Identifiable {
         let id = UUID()
-        let entry: Entry?
-        /// The picks of Today's photos for a new entry.
-        var start: TodaySelection?
+        /// Made and registered by the app (`AppModel.openEditor`).
+        let draft: EditorDraft
+        let isNew: Bool
     }
 
     @State private var editor: EditorTarget?
+    /// The draft of the editor sheet that is up. It is unregistered when that sheet is dismissed, and only then: a
+    /// viewer or a sheet over the editor does not close it.
+    @State private var shownDraft: EditorDraft?
     @State private var addresses: AddressesModel?
     /// Today's photos, opened by "+" before the editor.
     @State private var todayPhotos: TodayPhotosModel?
-    /// The editor to open once Today's photos has closed (Add or Skip).
-    @State private var editorAfterPhotos: EditorTarget?
+    /// The picks of Today's photos (Add or Skip) for the new entry that opens once the sheet has closed.
+    @State private var startAfterPhotos: TodaySelection?
 
     var body: some View {
         NavigationStack {
@@ -52,17 +55,12 @@ struct JournalListView: View {
             }
             .sheet(item: $todayPhotos, onDismiss: openEditorAfterPhotos) { today in
                 TodayPhotosView(model: today) { selection in
-                    editorAfterPhotos = EditorTarget(entry: nil, start: selection)
+                    startAfterPhotos = selection
                 }
             }
-            .sheet(item: $editor) { target in
-                if let repository = model.repository {
-                    EditorView(
-                        repository: repository, entry: target.entry, start: target.start,
-                        services: model.editorServices()
-                    ) {
-                        model.startSync()
-                    }
+            .sheet(item: $editor, onDismiss: editorDismissed) { target in
+                EditorView(draft: target.draft, isNew: target.isNew, services: model.editorServices()) {
+                    model.startSync()
                 }
             }
         }
@@ -74,19 +72,31 @@ struct JournalListView: View {
         guard let id = model.takeResumeEntryID(),
             let entry = model.repository?.entries.first(where: { $0.id == id })
         else { return }
-        editor = EditorTarget(entry: entry)
+        openEditor(entry)
+    }
+
+    /// Opens the editor sheet on a draft the app registers as the open editor.
+    private func openEditor(_ entry: Entry?, start: TodaySelection? = nil) {
+        guard let draft = model.openEditor(entry: entry, start: start) else { return }
+        shownDraft = draft
+        editor = EditorTarget(draft: draft, isNew: entry == nil)
+    }
+
+    private func editorDismissed() {
+        if let shownDraft { model.editorClosed(shownDraft) }
+        shownDraft = nil
     }
 
     /// "+" opens Today's photos on the journal day first; Add or Skip opens the editor after it.
     private func newEntry() {
-        editorAfterPhotos = nil
+        startAfterPhotos = nil
         todayPhotos = model.makeTodayPhotosModel(day: EntryDay.journalDay(for: Date()), purpose: .newEntry)
     }
 
     private func openEditorAfterPhotos() {
-        guard let next = editorAfterPhotos else { return }
-        editorAfterPhotos = nil
-        editor = next
+        guard let start = startAfterPhotos else { return }
+        startAfterPhotos = nil
+        openEditor(nil, start: start)
     }
 
     private func list(_ repository: JournalRepository) -> some View {
@@ -97,7 +107,7 @@ struct JournalListView: View {
                     .foregroundStyle(.secondary)
             }
             ForEach(repository.entries, id: \.id) { entry in
-                Button { editor = EditorTarget(entry: entry) } label: {
+                Button { openEditor(entry) } label: {
                     row(entry, unsynced: repository.unsyncedIDs.contains(entry.id))
                 }
                 .buttonStyle(.plain)

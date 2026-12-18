@@ -55,6 +55,10 @@ final class AppModel {
     @ObservationIgnored var draftSaveTimeout: Duration = .seconds(2)
     /// The device lock that waits for the open editor's save (`deviceWillLock()`).
     @ObservationIgnored private(set) var pendingLock: Task<Void, Never>?
+    /// Background time from iOS for the saves after the app leaves the foreground and for the N1 wait.
+    @ObservationIgnored let backgroundTime: any BackgroundTime
+    /// The open editor's save when the app left the foreground (`saveOpenDraft()`).
+    @ObservationIgnored private(set) var draftSaveTask: Task<Void, Never>?
 
     @ObservationIgnored private let vault: KeyVault
     @ObservationIgnored private let config: AppConfig
@@ -83,6 +87,8 @@ final class AppModel {
     /// A pending-link run left the open editor's entry alone: run again when the editor closes.
     @ObservationIgnored private var resolveAfterEditorCloses = false
     @ObservationIgnored private var pendingLockID: UUID?
+    /// Background time held for the whole N1 wait; `lockNow()` ends it.
+    @ObservationIgnored private var lockHold: BackgroundHold?
     /// The entry the editor had open when the journal locked: it opens again after the unlock.
     @ObservationIgnored private var resumeEntryID: UUID?
 
@@ -98,6 +104,7 @@ final class AppModel {
         placeNames: PlaceNames = PlaceNames(naming: MapKitPlaceNaming()),
         placeSearch: any PlaceSearching = MapKitPlaceSearch(),
         location: (any CurrentLocating)? = nil,
+        backgroundTime: (any BackgroundTime)? = nil,
         mediaSession: URLSession? = nil,
         now: @escaping () -> ContinuousClock.Instant = { ContinuousClock.now },
         notificationCenter: NotificationCenter = .default
@@ -113,6 +120,7 @@ final class AppModel {
         self.placeNames = placeNames
         self.placeSearch = placeSearch
         self.location = location ?? DeviceLocation()
+        self.backgroundTime = backgroundTime ?? SystemBackgroundTime()
         self.mediaSession = mediaSession
         self.lock = AppLock(vault: vault, now: now)
         lock.lockAfter = Self.clampedLockAfter(config.lockAfter)
@@ -227,15 +235,21 @@ final class AppModel {
     }
 
     /// The iPhone is locking (N1): the open editor's draft is saved first, then the journal locks. The lock waits for
-    /// that save at most `draftSaveTimeout`; with nothing to save, it locks at once.
+    /// that save at most `draftSaveTimeout`; with nothing to save, it locks at once. The wait holds background time
+    /// from iOS, so a suspension cannot leave the key in memory; if iOS ends that time first, the journal locks then.
     func deviceWillLock() {
         guard pendingLock == nil else { return }
-        guard let draft = openDraft, draft.hasUnsavedChanges, repository != nil, lock.state == .unlocked else {
+        guard let draft = openDraft, draft.hasChangesToKeep, repository != nil, lock.state == .unlocked else {
             lockNow()
             return
         }
         let id = UUID()
         pendingLockID = id
+        lockHold = BackgroundHold(backgroundTime, name: "OpenJournal: save the open entry, then lock") {
+            [weak self] in
+            guard let self, self.pendingLockID == id else { return }
+            self.lockNow()
+        }
         let timeout = draftSaveTimeout
         pendingLock = Task { [weak self] in
             let save = Task { @MainActor in try? await draft.save() }
@@ -270,10 +284,14 @@ final class AppModel {
         // Photo points looked up for place names go too.
         placeNames.clear()
         if screen == .journal { screen = .locked }
+        // The N1 wait is over: give the background time back.
+        lockHold?.end()
+        lockHold = nil
     }
 
     func scenePhase(_ phase: ScenePhase) {
         isCovered = phase != .active
+        if phase != .active { saveOpenDraft() }
         switch phase {
         case .background:
             wasBackgrounded = true
@@ -385,12 +403,38 @@ final class AppModel {
 
     // MARK: Editor
 
-    /// The editor opened `draft`. One editor is open at a time.
+    /// Makes the editor's draft (`entry` nil: a new entry, with the picks of Today's photos in `start`) and registers it
+    /// as the open editor. Nil while the journal is locked.
+    func openEditor(entry: Entry?, start: TodaySelection? = nil, now: Date = Date()) -> EditorDraft? {
+        guard let repository, lock.state == .unlocked else { return nil }
+        let draft = EditorDraft(
+            repository: repository, entry: entry, now: now, day: start?.day, media: start?.media ?? [],
+            places: start?.places ?? [])
+        editorOpened(draft)
+        return draft
+    }
+
+    /// Registers `draft` as the open editor. One editor is open at a time.
     func editorOpened(_ draft: any OpenEditorDraft) {
         openDraft = draft
     }
 
-    /// The editor closed. A pending-link run that left its entry alone runs again now.
+    /// The app leaves the foreground: the open editor's draft is saved as a normal local edit, with background time
+    /// from iOS so a suspension does not stop the write halfway. A blank draft is not saved.
+    @discardableResult
+    func saveOpenDraft() -> Task<Void, Never>? {
+        guard let draft = openDraft, draft.hasChangesToKeep, repository != nil else { return nil }
+        let hold = BackgroundHold(backgroundTime, name: "OpenJournal: save the open entry") {}
+        let task = Task {
+            try? await draft.save()
+            hold.end()
+        }
+        draftSaveTask = task
+        return task
+    }
+
+    /// The editor's sheet was dismissed (not a viewer or sheet over it). A pending-link run that left its entry alone
+    /// runs again now.
     func editorClosed(_ draft: any OpenEditorDraft) {
         guard openDraft === draft else { return }
         openDraft = nil
@@ -411,15 +455,12 @@ final class AppModel {
         return resumeEntryID
     }
 
-    /// What the editor uses: the library, Immich through the media layer, places, the location, Today's photos, and
-    /// the open-editor registration.
+    /// What the editor uses: the library, Immich through the media layer, places, the location, and Today's photos.
     func editorServices() -> EditorServices {
         EditorServices(
             library: library, immichSearch: media?.endpoint, immichLookup: media?.endpoint, placeNames: placeNames,
             placeSearch: placeSearch, location: location,
-            makeTodayPhotos: { [unowned self] day in self.makeTodayPhotosModel(day: day, purpose: .addToEntry) },
-            opened: { [weak self] draft in self?.editorOpened(draft) },
-            closed: { [weak self] draft in self?.editorClosed(draft) })
+            makeTodayPhotos: { [unowned self] day in self.makeTodayPhotosModel(day: day, purpose: .addToEntry) })
     }
 
     // MARK: Today's photos

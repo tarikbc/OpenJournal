@@ -11,7 +11,9 @@ protocol OpenEditorDraft: AnyObject, Sendable {
     var entryID: UUID { get }
     /// Every entry id this editor holds as its base: the one it opened and the one it writes now.
     var editingIDs: Set<UUID> { get }
-    var hasUnsavedChanges: Bool { get }
+    /// Something to save when the app leaves the foreground or the iPhone locks: unsaved changes, and the entry is
+    /// not blank (an entry emptied to be rewritten is not saved empty by itself).
+    var hasChangesToKeep: Bool { get }
     func save() async throws
 }
 
@@ -280,9 +282,12 @@ final class EditorDraft: OpenEditorDraft {
         }
     }
 
-    /// Saves the draft when the app is not active, as a normal encrypted local edit.
+    var hasChangesToKeep: Bool { hasUnsavedChanges && !isBlank }
+
+    /// Saves the draft when the app is not active, as a normal encrypted local edit. (The app does this for the open
+    /// editor in `AppModel.scenePhase`, with background time from iOS.)
     func appPhaseChanged(_ phase: ScenePhase) async {
-        guard phase != .active, !isBlank else { return }
+        guard phase != .active, hasChangesToKeep else { return }
         try? await save()
     }
 }

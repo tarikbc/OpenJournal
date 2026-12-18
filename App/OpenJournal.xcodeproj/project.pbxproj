@@ -66,6 +66,7 @@
 		EAE36559246AFF40F8B22438 /* EndpointFactory.swift in Sources */ = {isa = PBXBuildFile; fileRef = 129F684A876D76C9A4DCA50D /* EndpointFactory.swift */; };
 		EB73088593DE0076DB60C5AB /* HomeAddressInput.swift in Sources */ = {isa = PBXBuildFile; fileRef = 33C2EB99C0D9E4B0D33067CB /* HomeAddressInput.swift */; };
 		F3D1733E4C1E69C7F26C2149 /* TodayPhotosUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1356393FA4D5C29600128417 /* TodayPhotosUITests.swift */; };
+		FDAD27789FD77784C0857EED /* BackgroundTime.swift in Sources */ = {isa = PBXBuildFile; fileRef = B78CA037F089ADCC32D7F664 /* BackgroundTime.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -140,6 +141,7 @@
 		AEA139CBC729753344149D33 /* DemoPhotos.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DemoPhotos.swift; sourceTree = "<group>"; };
 		B35B87DA133278F73CDA74FE /* MediaImageModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaImageModelTests.swift; sourceTree = "<group>"; };
 		B4CB5313BFB80FE2EBD050AE /* LockView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LockView.swift; sourceTree = "<group>"; };
+		B78CA037F089ADCC32D7F664 /* BackgroundTime.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackgroundTime.swift; sourceTree = "<group>"; };
 		C3EAC9C1D021C60D0E26B961 /* VideoModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoModelTests.swift; sourceTree = "<group>"; };
 		C487EB958C8C14166C4836AE /* WriteEntryUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WriteEntryUITests.swift; sourceTree = "<group>"; };
 		C520E37F30BE3FBBFAC9F456 /* EditorDraftEditingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorDraftEditingTests.swift; sourceTree = "<group>"; };
@@ -247,6 +249,7 @@
 		57761FD71BF2FDBD0D8DFF09 /* Support */ = {
 			isa = PBXGroup;
 			children = (
+				B78CA037F089ADCC32D7F664 /* BackgroundTime.swift */,
 				73B8B62FCF5964609264620F /* Deadline.swift */,
 			);
 			path = Support;
@@ -503,6 +506,7 @@
 				22DD578AE788AC07CFCFBCF3 /* AppConfig.swift in Sources */,
 				3FA7E1D007D45D71A14044DC /* AppLock.swift in Sources */,
 				87D08EDEBAF87D7CFA8A3BC4 /* AppModel.swift in Sources */,
+				FDAD27789FD77784C0857EED /* BackgroundTime.swift in Sources */,
 				8B53253A226DC20DAFC0F228 /* Deadline.swift in Sources */,
 				A7FDCAD14C0977317A07128E /* DemoPhotos.swift in Sources */,
 				CA02A6BD95CCBC9A2ED35C7A /* EditorDraft.swift in Sources */,

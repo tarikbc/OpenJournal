@@ -17,24 +17,23 @@ struct EditorServices {
     var location: any CurrentLocating
     /// Makes the Today's photos model for a day; nil hides the button.
     var makeTodayPhotos: ((String) -> TodayPhotosModel)?
-    /// The editor opened or closed: the app saves an open draft before the device lock, and the pending-link resolver
-    /// leaves its entry alone.
-    var opened: (any OpenEditorDraft) -> Void = { _ in }
-    var closed: (any OpenEditorDraft) -> Void = { _ in }
 }
 
 /// The editor (screen 3): Cancel, the journal day, Done; the photos and videos in a row (tap to view, drag or the
 /// context menu to reorder, remove); the title; the places; the Markdown text; the note "Encrypted on this iPhone";
 /// and a floating glass toolbar: Today's photos, the photo library, Place, and Text style.
+///
+/// It edits a draft that the app made and registered (`AppModel.openEditor`). The app saves that draft when it leaves
+/// the foreground and before the device lock, and unregisters it when the editor's sheet is dismissed, never when a
+/// viewer or sheet opens over the editor.
 struct EditorView: View {
     let isNew: Bool
     let services: EditorServices
     let onSaved: () -> Void
 
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openURL) private var openURL
-    @State private var draft: EditorDraft
+    let draft: EditorDraft
     @State private var selection: TextSelection?
     @State private var saveFailed = false
     @State private var confirmDiscard = false
@@ -54,18 +53,11 @@ struct EditorView: View {
         let index: Int
     }
 
-    /// `start`: the picks of Today's photos for a new entry (its day, photos and places).
-    init(
-        repository: JournalRepository, entry: Entry?, start: TodaySelection? = nil, services: EditorServices,
-        now: Date = Date(), onSaved: @escaping () -> Void
-    ) {
-        isNew = entry == nil
+    init(draft: EditorDraft, isNew: Bool, services: EditorServices, onSaved: @escaping () -> Void) {
+        self.draft = draft
+        self.isNew = isNew
         self.services = services
         self.onSaved = onSaved
-        _draft = State(
-            initialValue: EditorDraft(
-                repository: repository, entry: entry, now: now, day: start?.day, media: start?.media ?? [],
-                places: start?.places ?? []))
     }
 
     var body: some View {
@@ -147,11 +139,6 @@ struct EditorView: View {
         }
         // A swipe down must never drop typed text.
         .interactiveDismissDisabled(draft.hasUnsavedChanges)
-        .onChange(of: scenePhase) { _, phase in
-            Task { await draft.appPhaseChanged(phase) }
-        }
-        .onAppear { services.opened(draft) }
-        .onDisappear { services.closed(draft) }
     }
 
     // MARK: Top bar

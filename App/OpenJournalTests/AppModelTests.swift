@@ -33,14 +33,16 @@ struct AppModelTests {
 
         /// Each model gets its own notification center unless one is given, so a test that posts never
         /// reaches another test's model.
-        @MainActor func model(directory: URL? = nil, notificationCenter: NotificationCenter = NotificationCenter())
-            -> AppModel
-        {
+        @MainActor func model(
+            directory: URL? = nil, notificationCenter: NotificationCenter = NotificationCenter(),
+            backgroundTime: (any BackgroundTime)? = nil
+        ) -> AppModel {
             let api = api
             let clock = clock
             return AppModel(
                 vault: vault, config: config, storeDirectory: directory ?? self.directory,
-                makeAPI: { _, _ in api }, now: { clock.instant }, notificationCenter: notificationCenter)
+                makeAPI: { _, _ in api }, backgroundTime: backgroundTime, now: { clock.instant },
+                notificationCenter: notificationCenter)
         }
     }
 
@@ -162,11 +164,37 @@ struct AppModelTests {
         #expect(model.screen == .journal)
     }
 
+    /// Background time that the test ends early (`expireAll()`), as iOS can.
+    @MainActor private final class FakeBackgroundTime: BackgroundTime {
+        private var next = 1
+        private var handlers: [Int: @MainActor () -> Void] = [:]
+        private(set) var names: [String] = []
+        private(set) var ended = 0
+
+        /// Holds not ended yet.
+        var held: Int { handlers.count }
+
+        func begin(_ name: String, expired: @escaping @MainActor () -> Void) -> BackgroundTimeToken {
+            names.append(name)
+            defer { next += 1 }
+            handlers[next] = expired
+            return BackgroundTimeToken(rawValue: next)
+        }
+
+        func end(_ token: BackgroundTimeToken) {
+            if handlers.removeValue(forKey: token.rawValue) != nil { ended += 1 }
+        }
+
+        func expireAll() {
+            for handler in handlers.values { handler() }
+        }
+    }
+
     /// An editor draft whose save never ends until the gate opens.
     @MainActor private final class StuckDraft: OpenEditorDraft {
         let entryID = UUID()
         var editingIDs: Set<UUID> { [entryID] }
-        var hasUnsavedChanges = true
+        var hasChangesToKeep = true
         let gate = TestGate()
         private(set) var saves = 0
 
@@ -179,14 +207,15 @@ struct AppModelTests {
     @Test func deviceLockSavesOpenDraft() async throws {
         let rig = try Rig()
         let center = NotificationCenter()
-        let model = rig.model(notificationCenter: center)
+        let time = FakeBackgroundTime()
+        let model = rig.model(notificationCenter: center, backgroundTime: time)
         await model.unlock()
         await model.syncTask?.value
         let repository = try #require(model.repository)
 
         // A new entry in the editor: a title, text, a photo still on this iPhone and a place. Nothing is saved yet.
-        let draft = EditorDraft(repository: repository, entry: nil)
-        model.editorOpened(draft)
+        let draft = try #require(model.openEditor(entry: nil))
+        #expect(model.openDraft === draft)
         draft.title = "Night walk"
         draft.text = "Typed just before the lock.\nSecond line."
         let photo = PendingPhoto(
@@ -197,19 +226,20 @@ struct AppModelTests {
         draft.places = [place]
         #expect(repository.entries.isEmpty)
 
-        // The iPhone locks: the lock waits for the draft's save, then locks.
-        model.scenePhase(.background)
+        // The iPhone locks: the lock waits for the draft's save, with background time from iOS, then locks and gives
+        // the time back.
         center.post(name: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil)
         let pending = try #require(model.pendingLock)
+        #expect(time.held == 1)
         await pending.value
+        #expect(time.held == 0)
+        #expect(time.ended == 1)
         #expect(model.lock.state == .locked)
         #expect(model.lock.key == nil)
         #expect(model.repository == nil)
         #expect(model.screen == .locked)
 
         // After the unlock the whole draft is there, and the editor opens it again.
-        rig.clock.advance(5)
-        model.scenePhase(.active)
         await model.unlock()
         let entries = try #require(model.repository).entries
         #expect(entries.count == 1)
@@ -270,6 +300,118 @@ struct AppModelTests {
         second.gate.open()
     }
 
+    @Test func deviceLockLocksWhenTheBackgroundTimeEnds() async throws {
+        let rig = try Rig()
+        let center = NotificationCenter()
+        let time = FakeBackgroundTime()
+        let model = rig.model(notificationCenter: center, backgroundTime: time)
+        // A long wait: only iOS ending the background time can stop it.
+        model.draftSaveTimeout = .seconds(60)
+        await model.unlock()
+        await model.syncTask?.value
+
+        let stuck = StuckDraft()
+        model.editorOpened(stuck)
+        center.post(name: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil)
+        #expect(time.held == 1)
+        #expect(model.lock.state == .unlocked)
+
+        // iOS ends the time: the journal locks at once, the key and the entries go, and the hold ends.
+        time.expireAll()
+        #expect(model.lock.state == .locked)
+        #expect(model.lock.key == nil)
+        #expect(model.repository == nil)
+        #expect(model.screen == .locked)
+        #expect(model.pendingLock == nil)
+        #expect(time.held == 0)
+
+        // The old wait never locks the next unlock.
+        await model.unlock()
+        stuck.gate.open()
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(model.lock.state == .unlocked)
+        #expect(model.screen == .journal)
+    }
+
+    @Test func leavingTheForegroundSavesTheOpenEditorWithBackgroundTime() async throws {
+        let rig = try Rig()
+        let time = FakeBackgroundTime()
+        let model = rig.model(backgroundTime: time)
+        await model.unlock()
+        await model.syncTask?.value
+        let repository = try #require(model.repository)
+
+        // No editor, or a blank new entry: nothing to save, no background time.
+        model.scenePhase(.inactive)
+        #expect(model.draftSaveTask == nil)
+        let blank = try #require(model.openEditor(entry: nil))
+        model.scenePhase(.inactive)
+        #expect(model.draftSaveTask == nil)
+        #expect(time.names.isEmpty)
+
+        // Typed text: saved as a local edit while the app holds background time.
+        blank.text = "Written before the app switcher."
+        model.scenePhase(.inactive)
+        let save = try #require(model.draftSaveTask)
+        #expect(time.held == 1)
+        await save.value
+        #expect(time.held == 0)
+        #expect(repository.entries.map(\.body) == ["Written before the app switcher."])
+        model.scenePhase(.active)
+
+        // An open entry emptied to be rewritten is not saved empty by itself.
+        model.editorClosed(blank)
+        let saved = try #require(repository.entries.first)
+        let edit = try #require(model.openEditor(entry: saved))
+        edit.text = ""
+        let before = model.draftSaveTask
+        model.scenePhase(.background)
+        #expect(model.draftSaveTask == before)
+        #expect(repository.entries.first?.body == "Written before the app switcher.")
+    }
+
+    @Test func openEditorIsRegisteredUntilItsSheetCloses() async throws {
+        let rig = try Rig()
+        let center = NotificationCenter()
+        let model = rig.model(notificationCenter: center, backgroundTime: FakeBackgroundTime())
+        await model.unlock()
+        await model.syncTask?.value
+        let repository = try #require(model.repository)
+        let entry = try await repository.save(draft("Viewer test"), original: nil)
+
+        // The editor registers when the app makes its draft. Only the sheet's dismissal (`editorClosed`) or the lock
+        // ends that; a viewer or a sheet over the editor calls neither.
+        let first = try #require(model.openEditor(entry: entry))
+        #expect(model.isOpenInEditor(entry.id))
+        // A late dismissal of an older editor does not close the open one.
+        let older = EditorDraft(repository: repository, entry: entry)
+        model.editorClosed(older)
+        #expect(model.openDraft === first)
+        // An editor that went away without a dismissal is not held (weak).
+        do {
+            let gone = EditorDraft(repository: repository, entry: entry)
+            model.editorOpened(gone)
+        }
+        #expect(model.openDraft == nil)
+        #expect(!model.isOpenInEditor(entry.id))
+
+        // Open again; the text changes while the viewer is up; the iPhone locks: N1 saves the edit.
+        let editor = try #require(model.openEditor(entry: entry))
+        editor.text = "Typed, then the viewer opened."
+        center.post(name: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil)
+        await model.pendingLock?.value
+        #expect(model.lock.state == .locked)
+        await model.unlock()
+        #expect(model.repository?.entries.map(\.body) == ["Typed, then the viewer opened."])
+        #expect(model.takeResumeEntryID() == entry.id)
+        // The editor of before the lock closes late: nothing changes.
+        model.editorClosed(editor)
+        #expect(model.openDraft == nil)
+        // A journal that is locked opens no editor.
+        model.lockNow()
+        #expect(model.openEditor(entry: nil) == nil)
+    }
+
     @Test func resolverWaitsForTheEditorToClose() async throws {
         var rig = try Rig()
         let sha1 = ImmichFixtures.checksum(8)
@@ -303,8 +445,7 @@ struct AppModelTests {
         entry = try await repository.save(entry, original: nil)
 
         // The entry is open in the editor: a run leaves it alone.
-        let editor = EditorDraft(repository: repository, entry: entry)
-        model.editorOpened(editor)
+        let editor = try #require(model.openEditor(entry: entry))
         #expect(model.isOpenInEditor(entry.id))
         model.resolvePending()
         await model.resolveTask?.value

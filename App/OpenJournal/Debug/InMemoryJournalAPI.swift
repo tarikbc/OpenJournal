@@ -52,6 +52,13 @@ extension AppModel {
         var config = AppConfig(defaults: defaults)
         config.serverURL = URL(string: "https://journal.example.test")
         config.immichURL = URL(string: "https://immich.example.test")
+        // "-uitest-lock-after <seconds>": a short lock time, so a UI test can lock the journal from the background.
+        let arguments = CommandLine.arguments
+        if let index = arguments.firstIndex(of: "-uitest-lock-after"), index + 1 < arguments.count,
+            let seconds = TimeInterval(arguments[index + 1])
+        {
+            config.lockAfter = seconds
+        }
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("oj-uitest-\(UUID().uuidString)", isDirectory: true)
         let api = InMemoryJournalAPI()
