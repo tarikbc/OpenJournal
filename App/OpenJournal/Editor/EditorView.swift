@@ -17,6 +17,9 @@ struct EditorServices {
     var location: any CurrentLocating
     /// Makes the Today's photos model for a day; nil hides the button.
     var makeTodayPhotos: ((String) -> TodayPhotosModel)?
+    /// Makes the "Your day" card's model for a journal day; nil (or a nil model: locked, or the card is off) shows no
+    /// card.
+    var makeYourDay: ((String) -> YourDayModel?)?
 }
 
 /// The editor (screen 3): Cancel, the journal day, Done; the photos and videos in a row (tap to view, drag or the

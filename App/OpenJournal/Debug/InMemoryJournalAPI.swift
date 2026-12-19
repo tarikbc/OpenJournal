@@ -81,6 +81,11 @@ extension AppModel {
         {
             config.lockAfter = seconds
         }
+        // "-uitest-your-day": the editor's "Your day" card, not asked yet, on the demo Health, calendar and photo
+        // places (`DemoYourDay`). Without it the card is off and has no Health or calendar, so the other UI tests do
+        // not change and no UI test reads this iPhone's Health or calendars.
+        let yourDay = arguments.contains("-uitest-your-day")
+        config.yourDay = yourDay ? .notAsked : .off
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("oj-uitest-\(UUID().uuidString)", isDirectory: true)
         // "-uitest-now <seconds since 1970>": a fixed wall clock for journal days (today, a new entry's day, the
@@ -147,7 +152,9 @@ extension AppModel {
             immichProbe: { ImmichClient(baseURL: $0, apiKey: $1, session: immichSession) }, thumbnails: thumbnails,
             library: library, placeNames: PlaceNames(naming: DemoPlaceNaming()), placeSearch: DemoPlaceSearch(),
             location: DemoLocation(), mediaSession: DemoImmich.session(), biometryLockedOut: { faceIDLocked },
-            currentDate: currentDate, notifications: notifications, marker: marker, exportPause: exportPause)
+            currentDate: currentDate, notifications: notifications, marker: marker, exportPause: exportPause,
+            health: yourDay ? DemoHealth() : nil, calendarEvents: yourDay ? DemoCalendar() : nil,
+            dayPlaces: yourDay ? DemoDayPlaces() : nil)
     }
 
     /// "-uitest-reminder-tap <yyyy-MM-dd>": a tap on the reminder for that day at launch, as when a reminder opens the

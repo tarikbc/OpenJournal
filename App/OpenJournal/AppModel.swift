@@ -161,6 +161,14 @@ final class AppModel {
     @ObservationIgnored private let exportPause: @Sendable () async throws -> Void
     /// The export Settings shows, while it holds it: the lock stops it.
     @ObservationIgnored private weak var export: ExportModel?
+    /// Apple Health and the calendars for the editor's "Your day" card: one reader each for the life of the app (one
+    /// `HKHealthStore`, one `EKEventStore`). Nothing is asked until the card asks. Nil: not on this iPhone.
+    @ObservationIgnored private let health: (any HealthReading)?
+    @ObservationIgnored private let calendarEvents: (any CalendarReading)?
+    /// The places of a day's photos for the card; nil: from `library` and Immich (`PhotoDayPlaces`).
+    @ObservationIgnored private let dayPlaces: (any DayPlaceFinding)?
+    /// The last "Your day" card made, while an editor holds it: the lock clears it.
+    @ObservationIgnored private weak var yourDay: YourDayModel?
 
     init(
         vault: KeyVault,
@@ -192,9 +200,15 @@ final class AppModel {
         reloadWidgets: @escaping @MainActor () -> Void = { WidgetCenter.shared.reloadAllTimelines() },
         exportDirectory: URL = FileManager.default.temporaryDirectory,
         exportPause: @escaping @Sendable () async throws -> Void = {},
-        openPause: (@Sendable () async -> Void)? = nil
+        openPause: (@Sendable () async -> Void)? = nil,
+        health: (any HealthReading)? = HealthKitReader.available(),
+        calendarEvents: (any CalendarReading)? = EventKitReader(),
+        dayPlaces: (any DayPlaceFinding)? = nil
     ) {
         self.vault = vault
+        self.health = health
+        self.calendarEvents = calendarEvents
+        self.dayPlaces = dayPlaces
         self.exportDirectory = exportDirectory
         self.exportPause = exportPause
         self.openPause = openPause
@@ -455,6 +469,9 @@ final class AppModel {
         // The Markdown export: a running one stops, and every export file goes.
         export?.finished()
         ExportModel.sweep(in: exportDirectory)
+        // The "Your day" card: a running load stops and the day's data goes, also from an editor that still holds it.
+        yourDay?.clear()
+        yourDay = nil
         if screen == .journal { screen = .locked }
         // The N1 wait is over: give the background time back.
         lockHold?.end()
@@ -650,7 +667,32 @@ final class AppModel {
         EditorServices(
             library: library, immichSearch: media?.endpoint, immichLookup: media?.endpoint, placeNames: placeNames,
             placeSearch: placeSearch, location: location,
-            makeTodayPhotos: { [unowned self] day in self.makeTodayPhotosModel(day: day, purpose: .addToEntry) })
+            makeTodayPhotos: { [unowned self] day in self.makeTodayPhotosModel(day: day, purpose: .addToEntry) },
+            makeYourDay: { [unowned self] day in self.makeYourDay(day: day) })
+    }
+
+    // MARK: Your day
+
+    /// Settings › Journal › Your day. The card's "Show my day" and "Not now" set it too.
+    var yourDayChoice: YourDayChoice {
+        get {
+            access(keyPath: \.yourDayChoice)
+            return config.yourDay
+        }
+        set {
+            withMutation(keyPath: \.yourDayChoice) { config.yourDay = newValue }
+        }
+    }
+
+    /// The "Your day" card for an editor on journal day `day`. Nil while the journal is locked and when the card is
+    /// off. Making it asks and reads nothing; the lock clears the last one made.
+    func makeYourDay(day: String) -> YourDayModel? {
+        guard repository != nil, lock.state == .unlocked, config.yourDay != .off else { return nil }
+        let model = YourDayModel(
+            day: day, today: journalDay(), config: config, health: health, calendar: calendarEvents,
+            places: dayPlaces ?? PhotoDayPlaces(library: library, immich: media?.endpoint, placeNames: placeNames))
+        yourDay = model
+        return model
     }
 
     // MARK: Journal days
