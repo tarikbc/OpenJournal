@@ -30,18 +30,23 @@ struct FakeTranscriber: VoiceTranscribing {
             .filter { !$0.isEmpty }
     }
 
+    /// As the real one, a stop that comes while this runs wins: the stream is then already finished.
     func start(locale: Locale) async throws -> AsyncThrowingStream<VoiceEvent, Error> {
+        let ticket = listening.stops
         let (stream, events) = AsyncThrowingStream.makeStream(of: VoiceEvent.self)
-        let script = Task { [phrases, pause] in
-            for phrase in phrases {
-                try await Task.sleep(for: pause)
-                events.yield(.volatile(phrase))
-                try await Task.sleep(for: pause)
-                events.yield(.phrase(phrase))
+        let started = listening.begin(ticket: ticket, events: events) { [phrases, pause] in
+            let script = Task {
+                for phrase in phrases {
+                    try await Task.sleep(for: pause)
+                    events.yield(.volatile(phrase))
+                    try await Task.sleep(for: pause)
+                    events.yield(.phrase(phrase))
+                }
             }
+            events.onTermination = { _ in script.cancel() }
+            return script
         }
-        events.onTermination = { _ in script.cancel() }
-        listening.begin(events: events, script: script)
+        if !started { events.finish() }
         return stream
     }
 
@@ -62,21 +67,32 @@ private final class FakeListening: Sendable {
         }
     }
 
-    private let run = Mutex<Run?>(nil)
+    private let state = Mutex<(run: Run?, stops: Int)>((nil, 0))
 
+    /// The number of `end()` calls (stops).
+    var stops: Int { state.withLock { $0.stops } }
+
+    /// Starts the script and makes it the current run, unless a stop came since `ticket` (then false, and no script).
     /// A new run ends the one before it.
-    func begin(events: AsyncThrowingStream<VoiceEvent, Error>.Continuation, script: Task<Void, Error>) {
-        let previous = run.withLock { run in
-            defer { run = Run(events: events, script: script) }
-            return run
+    func begin(
+        ticket: Int, events: AsyncThrowingStream<VoiceEvent, Error>.Continuation,
+        script: @Sendable () -> Task<Void, Error>
+    ) -> Bool {
+        let (started, previous) = state.withLock { state -> (Bool, Run?) in
+            guard state.stops == ticket else { return (false, nil) }
+            let previous = state.run
+            state.run = Run(events: events, script: script())
+            return (true, previous)
         }
         previous?.end()
+        return started
     }
 
     func end() {
-        let current = run.withLock { run in
-            defer { run = nil }
-            return run
+        let current = state.withLock { state in
+            state.stops += 1
+            defer { state.run = nil }
+            return state.run
         }
         current?.end()
     }

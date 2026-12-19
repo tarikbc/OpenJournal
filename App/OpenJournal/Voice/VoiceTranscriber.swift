@@ -1,6 +1,7 @@
 import AVFoundation
 import Foundation
 import Speech
+import Synchronization
 
 /// What the voice panel hears while it listens.
 enum VoiceEvent: Sendable, Equatable {
@@ -13,7 +14,9 @@ enum VoiceEvent: Sendable, Equatable {
 }
 
 /// Speech to text. `start` listens and returns what it hears; `stop` ends listening, and the stream ends after the
-/// last finished phrase. A new `start` ends the run before it.
+/// last finished phrase (a stop waits for it a few seconds at most). A new `start` ends the run before it. A stop
+/// always wins: a `stop()` that comes while `start` still runs makes `start` return a stream that is already
+/// finished, and the microphone never turns on.
 protocol VoiceTranscribing: Sendable {
     func start(locale: Locale) async throws -> AsyncThrowingStream<VoiceEvent, Error>
     func stop() async
@@ -35,7 +38,12 @@ struct SpeechAnalyzerTranscriber: VoiceTranscribing {
     /// Volatile results while the words come, then one final result for each phrase.
     static let preset = SpeechTranscriber.Preset.progressiveTranscription
 
-    private let listening = SpeechListening()
+    private let listening: SpeechListening
+
+    /// `steps` are the system's; a test can hold or replace them.
+    init(steps: SpeechSteps = .system) {
+        listening = SpeechListening(steps: steps)
+    }
 
     func start(locale: Locale) async throws -> AsyncThrowingStream<VoiceEvent, Error> {
         try await listening.start(locale: locale)
@@ -45,18 +53,86 @@ struct SpeechAnalyzerTranscriber: VoiceTranscribing {
         await listening.stop()
     }
 
-    /// The languages `SpeechTranscriber` can transcribe on this iPhone (installed or downloadable).
+    /// The languages for the panel's menu: the installed ones, plus the iPhone's language when `SpeechTranscriber`
+    /// supports it (its model downloads on first use). No other downloadable languages.
     static func supportedLocales() async -> [Locale] {
-        await SpeechTranscriber.supportedLocales
+        let installed = await SpeechTranscriber.installedLocales
+        let iPhone = await SpeechTranscriber.supportedLocale(equivalentTo: iPhoneLanguage)
+        return menuLanguages(installed: installed, iPhone: iPhone)
     }
 
-    /// The iPhone's language when `SpeechTranscriber` supports it, else English (US). The iPhone's language is the
-    /// first of the user's preferred languages, not the app's own language (the app is in English only).
+    /// `installed`, then `iPhone` when it is not one of them.
+    static func menuLanguages(installed: [Locale], iPhone: Locale?) -> [Locale] {
+        guard let iPhone,
+            !installed.contains(where: { $0.identifier(.bcp47) == iPhone.identifier(.bcp47) })
+        else { return installed }
+        return installed + [iPhone]
+    }
+
+    /// The iPhone's language when `SpeechTranscriber` supports it, else English (US).
     static func defaultLocale() async -> Locale {
         let english = Locale(identifier: "en_US")
-        let iPhone = Locale.preferredLanguages.first.map { Locale(identifier: $0) } ?? Locale.current
-        if let supported = await SpeechTranscriber.supportedLocale(equivalentTo: iPhone) { return supported }
+        if let supported = await SpeechTranscriber.supportedLocale(equivalentTo: iPhoneLanguage) { return supported }
         return await SpeechTranscriber.supportedLocale(equivalentTo: english) ?? english
+    }
+
+    /// The first of the user's preferred languages, not the app's own language (the app is in English only).
+    private static var iPhoneLanguage: Locale {
+        Locale.preferredLanguages.first.map { Locale(identifier: $0) } ?? Locale.current
+    }
+}
+
+/// The parts of a start that ask the system, so a test can hold or replace them. `.system` is the real one.
+struct SpeechSteps: Sendable {
+    /// `SpeechTranscriber.isAvailable`.
+    var isAvailable: @Sendable () -> Bool
+    /// The supported locale for a language, nil when it has none (`SpeechTranscriber.supportedLocale(equivalentTo:)`).
+    var resolveLocale: @Sendable (Locale) async -> Locale?
+    /// Runs when a run begins its setup, before the model, the analyzer and the microphone: the only way to them. A
+    /// throw ends the run with that error. The real one does nothing.
+    var beforeSetUp: @Sendable () async throws -> Void
+
+    static let system = SpeechSteps(
+        isAvailable: { SpeechTranscriber.isAvailable },
+        resolveLocale: { await SpeechTranscriber.supportedLocale(equivalentTo: $0) },
+        beforeSetUp: {})
+}
+
+/// A wait with an end: a stop always returns.
+enum TimeLimit {
+    /// `work`'s answer when it ends within `limit`; false when the limit comes first. It never waits longer: a late
+    /// `work` goes on alone, and its answer is dropped.
+    static func finishes(within limit: Duration, _ work: @escaping @Sendable () async -> Bool) async -> Bool {
+        let answer = FirstAnswer()
+        return await withCheckedContinuation { continuation in
+            answer.wait(with: continuation)
+            let timer = Task {
+                try? await Task.sleep(for: limit)
+                answer.give(false)
+            }
+            Task {
+                let done = await work()
+                timer.cancel()
+                answer.give(done)
+            }
+        }
+    }
+
+    /// Resumes the waiting caller once, with the first answer.
+    private final class FirstAnswer: Sendable {
+        private let waiting = Mutex<CheckedContinuation<Bool, Never>?>(nil)
+
+        func wait(with continuation: CheckedContinuation<Bool, Never>) {
+            waiting.withLock { $0 = continuation }
+        }
+
+        func give(_ answer: Bool) {
+            let continuation = waiting.withLock { waiting in
+                defer { waiting = nil }
+                return waiting
+            }
+            continuation?.resume(returning: answer)
+        }
     }
 }
 
@@ -81,6 +157,8 @@ private actor SpeechListening {
     /// The parts of one run. Only the actor touches it.
     private final class Run {
         let id: Int
+        /// `stops` when the run's start began. Another value: a stop came since, and the run does no more.
+        let ticket: Int
         let events: AsyncThrowingStream<VoiceEvent, Error>.Continuation
         var setup: Task<Void, Never>?
         var analyzer: SpeechAnalyzer?
@@ -91,26 +169,42 @@ private actor SpeechListening {
         var engine: AVAudioEngine?
         var audioSessionActive = false
 
-        init(id: Int, events: AsyncThrowingStream<VoiceEvent, Error>.Continuation) {
+        init(id: Int, ticket: Int, events: AsyncThrowingStream<VoiceEvent, Error>.Continuation) {
             self.id = id
+            self.ticket = ticket
             self.events = events
         }
     }
 
+    private let steps: SpeechSteps
     private var run: Run?
     private var runCount = 0
+    /// The number of `stop()` calls. A start that sees it change while it waits gives up: a stop always wins.
+    private var stops = 0
+    /// The longest a stop waits for the analyzer's last phrases.
+    private static let stopLimit = Duration.seconds(3)
 
+    init(steps: SpeechSteps) {
+        self.steps = steps
+    }
+
+    /// A stop that comes while this waits wins: then it returns a stream that is already finished, and it never
+    /// turns on the microphone or the audio session.
     func start(locale: Locale) async throws -> AsyncThrowingStream<VoiceEvent, Error> {
-        guard SpeechTranscriber.isAvailable else { throw VoiceError.unavailable }
-        guard let supported = await SpeechTranscriber.supportedLocale(equivalentTo: locale) else {
-            throw VoiceError.unsupportedLanguage
+        let ticket = stops
+        guard steps.isAvailable() else { throw VoiceError.unavailable }
+        let supported = await steps.resolveLocale(locale)
+        guard stops == ticket else { return Self.finishedStream() }
+        guard let supported else { throw VoiceError.unsupportedLanguage }
+        // The run before ends first. No await between this loop and the new run: two runs never overlap.
+        while run != nil {
+            await end(nil)
+            guard stops == ticket else { return Self.finishedStream() }
         }
-        // No await between this loop and the new run: two runs never overlap.
-        while run != nil { await stop() }
         runCount += 1
         let id = runCount
         let (stream, events) = AsyncThrowingStream.makeStream(of: VoiceEvent.self)
-        let current = Run(id: id, events: events)
+        let current = Run(id: id, ticket: ticket, events: events)
         run = current
         // The listener stopped reading (for example its task was cancelled): stop the microphone too.
         events.onTermination = { [weak self] _ in
@@ -121,18 +215,27 @@ private actor SpeechListening {
     }
 
     func stop() async {
+        stops += 1
         await end(nil)
     }
 
-    /// The run `id` while it is the current one.
+    private static func finishedStream() -> AsyncThrowingStream<VoiceEvent, Error> {
+        let (stream, events) = AsyncThrowingStream.makeStream(of: VoiceEvent.self)
+        events.finish()
+        return stream
+    }
+
+    /// The run `id` while it is the current one and no stop came since its start.
     private func live(_ id: Int) -> Run? {
-        guard let run, run.id == id else { return nil }
+        guard let run, run.id == id, run.ticket == stops else { return nil }
         return run
     }
 
     /// Model, analyzer, then the microphone. After each wait the run may be stopped already: then it does no more.
     private func setUp(id: Int, locale: Locale) async {
         do {
+            try await steps.beforeSetUp()
+            guard live(id) != nil else { return }
             let transcriber = SpeechTranscriber(locale: locale, preset: SpeechAnalyzerTranscriber.preset)
             try await installModel(for: transcriber, id: id)
             guard live(id) != nil else { return }
@@ -224,26 +327,26 @@ private actor SpeechListening {
         current.audio?.finish()
         if current.audioSessionActive { Self.deactivateAudioSession() }
         // Finalize only a run that is reading audio without an error; else cancel, so nothing waits for audio that
-        // never comes. A finalize that fails (for example in a cancelled task) cancels too.
+        // never comes. The finalize and the last results get `stopLimit`; a finalize that fails (for example in a
+        // cancelled task) or takes longer cancels too, so a stop always returns.
         var finalized = false
         if let analyzer = current.analyzer {
             if current.analyzing, error == nil {
-                do {
-                    try await analyzer.finalizeAndFinishThroughEndOfInput()
-                    finalized = true
-                } catch {
-                    await analyzer.cancelAndFinishNow()
+                let results = waitForResults ? current.results : nil
+                finalized = await TimeLimit.finishes(within: Self.stopLimit) {
+                    do {
+                        try await analyzer.finalizeAndFinishThroughEndOfInput()
+                    } catch {
+                        return false
+                    }
+                    // The last finished phrases go out before the stream ends.
+                    await results?.value
+                    return true
                 }
-            } else {
-                await analyzer.cancelAndFinishNow()
             }
+            if !finalized { await analyzer.cancelAndFinishNow() }
         }
-        if finalized, waitForResults {
-            // The last finished phrases go out before the stream ends.
-            await current.results?.value
-        } else {
-            current.results?.cancel()
-        }
+        if !finalized { current.results?.cancel() }
         current.events.finish()
     }
 

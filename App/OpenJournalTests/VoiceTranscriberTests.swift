@@ -24,6 +24,67 @@ struct VoiceTranscriberTests {
         }
     }
 
+    /// A wait that goes on only when the test opens it.
+    private final class Gate: Sendable {
+        private let state = Mutex<(open: Bool, waiting: CheckedContinuation<Void, Never>?)>((false, nil))
+        var isWaiting: Bool { state.withLock { $0.waiting != nil } }
+
+        func wait() async {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                let goOn = state.withLock { state in
+                    if state.open { return true }
+                    state.waiting = continuation
+                    return false
+                }
+                if goOn { continuation.resume() }
+            }
+        }
+
+        func open() {
+            let waiting = state.withLock { state in
+                state.open = true
+                defer { state.waiting = nil }
+                return state.waiting
+            }
+            waiting?.resume()
+        }
+    }
+
+    private final class Counter: Sendable {
+        private let count = Mutex(0)
+        var value: Int { count.withLock { $0 } }
+        func increment() { count.withLock { $0 += 1 } }
+    }
+
+    /// Ends a run in the tests before the model, the analyzer and the microphone.
+    private struct SetUpStopped: Error {}
+
+    /// Real transcriber steps that never reach the system: the locale step waits for `gate`, and each run that
+    /// would set up the model, the analyzer and the microphone is counted and stopped there.
+    private static func steps(gate: Gate? = nil, setUps: Counter) -> SpeechSteps {
+        SpeechSteps(
+            isAvailable: { true },
+            resolveLocale: { locale in
+                await gate?.wait()
+                return locale
+            },
+            beforeSetUp: {
+                setUps.increment()
+                throw SetUpStopped()
+            })
+    }
+
+    /// Reads `stream` to its end: the events, and the error it ended with.
+    private func drain(_ stream: AsyncThrowingStream<VoiceEvent, Error>) async -> ([VoiceEvent], Error?) {
+        var events: [VoiceEvent] = []
+        do {
+            for try await event in stream { events.append(event) }
+            return (events, nil)
+        } catch {
+            return (events, error)
+        }
+    }
+
     /// Polls `condition` until it holds, for up to five seconds.
     private func eventually(_ condition: () -> Bool) async -> Bool {
         for _ in 0..<1000 {
@@ -78,6 +139,72 @@ struct VoiceTranscriberTests {
         #expect(FakeTranscriber.script(from: ["app", "-uitest-voice", "-uitest-memory"]) == [])
         // Spaces around a phrase and empty phrases are dropped.
         #expect(FakeTranscriber.script(from: ["app", "-uitest-voice", " One | |Two "]) == ["One", "Two"])
+    }
+
+    @Test func stopDuringStartWins() async throws {
+        // A lock while start still waits (here for the language): the stop wins.
+        let gate = Gate()
+        let setUps = Counter()
+        let transcriber = SpeechAnalyzerTranscriber(steps: Self.steps(gate: gate, setUps: setUps))
+        let starting = Task { try await transcriber.start(locale: Locale(identifier: "en_US")) }
+        #expect(await eventually { gate.isWaiting })
+
+        await transcriber.stop()
+        gate.open()
+        let (events, failure) = await drain(try await starting.value)
+
+        // The stream is already finished, with nothing in it, and no run went on to the microphone.
+        #expect(events.isEmpty)
+        #expect(failure == nil)
+        #expect(setUps.value == 0)
+    }
+
+    @Test func startAfterStopStillListens() async throws {
+        // A stop before a start does not block it: the run goes on to its setup.
+        let setUps = Counter()
+        let transcriber = SpeechAnalyzerTranscriber(steps: Self.steps(setUps: setUps))
+        await transcriber.stop()
+
+        let (events, failure) = await drain(try await transcriber.start(locale: Locale(identifier: "en_US")))
+        #expect(events.isEmpty)
+        #expect(failure is SetUpStopped)
+        #expect(setUps.value == 1)
+    }
+
+    @Test func stopTimeLimitGivesUp() async {
+        // A finalize that never ends: the stop gives up after its time limit (then it cancels the analyzer).
+        let gate = Gate()
+        let clock = ContinuousClock()
+        let began = clock.now
+        let inTime = await TimeLimit.finishes(within: .milliseconds(50)) {
+            await gate.wait()
+            return true
+        }
+        #expect(!inTime)
+        #expect(clock.now - began < .seconds(2))
+        gate.open()
+
+        // Work that ends in time gives its own answer.
+        #expect(await TimeLimit.finishes(within: .seconds(5)) { true })
+        #expect(await TimeLimit.finishes(within: .seconds(5)) { false } == false)
+    }
+
+    @Test func languageMenuIsInstalledPlusIPhone() {
+        let english = Locale(identifier: "en-US")
+        let portuguese = Locale(identifier: "pt-BR")
+        let german = Locale(identifier: "de-DE")
+        // The installed languages, then the iPhone's language when it is not installed yet (it downloads on first use).
+        #expect(
+            SpeechAnalyzerTranscriber.menuLanguages(installed: [english], iPhone: german).map(\.identifier)
+                == ["en-US", "de-DE"])
+        // Not twice, also when the two names are written differently.
+        let samePortuguese = Locale(identifier: "pt_BR")
+        #expect(
+            SpeechAnalyzerTranscriber.menuLanguages(installed: [english, portuguese], iPhone: samePortuguese)
+                .map(\.identifier) == ["en-US", "pt-BR"])
+        // The iPhone's language is not supported: the installed ones only.
+        #expect(
+            SpeechAnalyzerTranscriber.menuLanguages(installed: [english], iPhone: nil).map(\.identifier) == ["en-US"])
     }
 
     @Test func realTranscriberAsksForVolatileAndFinalResults() {
