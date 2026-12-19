@@ -65,11 +65,9 @@ struct PhotoPositionsTests {
             gates: ["2026-12-01": first, aid(4): second])
         let positions = PhotoPositions(source: source)
 
-        #expect(!positions.isReading)
         let load = Task { await positions.load(entries) }
         #expect(await eventually { source.dayCalls.count == 1 && source.idCalls.count == 1 })
         #expect(positions.state == .loading(done: 0, total: 3))
-        #expect(positions.isReading)
 
         // The day with two entries ends: two of three. Its points wait for the end (fewer than 20 entries).
         first.open()
@@ -79,7 +77,6 @@ struct PhotoPositionsTests {
         second.open()
         await load.value
         #expect(positions.state == .finished)
-        #expect(!positions.isReading)
         #expect(positions.positions == [aid(1): P, aid(2): Q, aid(4): R])
     }
 

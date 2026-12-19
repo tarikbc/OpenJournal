@@ -83,6 +83,39 @@ struct PlacesModelTests {
         #expect(model.immichLine == nil)
     }
 
+    /// The map's framing waits for this page's photo read, not for the store's state: the store may already hold
+    /// points (an entry read before) and be idle when the page opens, before the page's read starts.
+    @Test func photoReadIsPendingUntilThePageReadEnds() async throws {
+        let (journal, saved) = try await journal([
+            mapEntry("2026-12-01", photos: [1]),
+            mapEntry("2026-12-02", photos: [2]),
+        ])
+        defer { journal.cleanUp() }
+        let gate = TestGate()
+        let source = FakePositionSource(
+            assets: [asset(1, point: P), asset(2, on: "2026-12-02", point: praiaPoint)], gates: [aid(2): gate])
+        let positions = PhotoPositions(source: source)
+        // An entry was read before: its point is in the store, which is idle now.
+        await positions.load(saved.filter { $0.day == "2026-12-01" })
+        #expect(positions.positions.count == 1)
+
+        let model = PlacesModel(repository: journal.repository, positions: positions)
+        #expect(model.isReadingPhotos)
+        let appear = Task { await model.appear() }
+        #expect(await eventually { source.idCalls.contains(aid(2)) })
+        #expect(model.isReadingPhotos)
+        gate.open()
+        await appear.value
+        #expect(!model.isReadingPhotos)
+        #expect(positions.positions.count == 2)
+
+        // No Immich: the read ends at once.
+        let offline = PlacesModel(repository: journal.repository, positions: PhotoPositions(source: nil))
+        #expect(offline.isReadingPhotos)
+        await offline.appear()
+        #expect(!offline.isReadingPhotos)
+    }
+
     @Test func offlineShowsEntryPlaces() async throws {
         let (journal, saved) = try await journal([
             mapEntry("2026-12-01", places: [casa]),
@@ -270,6 +303,15 @@ struct PlacesModelTests {
         moved.userMoved()
         let atEnd = moved.shouldFrame(hasFocus: false, kinds: [.photo, .photo], isReading: false)
         #expect(first && !atEnd)
+
+        // No pin shows when the read ends (a year chip, deleted entries): no frame then, and none later.
+        var empty = PlacesFraming()
+        let emptySteps = [
+            empty.shouldFrame(hasFocus: false, kinds: [.photo], isReading: true),
+            empty.shouldFrame(hasFocus: false, kinds: [], isReading: false),
+            empty.shouldFrame(hasFocus: false, kinds: [.photo], isReading: false),
+        ]
+        #expect(emptySteps == [true, false, false])
 
         // Photo pins and no read running: one frame only.
         var done = PlacesFraming()

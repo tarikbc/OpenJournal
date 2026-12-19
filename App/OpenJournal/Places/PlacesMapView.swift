@@ -30,11 +30,12 @@ struct PlacesFraming {
         case .firstPhotos:
             guard !isReading else { return false }
             step = .done
-            return true
+            // No pin shows now (a year chip, deleted entries): nothing to frame.
+            return !kinds().isEmpty
         }
     }
 
-    /// The user moved the map: it never moves by itself again.
+    /// The user moved the map or tapped a pin: it never moves by itself again.
     mutating func userMoved() {
         step = .done
     }
@@ -134,6 +135,7 @@ struct PlacesMapView: UIViewRepresentable {
             MKMarkerAnnotationView.self,
             forAnnotationViewWithReuseIdentifier: MKMapViewDefaultClusterAnnotationViewReuseIdentifier)
         map.accessibilityIdentifier = "placesMap"
+        context.coordinator.watchGestures(of: map)
         map.didLayout = { [weak map, coordinator = context.coordinator] in
             guard let map else { return }
             coordinator.frameIfNeeded(map)
@@ -177,7 +179,7 @@ struct PlacesMapView: UIViewRepresentable {
     }
 
     @MainActor
-    final class Coordinator: NSObject, MKMapViewDelegate {
+    final class Coordinator: NSObject, MKMapViewDelegate, UIGestureRecognizerDelegate {
         var select: ([UUID]) -> Void
         var focus: GeoPoint?
         var isReading = false
@@ -211,15 +213,33 @@ struct PlacesMapView: UIViewRepresentable {
             }
         }
 
-        /// A pan or a zoom by the user: the map never frames itself again.
-        func mapView(_ mapView: MKMapView, regionWillChangeAnimated animated: Bool) {
-            if Self.isMovedByUser(mapView) { framing.userMoved() }
+        /// Adds recognizers of its own for a pan, a pinch, a rotation and a double tap, next to MapKit's (which run as
+        /// before): when one begins, the user moved the map, and it never frames itself again.
+        func watchGestures(of map: MKMapView) {
+            let doubleTap = UITapGestureRecognizer(target: self, action: #selector(userGesture(_:)))
+            doubleTap.numberOfTapsRequired = 2
+            let recognizers: [UIGestureRecognizer] = [
+                UIPanGestureRecognizer(target: self, action: #selector(userGesture(_:))),
+                UIPinchGestureRecognizer(target: self, action: #selector(userGesture(_:))),
+                UIRotationGestureRecognizer(target: self, action: #selector(userGesture(_:))), doubleTap,
+            ]
+            for recognizer in recognizers {
+                recognizer.delegate = self
+                recognizer.cancelsTouchesInView = false
+                recognizer.delaysTouchesEnded = false
+                map.addGestureRecognizer(recognizer)
+            }
         }
 
-        /// A gesture of the map (pan, pinch, rotate, double tap) is running or has just ended.
-        static func isMovedByUser(_ map: MKMapView) -> Bool {
-            let recognizers = (map.gestureRecognizers ?? []) + map.subviews.flatMap { $0.gestureRecognizers ?? [] }
-            return recognizers.contains { [.began, .changed, .ended].contains($0.state) }
+        @objc private func userGesture(_ recognizer: UIGestureRecognizer) {
+            if recognizer.state == .began || recognizer.state == .ended { framing.userMoved() }
+        }
+
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+        ) -> Bool {
+            true
         }
 
         func mapView(_ mapView: MKMapView, viewFor annotation: any MKAnnotation) -> MKAnnotationView? {
@@ -264,6 +284,8 @@ struct PlacesMapView: UIViewRepresentable {
             }
             let pins = members.compactMap { ($0 as? EntryPinAnnotation)?.pin }
             mapView.deselectAnnotation(annotation, animated: false)
+            // The user chose a pin: the map behind its sheet stays where it is.
+            framing.userMoved()
             guard !pins.isEmpty else { return }
             select(PlacesMapView.entryIDs(of: pins))
         }
