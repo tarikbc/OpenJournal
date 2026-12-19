@@ -288,9 +288,8 @@ Its [README](Tools/openjournal-migrate/README.md) has the full procedure and its
   the names of the paired devices, and hashes of their tokens and of invite codes. The server can
   see how many entries there are, their sizes and when they change, but not what they say.
 - **On your iPhone:** the journal key in the Keychain (Face ID, this device only), the encrypted
-  entries, a cache of Immich thumbnails, and a small file for the bedtime check that says which of
-  yesterday, today and tomorrow have an entry (no text, no times). Decrypted entries, the search
-  index and map pictures are kept in memory only, and the lock drops them.
+  entries, and a cache of Immich thumbnails. Decrypted entries, the search index and map pictures
+  are kept in memory only, and the lock drops them.
 - **To Immich:** day searches, checksum searches for photos still on the iPhone, and requests for
   thumbnails, previews and photo locations. All of them only read.
 - **To Apple Maps:** the words of a place search, the points that need a place name or a map
