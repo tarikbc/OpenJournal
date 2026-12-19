@@ -97,7 +97,7 @@ import Testing
     @Test func policy() {
         let c = MoodCheckIn(valence: .neutral)
         #expect(!MoodBackfill.needsReview(MoodSuggestion(checkIn: c, confidence: .high)))
-        #expect(MoodBackfill.needsReview(MoodSuggestion(checkIn: c, confidence: .medium)))
+        #expect(!MoodBackfill.needsReview(MoodSuggestion(checkIn: c, confidence: .medium)))
         #expect(MoodBackfill.needsReview(MoodSuggestion(checkIn: c, confidence: .low)))
     }
 }

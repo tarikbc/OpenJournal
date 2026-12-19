@@ -7,15 +7,15 @@ import OpenJournalCore
 ///
 /// A run reads the shown entries at `start()`: the candidates are the entries with no mood, not conflict copies, with
 /// text worth reading, newest journal day first (`MoodBackfill.candidates`). For each one: an entry open in the editor
-/// is skipped; the model reads its text (`MoodSuggestionText`); a sure answer (high confidence) is saved at once, the
-/// others go to the review list (Accept, Change, Skip). Every save is `JournalRepository.replace(_:with:)` over the
+/// is skipped; the model reads its text (`MoodSuggestionText`); a sure answer (high or medium confidence) is saved at once, the
+/// low ones go to the review list (Accept, Change, Skip). Every save is `JournalRepository.replace(_:with:)` over the
 /// entry as listed, with the mood extra and nothing else added: an entry changed since the list (here or on another
 /// device), deleted, unreadable or open in the editor is skipped, never overwritten. A model error (guardrail, language,
 /// context window, any other) skips its entry and the run goes on; the error is never kept, logged or shown, because it
 /// can hold the entry's text. The progress counts every candidate. After every wait the run checks that it is still the
 /// current one (a Stop, the lock or a new Start ends it): nothing more is asked, listed or saved after that.
 ///
-/// The sure answers the run saved go to the "Saved automatically" list (`autoSaved`): each holds the entry as the run
+/// The answers the run saved go to the "Saved automatically" list (`autoSaved`): each holds the entry as the run
 /// saved it. Keep takes the row away; Change stores the mood sheet's check-in in place of the run's mood extra; Undo
 /// takes away that mood extra and nothing else. Both build on the entry as the run saved it, through
 /// `JournalRepository.replace(_:with:)`: an entry changed since, deleted or open in the editor is never written, and its
@@ -559,7 +559,7 @@ final class MoodSuggestionRun {
 enum MoodSuggestionsCopy {
     static let title = "Suggest moods"
     static let intro =
-        "OpenJournal reads entries with no mood on this iPhone and suggests one. Sure ones are saved; you check the others. Nothing leaves this iPhone."
+        "OpenJournal reads entries with no mood on this iPhone and suggests one. Most are saved; you check the unclear ones. Nothing leaves this iPhone."
     static let changedSince = "Changed since. Skipped."
     /// The reading sheet (and a row of the saved list) when the entry changed after the suggestion.
     static let changedAfter = "This entry changed after the suggestion."

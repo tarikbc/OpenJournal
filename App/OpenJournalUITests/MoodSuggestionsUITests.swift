@@ -2,7 +2,7 @@ import XCTest
 
 /// "Suggest moods" on the demo journal with the fake mood model (`-uitest-mood-ai`, never Apple Intelligence), a fixed
 /// clock (Saturday, 19 December 2026, 22:30) and British English. `-uitest-mood-journal` adds two demo entries without
-/// a mood: "Morning gym" (the fake is sure: Happy · Fitness) and "Long week" (to check: Drained · Work). The demo
+/// a mood: "Morning gym" (the fake is sure: Happy · Fitness) and "Long week" (low confidence, to check: Drained · Work). The demo
 /// journal's other six entries without a mood get Calm, to check. `testSheetAndDoneLine` writes on an empty journal.
 final class MoodSuggestionsUITests: XCTestCase {
     private static var evening: Date {
@@ -89,7 +89,7 @@ final class MoodSuggestionsUITests: XCTestCase {
         let app = launch()
         openFromStats(app)
         let intro =
-            "OpenJournal reads entries with no mood on this iPhone and suggests one. Sure ones are saved; you check the others. Nothing leaves this iPhone."
+            "OpenJournal reads entries with no mood on this iPhone and suggests one. Most are saved; you check the unclear ones. Nothing leaves this iPhone."
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label == %@", intro)).firstMatch.exists)
         app.buttons["suggestMoodsStart"].tap()
         waitForSummary(app, "1 saved · 7 to check · 0 skipped")

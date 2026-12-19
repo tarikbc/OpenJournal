@@ -80,9 +80,9 @@ public enum MoodBackfill {
         }.map(\.element)
     }
 
-    /// Medium and low confidence go to the review list; high is saved at once.
+    /// Only low confidence goes to the review list; high and medium are saved at once.
     public static func needsReview(_ suggestion: MoodSuggestion) -> Bool {
-        suggestion.confidence != .high
+        suggestion.confidence == .low
     }
 
     /// The entry with the suggestion's `mood` extra appended and nothing else changed; nil when the entry already has

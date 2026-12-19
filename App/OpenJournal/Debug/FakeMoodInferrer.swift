@@ -3,7 +3,7 @@ import Foundation
 import OpenJournalCore
 
 /// Mood suggestions for UI tests: no model, fixed answers by a keyword in the text (any case). "gym": Happy · Fitness,
-/// Pleasant, high. "tired": Drained · Work, Slightly Unpleasant, medium. Anything else: Calm, Neutral, low.
+/// Pleasant, high. "tired": Drained · Work, Slightly Unpleasant, low. "pizza": Calm, Neutral, medium (saved at once). Anything else: Calm, Neutral, low.
 ///
 /// The launch argument "-uitest-mood-ai" selects it; "-uitest-mood-ai-off" selects it with Apple Intelligence off
 /// (`.notEnabled`), and then it suggests nothing; "-uitest-mood-ai-slow" selects it with each answer after a second
@@ -46,7 +46,10 @@ struct FakeMoodInferrer: MoodInferring {
         if text.localizedCaseInsensitiveContains("tired") {
             return MoodSuggestion(
                 checkIn: MoodCheckIn(valence: .slightlyUnpleasant, labels: [.drained], associations: [.work]),
-                confidence: .medium)
+                confidence: .low)
+        }
+        if text.localizedCaseInsensitiveContains("pizza") {
+            return MoodSuggestion(checkIn: MoodCheckIn(valence: .neutral, labels: [.calm]), confidence: .medium)
         }
         return MoodSuggestion(checkIn: MoodCheckIn(valence: .neutral, labels: [.calm]), confidence: .low)
     }

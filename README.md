@@ -106,7 +106,7 @@ copy of every photo inside the journal. OpenJournal does neither.
 - A **Stats** page: entries and journaled days, streaks, a 12-month heat map, days by month and by
   weekday, when you usually write, words, photos and videos, places, moods, and "On this day"
 - Entries imported from Apple Journal keep their mood, music, workout and activity details
-- Mood suggestions from Apple's on-device model: for past entries (sure ones saved, the others for
+- Mood suggestions from Apple's on-device model: for past entries (most saved, the unclear ones for
   you to check) and while you write
 - On Sundays the calendar shows the week in review and starts a review entry with the week's facts
 
@@ -345,8 +345,8 @@ Its [README](Tools/openjournal-migrate/README.md) has the full procedure and its
   not stored anywhere else or logged.
 - **Mood suggestions:** entry text is read only by Apple's on-device model on this iPhone; nothing
   is sent anywhere to suggest a mood. While you write, the model also reads the day's stress level
-  from the Your day card, when it has one; "Suggest moods" does not. "Suggest moods" saves the sure
-  suggestions into their entries without a tap, and lists the others for you to check; tap a row to
+  from the Your day card, when it has one; "Suggest moods" does not. "Suggest moods" saves most
+  suggestions into their entries without a tap, and lists the unclear ones for you to check; tap a row to
   read its entry first. Under "Saved automatically" it lists the moods it saved by itself, to Keep,
   Change or Undo (Undo takes away only that mood). A suggestion that is saved goes into the entry,
   encrypted like the rest. Moods saved by "Suggest moods" or by

@@ -19,8 +19,8 @@ struct MoodSuggestionRunTests {
         let description: String
     }
 
-    /// Answers by keyword, as the app's fake: "gym" Happy · Fitness (high), "tired" Drained · Work (medium), anything
-    /// else Calm (low); "error" throws. It records every text it reads, and can hold the call for a keyword until it is
+    /// Answers by keyword, as the app's fake: "gym" Happy · Fitness (high), "tired" Drained · Work (low), "pizza" Calm
+    /// (medium), anything else Calm (low); "error" throws. It records every text it reads, and can hold the call for a keyword until it is
     /// released. A held call answers after the release also when the run stopped meanwhile (as a model that does not
     /// stop at once).
     private final class TestInferrer: MoodInferring {
@@ -73,7 +73,10 @@ struct MoodSuggestionRunTests {
             if text.contains("error") { throw ModelError(description: text) }
             if text.contains("gym") { return MoodSuggestion(checkIn: MoodSuggestionRunTests.happy, confidence: .high) }
             if text.contains("tired") {
-                return MoodSuggestion(checkIn: MoodSuggestionRunTests.drained, confidence: .medium)
+                return MoodSuggestion(checkIn: MoodSuggestionRunTests.drained, confidence: .low)
+            }
+            if text.contains("pizza") {
+                return MoodSuggestion(checkIn: MoodSuggestionRunTests.calm, confidence: .medium)
             }
             return MoodSuggestion(checkIn: MoodSuggestionRunTests.calm, confidence: .low)
         }
@@ -143,6 +146,11 @@ struct MoodSuggestionRunTests {
         entry(
             "2026-12-16", title: EntryDay.defaultTitle(for: "2026-12-16"),
             body: "A slow walk by the river with nothing much to think about at all.")
+    }
+
+    /// "pizza": a medium answer, saved at once like a high one.
+    private var pizza: Entry {
+        entry("2026-12-10", title: "Friday", body: "A pizza on the sofa with a film and nobody else around at home.")
     }
 
     /// Has a mood already: never read.
@@ -221,10 +229,10 @@ struct MoodSuggestionRunTests {
 
     // MARK: The run
 
-    /// Plan calls 2 and 3: the run reads the entries with no mood and enough text, newest day first; a sure answer is
-    /// saved as the mood extra over the entry as listed (nothing else changes); medium and low go to the review list.
+    /// Plan calls 2 and 3: the run reads the entries with no mood and enough text, newest day first; a high or medium
+    /// answer is saved as the mood extra over the entry as listed (nothing else changes); only low goes to the review list.
     @Test func confidentSavedOthersToReview() async throws {
-        let (journal, saved) = try await journal([gym, tired, calm, withMood, short])
+        let (journal, saved) = try await journal([gym, tired, calm, withMood, short, pizza])
         defer { journal.cleanUp() }
         let inferrer = TestInferrer()
         let awake = Awake()
@@ -233,17 +241,17 @@ struct MoodSuggestionRunTests {
         run.pageAppeared()
 
         run.start()
-        #expect(run.state == .running(done: 0, total: 3))
+        #expect(run.state == .running(done: 0, total: 4))
         #expect(awake.isOn)
         await run.runTask?.value
-        #expect(run.state == .finished(saved: 1, review: 2, skipped: 0))
+        #expect(run.state == .finished(saved: 2, review: 2, skipped: 0))
         #expect(!awake.isOn)
         #expect(run.queue.isEmpty)
 
         // Entries with a mood or too little text never go to the model; a default title is not read.
-        #expect(inferrer.texts.count == 3)
+        #expect(inferrer.texts.count == 4)
         #expect(inferrer.texts.first?.hasPrefix("Morning\n\nWent to the gym") == true)
-        #expect(inferrer.texts.last?.hasPrefix("A slow walk") == true)
+        #expect(inferrer.texts.last?.hasPrefix("Friday\n\nA pizza on the sofa") == true)
 
         // The sure one: exactly the mood extra, nothing else changed.
         let gymStored = try #require(stored(saved[0].id, in: journal))
@@ -256,12 +264,19 @@ struct MoodSuggestionRunTests {
         // The others: listed as they were, newest day first, not saved.
         #expect(run.review.map(\.id) == [saved[1].id, saved[2].id])
         #expect(run.review.map(\.shown) == [saved[1], saved[2]])
-        #expect(run.review.map(\.suggestion.confidence) == [.medium, .low])
+        #expect(run.review.map(\.suggestion.confidence) == [.low, .low])
         #expect(run.review.map(\.suggestion.checkIn) == [Self.drained, Self.calm])
         #expect(run.review.map(\.day) == ["2026-12-17", "2026-12-16"])
         #expect(run.review.map(\.title) == ["Long week", nil])
         #expect(stored(saved[1].id, in: journal) == saved[1])
         #expect(stored(saved[2].id, in: journal) == saved[2])
+
+        // A medium answer is saved like a high one and not listed.
+        let pizzaStored = try #require(stored(saved[5].id, in: journal))
+        #expect(pizzaStored.extras == [Extra(kind: "mood", text: Self.calm.extra.text)])
+        #expect(run.autoSaved.map(\.id).contains(saved[5].id))
+        #expect(!run.review.map(\.id).contains(saved[5].id))
+        #expect(run.autoSaved.count == 2)
     }
 
     /// Review focus 1: an entry edited between the list and the save is never overwritten. In the run the sure answer
@@ -1153,7 +1168,7 @@ struct MoodSuggestionRunTests {
     @Test func suggestionsCopy() {
         #expect(
             MoodSuggestionsCopy.intro
-                == "OpenJournal reads entries with no mood on this iPhone and suggests one. Sure ones are saved; you check the others. Nothing leaves this iPhone."
+                == "OpenJournal reads entries with no mood on this iPhone and suggests one. Most are saved; you check the unclear ones. Nothing leaves this iPhone."
         )
         #expect(MoodSuggestionsCopy.reading(done: 3, total: 10) == "Reading 3 of 10…")
         #expect(MoodSuggestionsCopy.summary(saved: 4, review: 2, skipped: 1) == "4 saved · 2 to check · 1 skipped")
