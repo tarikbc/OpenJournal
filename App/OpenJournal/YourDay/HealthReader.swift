@@ -172,10 +172,11 @@ struct HealthKitReader: HealthReading {
         return byDate.last { $0.kind == .dailyMood } ?? byDate.last { $0.kind == .momentaryEmotion }
     }
 
-    /// A sample as a check-in: the valence step of its value, and the words this app knows, in order.
+    /// A sample as a check-in: Apple's classification of its valence (as the Health app shows it; its raw values are
+    /// the steps, 1 to 7), and the words this app knows, in order.
     static func checkIn(_ sample: HKStateOfMind) -> MoodCheckIn {
         MoodCheckIn(
-            valence: MoodValence(value: sample.valence),
+            valence: MoodValence(rawValue: sample.valenceClassification.rawValue) ?? MoodValence(value: sample.valence),
             labels: sample.labels.compactMap { MoodLabel(healthKit: $0) },
             associations: sample.associations.compactMap { MoodAssociation(healthKit: $0) })
     }
