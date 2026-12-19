@@ -21,7 +21,8 @@ enum YourDayNote: Sendable, Equatable {
 ///
 /// What it reads lives in memory only: nothing is logged, stored, sent or written to UserDefaults (only the two flags
 /// `AppConfig.yourDay` and `AppConfig.yourDayExpanded`). The card never changes the draft: the editor adds only what
-/// the user taps. The app keeps the last card it made, and the lock calls `clear()`, also while a view still holds it.
+/// the user taps. The app keeps the last card it made: the editor's closing and the lock call `clear()`, also while a
+/// view still holds it.
 @MainActor @Observable
 final class YourDayModel: Identifiable {
     enum Phase: Equatable {

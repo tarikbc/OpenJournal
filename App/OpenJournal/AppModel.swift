@@ -167,7 +167,7 @@ final class AppModel {
     @ObservationIgnored private let calendarEvents: (any CalendarReading)?
     /// The places of a day's photos for the card; nil: from `library` and Immich (`PhotoDayPlaces`).
     @ObservationIgnored private let dayPlaces: (any DayPlaceFinding)?
-    /// The last "Your day" card made, while an editor holds it: the lock clears it.
+    /// The last "Your day" card made, while an editor holds it: its editor's closing and the lock clear it.
     @ObservationIgnored private weak var yourDay: YourDayModel?
 
     init(
@@ -640,11 +640,14 @@ final class AppModel {
         return task
     }
 
-    /// The editor's sheet was dismissed (not a viewer or sheet over it). A pending-link run that left its entry alone
-    /// runs again now.
+    /// The editor's sheet was dismissed (not a viewer or sheet over it). Its "Your day" card is cleared: a load that
+    /// still runs stores nothing. A pending-link run that left its entry alone runs again now.
     func editorClosed(_ draft: any OpenEditorDraft) {
         guard openDraft === draft else { return }
         openDraft = nil
+        // One editor is open at a time, and it makes its card when it shows: the last card made is this editor's.
+        yourDay?.clear()
+        yourDay = nil
         if resolveAfterEditorCloses {
             resolveAfterEditorCloses = false
             resolvePending()

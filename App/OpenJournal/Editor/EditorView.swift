@@ -52,7 +52,8 @@ struct EditorView: View {
     @State private var libraryProblem: LibraryAddResult?
     @State private var viewer: ViewerTarget?
     /// The "Your day" card's model, made once for this editor (`showYourDay`): nil when the card is off, the journal
-    /// is locked, or after "Not now". The view holds it; the app keeps only a weak link to clear it at the lock.
+    /// is locked, or after "Not now". The view holds it; the app keeps only a weak link to clear it when the sheet
+    /// closes (`AppModel.editorClosed`) and at the lock.
     @State private var yourDay: YourDayModel?
     @State private var madeYourDay = false
     @FocusState private var focus: Field?

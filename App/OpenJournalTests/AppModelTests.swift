@@ -715,6 +715,40 @@ struct AppModelTests {
         #expect(model.makeYourDay(day: "2026-12-19") == nil)
     }
 
+    /// The editor's sheet closes: its card is cleared at once (a load that still runs stores nothing), not only at the
+    /// lock. A late dismissal of another editor leaves the open editor's card alone.
+    @Test func editorCloseClearsItsYourDay() async throws {
+        var rig = try Rig()
+        rig.config.yourDay = .on
+        let model = rig.model(health: DemoHealth(), calendarEvents: DemoCalendar(), dayPlaces: DemoDayPlaces())
+        await model.unlock()
+        await model.syncTask?.value
+        let repository = try #require(model.repository)
+        let editor = try #require(model.openEditor(entry: nil))
+        let card = try #require(model.makeYourDay(day: model.journalDay()))
+        await card.load()
+        #expect(card.phase == .ready)
+        #expect(!card.items.isEmpty)
+
+        model.editorClosed(EditorDraft(repository: repository, entry: nil))
+        #expect(card.phase == .ready)
+        #expect(!card.items.isEmpty)
+
+        model.editorClosed(editor)
+        #expect(card.phase == .cleared)
+        #expect(card.items.isEmpty && card.places.isEmpty && card.prompts.isEmpty && card.notes.isEmpty)
+
+        // The next editor's card: its load runs when the sheet closes, and ends with nothing stored.
+        let next = try #require(model.openEditor(entry: nil))
+        let running = try #require(model.makeYourDay(day: model.journalDay()))
+        let load = Task { await running.load() }
+        await Task.yield()
+        model.editorClosed(next)
+        await load.value
+        #expect(running.phase == .cleared)
+        #expect(running.items.isEmpty && running.places.isEmpty && running.prompts.isEmpty)
+    }
+
     /// Settings' switch: off makes no card.
     @Test func offChoiceMakesNoCard() async throws {
         let rig = try Rig()
