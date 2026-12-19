@@ -50,6 +50,11 @@ final class PlacesModel {
         JournalMap.pins(for: repository.entries, positions: positions.positions, year: year)
     }
 
+    /// The store reads photo places now. Changes only when a read starts or ends (not with its progress).
+    var isReadingPhotos: Bool {
+        positions.isReading
+    }
+
     /// "Finding photo places… 120 of 300" while the store reads; nil otherwise.
     var progressLine: String? {
         guard case .loading(let done, let total) = positions.state else { return nil }

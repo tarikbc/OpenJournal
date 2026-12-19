@@ -235,6 +235,51 @@ struct PlacesModelTests {
         #expect(ids == [e1, e2])
     }
 
+    /// The map frames itself once: on the focus, or on the pins when one is an entry's place. With photo pins only
+    /// (no entry has a place), the first frame is on the first photo pins, and the map frames again on every pin when
+    /// the photo read ends, unless the user moved the map before.
+    @Test func framingWaitsForPhotoPlaces() {
+        // A focus or a place pin: framed at once, never again.
+        var focused = PlacesFraming()
+        let focusSteps = [
+            focused.shouldFrame(hasFocus: true, kinds: [], isReading: true),
+            focused.shouldFrame(hasFocus: true, kinds: [.place], isReading: false),
+        ]
+        #expect(focusSteps == [true, false])
+        var places = PlacesFraming()
+        let placeSteps = [
+            places.shouldFrame(hasFocus: false, kinds: [], isReading: true),
+            places.shouldFrame(hasFocus: false, kinds: [.photo, .place], isReading: true),
+            places.shouldFrame(hasFocus: false, kinds: [.photo, .place, .photo], isReading: false),
+        ]
+        #expect(placeSteps == [false, true, false])
+
+        // Photo pins only: framed on the first ones, then once more at the end of the read.
+        var photos = PlacesFraming()
+        let photoSteps = [
+            photos.shouldFrame(hasFocus: false, kinds: [.photo], isReading: true),
+            photos.shouldFrame(hasFocus: false, kinds: [.photo, .photo], isReading: true),
+            photos.shouldFrame(hasFocus: false, kinds: [.photo, .photo, .photo], isReading: false),
+            photos.shouldFrame(hasFocus: false, kinds: [.photo, .photo, .photo], isReading: false),
+        ]
+        #expect(photoSteps == [true, false, true, false])
+
+        // The user moved the map: the end of the read does not move it.
+        var moved = PlacesFraming()
+        let first = moved.shouldFrame(hasFocus: false, kinds: [.photo], isReading: true)
+        moved.userMoved()
+        let atEnd = moved.shouldFrame(hasFocus: false, kinds: [.photo, .photo], isReading: false)
+        #expect(first && !atEnd)
+
+        // Photo pins and no read running: one frame only.
+        var done = PlacesFraming()
+        let doneSteps = [
+            done.shouldFrame(hasFocus: false, kinds: [.photo], isReading: false),
+            done.shouldFrame(hasFocus: false, kinds: [.photo, .photo], isReading: false),
+        ]
+        #expect(doneSteps == [true, false])
+    }
+
     /// VoiceOver: a group of pins says how many places and photo locations it holds, and pins and groups say what a
     /// tap does.
     @Test func groupLabels() {

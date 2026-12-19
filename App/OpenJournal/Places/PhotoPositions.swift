@@ -46,7 +46,15 @@ final class PhotoPositions {
     /// A day with fewer ids to read reads them one by one instead of running the day search.
     nonisolated static let minimumIdsForDaySearch = 3
 
-    private(set) var state: State = .idle
+    private(set) var state: State = .idle {
+        didSet {
+            let reading = if case .loading = state { true } else { false }
+            if reading != isReading { isReading = reading }
+        }
+    }
+    /// A load is reading (`state` is `.loading`). It changes only when a read starts or ends, so a view that reads it
+    /// is not drawn again for each step of the progress.
+    private(set) var isReading = false
     /// The point of each Immich asset id that has one.
     private(set) var positions: [String: GeoPoint] = [:]
 
