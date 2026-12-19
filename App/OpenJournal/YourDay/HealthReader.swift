@@ -10,6 +10,12 @@ enum MovementMetric: Sendable {
     case steps, exerciseMinutes, daylightMinutes
 }
 
+/// The samples the stress estimate reads one by one: HRV (SDNN) in ms, the wrist temperature during sleep in °C, and
+/// the breathing rate per minute.
+enum SampleMetric: Sendable {
+    case hrv, wristTemperature, breathing
+}
+
 /// What the "Your day" card reads from Apple Health. Read only (the mood check-in writes through `MoodHealthWriting`),
 /// and nothing read here is stored, logged or sent anywhere.
 protocol HealthReading: Sendable {
@@ -35,6 +41,9 @@ protocol HealthReading: Sendable {
     /// The State of Mind of the samples that start in `interval`: the last daily mood, else the last momentary
     /// emotion; nil when there is none.
     func stateOfMind(in interval: DateInterval) async throws -> MoodCheckIn?
+    /// The samples of `metric` that overlap `interval`, each with its start, by start: HRV in ms, wrist temperature in
+    /// °C, breathing rate per minute.
+    func samples(_ metric: SampleMetric, in interval: DateInterval) async throws -> [(date: Date, value: Double)]
 }
 
 /// Whether OpenJournal may write State of Mind to Apple Health.
@@ -71,13 +80,15 @@ struct HealthKitReader: HealthReading {
     var isAvailable: Bool { HKHealthStore.isHealthDataAvailable() }
 
     /// Everything the card reads. The card's request shares (writes) nothing; `requestWrite()` asks only to write State
-    /// of Mind (`writeShareTypes`). A workout's distance needs the distance types too.
+    /// of Mind (`writeShareTypes`). A workout's distance needs the distance types too; the stress estimate needs the
+    /// wrist temperature during sleep and the breathing rate.
     static var readTypes: Set<HKObjectType> {
         [
             HKCategoryType(.sleepAnalysis), HKQuantityType(.heartRateVariabilitySDNN),
             HKQuantityType(.restingHeartRate), HKQuantityType(.stepCount), HKQuantityType(.appleExerciseTime),
             HKQuantityType(.timeInDaylight), HKObjectType.workoutType(), HKQuantityType(.distanceWalkingRunning),
             HKQuantityType(.distanceCycling), HKQuantityType(.distanceSwimming), HKSampleType.stateOfMindType(),
+            HKQuantityType(.appleSleepingWristTemperature), HKQuantityType(.respiratoryRate),
         ]
     }
 
@@ -166,6 +177,16 @@ struct HealthKitReader: HealthReading {
         return Self.dayMood(try await descriptor.result(for: store)).map(Self.checkIn)
     }
 
+    func samples(_ metric: SampleMetric, in interval: DateInterval) async throws -> [(date: Date, value: Double)] {
+        let (type, unit) = Self.quantity(metric)
+        let descriptor = HKSampleQueryDescriptor(
+            predicates: [.quantitySample(type: type, predicate: Self.overlapping(interval))],
+            sortDescriptors: [SortDescriptor(\.startDate)])
+        return try await descriptor.result(for: store).map {
+            (date: $0.startDate, value: $0.quantity.doubleValue(for: unit))
+        }
+    }
+
     /// The day's mood: the last daily mood, else the last momentary emotion (by date). Nil without either.
     static func dayMood(_ samples: [HKStateOfMind]) -> HKStateOfMind? {
         let byDate = samples.sorted { $0.startDate < $1.startDate }
@@ -220,6 +241,14 @@ struct HealthKitReader: HealthReading {
         switch metric {
         case .hrv: (HKQuantityType(.heartRateVariabilitySDNN), .secondUnit(with: .milli))
         case .resting: (HKQuantityType(.restingHeartRate), .count().unitDivided(by: .minute()))
+        }
+    }
+
+    private static func quantity(_ metric: SampleMetric) -> (HKQuantityType, HKUnit) {
+        switch metric {
+        case .hrv: (HKQuantityType(.heartRateVariabilitySDNN), .secondUnit(with: .milli))
+        case .wristTemperature: (HKQuantityType(.appleSleepingWristTemperature), .degreeCelsius())
+        case .breathing: (HKQuantityType(.respiratoryRate), .count().unitDivided(by: .minute()))
         }
     }
 

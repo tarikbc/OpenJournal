@@ -4,7 +4,8 @@ import OpenJournalCore
 /// What Apple Health knows about one journal day. Read only, and only in memory: nothing here is stored.
 struct HealthDay: Sendable, Equatable {
     var sleep: SleepFact?
-    var heart: HeartFact?
+    /// The day's stress estimate against its own 30 days before. An estimate for a journal, not a medical value.
+    var stress: StressEstimate?
     /// The day's State of Mind: its last daily mood, else its last momentary emotion.
     var mood: MoodCheckIn?
     var movement: MovementFact?
@@ -13,24 +14,31 @@ struct HealthDay: Sendable, Equatable {
     /// The workouts of the seven journal days that end on the day (at least the day's own).
     var weekWorkouts = 0
 
-    /// No sleep, heart, mood, movement or workout: the card shows one line instead.
+    /// No sleep, stress level, mood, movement or workout: the card shows one line instead. A stress estimate without
+    /// a level does not count.
     var isEmpty: Bool {
-        sleep == nil && heart == nil && mood == nil && movement == nil && workouts.isEmpty
+        sleep == nil && !hasStressLevel && mood == nil && movement == nil && workouts.isEmpty
+    }
+
+    private var hasStressLevel: Bool {
+        if case .level? = stress { return true }
+        return false
     }
 }
 
-/// Reads a journal day (05:00 to 05:00) from Health and builds its facts. Each part (sleep, heart, mood, movement,
-/// workouts) is read on its own: a part that fails is missing, the others stay.
+/// Reads a journal day (05:00 to 05:00) from Health and builds its facts. Each part (sleep and stress, mood, movement,
+/// workouts) is read on its own, and so is each input of the stress estimate: a part that fails is missing, the others
+/// stay.
 enum HealthDayLoader {
     static func load(day: String, reader: any HealthReading, timeZone: TimeZone) async -> HealthDay {
-        async let sleep = sleepFact(day: day, reader: reader, timeZone: timeZone)
-        async let heart = heartFact(day: day, reader: reader, timeZone: timeZone)
+        async let body = sleepAndStress(day: day, reader: reader, timeZone: timeZone)
         async let mood = moodFact(day: day, reader: reader, timeZone: timeZone)
         async let movement = movementFact(day: day, reader: reader, timeZone: timeZone)
         async let workouts = workoutFacts(day: day, reader: reader, timeZone: timeZone)
+        let (sleep, stress) = await body
         let (dayWorkouts, weekWorkouts) = await workouts
         return HealthDay(
-            sleep: await sleep, heart: await heart, mood: await mood, movement: await movement, workouts: dayWorkouts,
+            sleep: sleep, stress: stress, mood: await mood, movement: await movement, workouts: dayWorkouts,
             weekWorkouts: weekWorkouts)
     }
 
@@ -39,53 +47,50 @@ enum HealthDayLoader {
         CalendarDay(day)?.adding(days: -DayBaseline.days).text
     }
 
-    /// The night that ends on `day`, compared with the nights of the 30 days before. One read covers them all.
-    private static func sleepFact(day: String, reader: any HealthReading, timeZone: TimeZone) async -> SleepFact? {
+    /// The night that ends on `day` compared with the nights of the 30 days before, and the day's stress estimate
+    /// against the same 30 days. Each input is read once for all 31 days, at the same time: the sleep samples, the
+    /// resting heart rate by calendar day, and the HRV, wrist temperature and breathing rate samples over [the night
+    /// window of the first day, the end of the journal day). A read that fails leaves its input empty: without sleep,
+    /// HRV counts over the journal day; without HRV there is no level.
+    private static func sleepAndStress(day: String, reader: any HealthReading, timeZone: TimeZone) async
+        -> (sleep: SleepFact?, stress: StressEstimate?)
+    {
         guard let firstDay = firstHistoryDay(before: day),
             let first = SleepNights.window(endingOn: firstDay, timeZone: timeZone),
-            let last = SleepNights.window(endingOn: day, timeZone: timeZone)
-        else { return nil }
-        do {
-            let samples = try await reader.sleepSamples(in: DateInterval(start: first.start, end: last.end))
-            guard let night = SleepNights.night(endingOn: day, samples: samples, timeZone: timeZone) else { return nil }
-            let history = SleepNights.nights(
-                endingOn: DayBaseline.days(before: day, count: DayBaseline.days), samples: samples, timeZone: timeZone)
-            return SleepFact(
-                night: night, trend: DayBaseline.sleepTrend(night.asleep, history: history.values.map(\.asleep)))
-        } catch {
-            return nil
+            let last = SleepNights.window(endingOn: day, timeZone: timeZone),
+            let journalDay = DayWindows.journalDay(day, timeZone: timeZone),
+            let restingStart = DayWindows.calendarDay(firstDay, timeZone: timeZone)?.start
+        else { return (nil, nil) }
+        let span = DateInterval(start: first.start, end: journalDay.end)
+        async let sleepRead = try? reader.sleepSamples(in: DateInterval(start: first.start, end: last.end))
+        async let resting = try? reader.dailyAverages(
+            .resting, from: restingStart, days: DayBaseline.days + 1, timeZone: timeZone)
+        async let hrv = samples(.hrv, in: span, reader: reader)
+        async let temperature = samples(.wristTemperature, in: span, reader: reader)
+        async let breathing = samples(.breathing, in: span, reader: reader)
+
+        let history = DayBaseline.days(before: day, count: DayBaseline.days)
+        let days = [day] + history
+        let nights = await sleepRead.map { SleepNights.nights(endingOn: days, samples: $0, timeZone: timeZone) } ?? [:]
+        let inputs = await StressInputs(
+            hrv: StressModel.hrvPerDay(samples: hrv, nights: nights, days: days, timeZone: timeZone),
+            resting: resting ?? [:], asleep: nights.mapValues(\.asleep),
+            wristTemperature: StressModel.nightMeans(samples: temperature, days: days, timeZone: timeZone),
+            breathing: StressModel.nightMeans(samples: breathing, days: days, timeZone: timeZone))
+        let sleep = nights[day].map { night in
+            SleepFact(
+                night: night,
+                trend: DayBaseline.sleepTrend(night.asleep, history: history.compactMap { nights[$0]?.asleep }))
         }
+        return (sleep, StressModel.estimate(day: day, inputs: inputs))
     }
 
-    /// The day's HRV and resting heart rate, each compared with the 30 days before. Nil when both are missing. HRV
-    /// counts by journal day (from 05:00); resting heart rate by calendar day (from 00:00), because the Watch writes
-    /// one resting sample per calendar day just after midnight, which a 05:00 day would give to the day before.
-    private static func heartFact(day: String, reader: any HealthReading, timeZone: TimeZone) async -> HeartFact? {
-        guard let firstDay = firstHistoryDay(before: day),
-            let journalStart = DayWindows.journalDay(firstDay, timeZone: timeZone)?.start,
-            let calendarStart = DayWindows.calendarDay(firstDay, timeZone: timeZone)?.start
-        else { return nil }
-        async let hrv = averages(.hrv, day: day, from: journalStart, reader: reader, timeZone: timeZone)
-        async let resting = averages(.resting, day: day, from: calendarStart, reader: reader, timeZone: timeZone)
-        let (hrvDay, restingDay) = await (hrv, resting)
-        guard hrvDay.value != nil || restingDay.value != nil else { return nil }
-        return HeartFact(
-            hrv: hrvDay.value, hrvTrend: hrvDay.value.flatMap { DayBaseline.hrvTrend($0, history: hrvDay.history) },
-            resting: restingDay.value,
-            restingTrend: restingDay.value.flatMap { DayBaseline.restingTrend($0, history: restingDay.history) })
-    }
-
-    /// `metric` on `day`, and its values on the 30 days before. Nothing when the read fails.
-    private static func averages(
-        _ metric: HeartMetric, day: String, from start: Date, reader: any HealthReading, timeZone: TimeZone
-    ) async -> (value: Double?, history: [Double]) {
-        do {
-            let averages = try await reader.dailyAverages(
-                metric, from: start, days: DayBaseline.days + 1, timeZone: timeZone)
-            return (averages[day], DayBaseline.days(before: day, count: DayBaseline.days).compactMap { averages[$0] })
-        } catch {
-            return (nil, [])
-        }
+    /// The samples of `metric` in `interval`, as the estimate takes them. None when the read fails.
+    private static func samples(_ metric: SampleMetric, in interval: DateInterval, reader: any HealthReading) async
+        -> [(Date, Double)]
+    {
+        let read = (try? await reader.samples(metric, in: interval)) ?? []
+        return read.map { ($0.date, $0.value) }
     }
 
     /// The State of Mind of the journal day (05:00 to 05:00). Nil when the read fails.

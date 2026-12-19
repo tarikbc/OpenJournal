@@ -3,7 +3,8 @@ import SwiftUI
 import UIKit
 
 /// The editor's "Your day" card, under the title and the places: the entry's journal day from Apple Health (sleep,
-/// heart, movement, workouts), the calendar (events) and the photos (places), as tiles, and up to three prompts.
+/// stress, mood, movement, workouts), the calendar (events) and the photos (places), as tiles, and up to three
+/// prompts.
 ///
 /// Before "Show my day" it shows its intro and asks nothing; "Not now" turns it off for every entry and the editor
 /// drops it (Settings › Journal › Your day turns it on again). A tap on a tile adds it to the entry, a second tap
@@ -161,19 +162,23 @@ struct YourDayCard: View {
         .contentMargins(.horizontal, 16, for: .scrollContent)
     }
 
+    /// A tap adds the item or removes it. An item without an extra (a stress estimate without a level) cannot be
+    /// added: it has no add mark, and a tap does nothing.
     private func itemTile(_ item: DayItem) -> some View {
+        let canAdd = item.extra != nil
         let isAdded = draft.isAdded(item)
         return Button {
-            draft.toggle(item)
+            if canAdd { draft.toggle(item) }
         } label: {
             DayTile(
-                title: item.title, detail: item.detail, systemImage: ExtraRow.systemImage(item.extra.kind),
-                isAdded: isAdded)
+                title: item.title, detail: item.detail,
+                systemImage: ExtraRow.systemImage(item.extra?.kind ?? item.kind.rawValue), isAdded: isAdded,
+                canAdd: canAdd)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(item.accessibilityText)
-        .accessibilityValue(Self.addedValue(isAdded))
-        .accessibilityHint(Self.addedHint(isAdded))
+        .accessibilityValue(canAdd ? Self.addedValue(isAdded) : "")
+        .accessibilityHint(canAdd ? Self.addedHint(isAdded) : "")
         .accessibilityIdentifier("yourDayItem-\(item.id)")
         .modifier(BulletActions(bullet: item.bullet, id: item.id, add: onBullet))
     }
@@ -270,13 +275,15 @@ struct YourDayCard: View {
     }
 }
 
-/// A tile of the card: the kind's icon and the add mark (a check when added), then the title (one line) and the
-/// detail (up to two lines, so the trend words show). The widest tile grows with the text size.
+/// A tile of the card: the kind's icon and the add mark (a check when added; none when it cannot be added), then the
+/// title (one line) and the detail (up to two lines, so the trend words show; none when empty). The widest tile grows
+/// with the text size.
 private struct DayTile: View {
     let title: String
     let detail: String
     let systemImage: String
     let isAdded: Bool
+    var canAdd = true
 
     @ScaledMetric(relativeTo: .subheadline) private var maxWidth: CGFloat = 220
 
@@ -301,20 +308,24 @@ private struct DayTile: View {
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(Color.accentColor)
                 Spacer(minLength: 12)
-                Image(systemName: isAdded ? "checkmark.circle.fill" : "plus.circle")
-                    .font(.title3)
-                    .foregroundStyle(isAdded ? Color.accentColor : Color.secondary)
-                    .contentTransition(.symbolEffect(.replace))
+                if canAdd {
+                    Image(systemName: isAdded ? "checkmark.circle.fill" : "plus.circle")
+                        .font(.title3)
+                        .foregroundStyle(isAdded ? Color.accentColor : Color.secondary)
+                        .contentTransition(.symbolEffect(.replace))
+                }
             }
             .padding(.bottom, 6)
             Text(title)
                 .font(.subheadline.weight(.semibold))
                 .lineLimit(1)
-            Text(detail)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(2)
-                .fixedSize(horizontal: false, vertical: true)
+            if !detail.isEmpty {
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 }

@@ -66,9 +66,9 @@ import Testing
         #expect(item.title == "7 h 15 min")
         #expect(item.detail == "23:40–07:05 · less than usual")
         #expect(
-            item.extra.text
+            item.extra?.text
                 == "7 h 15 min asleep, less than usual · 23:40–07:05 · Deep 1 h 2 min · REM 1 h 40 min · Core 4 h 33 min")
-        #expect(item.extra.kind == "sleep")
+        #expect(item.extra?.kind == "sleep")
         #expect(item.accessibilityText == "Sleep: 7 h 15 min asleep, less than usual, 23:40 to 07:05")
         #expect(item.bullet == nil)
 
@@ -79,43 +79,21 @@ import Testing
         plain.night.core = nil
         let other = try #require(items(DayFacts(day: "2026-12-19", sleep: plain)).first)
         #expect(other.detail == "23:40–07:05")
-        #expect(other.extra.text == "7 h 15 min asleep · 23:40–07:05")
+        #expect(other.extra?.text == "7 h 15 min asleep · 23:40–07:05")
         plain.trend = .higher
         let higher = try #require(items(DayFacts(day: "2026-12-19", sleep: plain)).first)
         #expect(higher.detail == "23:40–07:05 · more than usual")
     }
 
-    @Test func heartAndStepsItems() throws {
-        let heart = HeartFact(hrv: 41.6, hrvTrend: .lower, resting: 58.2, restingTrend: nil)
+    @Test func stepsItems() throws {
         let steps = MovementFact(steps: 8_432, exerciseMinutes: 34, daylightMinutes: 70)
-        let result = items(DayFacts(day: "2026-12-19", heart: heart, movement: steps))
-        #expect(result.map(\.id) == ["heart", "steps"])
-        let h = result[0]
-        #expect(h.title == "HRV 42 ms")
-        #expect(h.detail == "HRV lower than usual")
-        #expect(h.extra == Extra(kind: "heart", text: "HRV 42 ms, lower than usual · Resting heart rate 58 bpm"))
-        #expect(h.accessibilityText == "Heart: HRV 42 ms, lower than usual · Resting heart rate 58 bpm")
-        let s = result[1]
+        let result = items(DayFacts(day: "2026-12-19", movement: steps))
+        #expect(result.map(\.id) == ["steps"])
+        let s = result[0]
         #expect(s.title == "8,432 steps")
         #expect(s.detail == "34 min exercise · 1 h 10 min in daylight")
         #expect(s.extra == Extra(kind: "steps", text: "8,432 steps · 34 min exercise · 1 h 10 min in daylight"))
         #expect(s.accessibilityText == "Movement: 8,432 steps · 34 min exercise · 1 h 10 min in daylight")
-
-        let resting = items(
-            DayFacts(day: "d", heart: HeartFact(hrv: nil, hrvTrend: nil, resting: 62, restingTrend: .higher)))[0]
-        #expect(resting.title == "62 bpm resting")
-        #expect(resting.detail == "Resting heart rate higher than usual")
-        #expect(resting.extra.text == "Resting heart rate 62 bpm, higher than usual")
-        let calm = items(
-            DayFacts(day: "d", heart: HeartFact(hrv: nil, hrvTrend: nil, resting: 62, restingTrend: .lower)))[0]
-        #expect(calm.detail == "Resting heart rate lower than usual")
-        let neutral = items(
-            DayFacts(day: "d", heart: HeartFact(hrv: 50, hrvTrend: nil, resting: 62, restingTrend: nil)))[0]
-        #expect(neutral.detail == "Heart")
-        let higherHRV = items(
-            DayFacts(day: "d", heart: HeartFact(hrv: 50, hrvTrend: .higher, resting: nil, restingTrend: nil)))[0]
-        #expect(higherHRV.detail == "HRV higher than usual")
-        #expect(higherHRV.extra.text == "HRV 50 ms, higher than usual")
 
         let exercise = items(
             DayFacts(day: "d", movement: MovementFact(steps: 0, exerciseMinutes: 12, daylightMinutes: nil)))[0]
@@ -124,6 +102,85 @@ import Testing
         let daylight = items(
             DayFacts(day: "d", movement: MovementFact(steps: nil, exerciseMinutes: nil, daylightMinutes: 45)))[0]
         #expect(daylight.title == "45 min in daylight")
+    }
+
+    /// An estimate with a level and three reasons (HRV first).
+    private func elevated(_ level: StressLevel = .elevated) -> StressEstimate {
+        .level(
+            level,
+            factors: [
+                StressFactor(kind: .hrv, value: 41, usual: 52, z: 1.8, text: "HRV 21% below your normal"),
+                StressFactor(kind: .resting, value: 64, usual: 58, z: 2, text: "resting heart rate +6 bpm"),
+                StressFactor(
+                    kind: .sleep, value: 18_600, usual: 22_200, z: 3, text: "slept 5 h 10 min, 1 h less than usual"),
+            ],
+            baselineFrom: "2026-11-19", baselineTo: "2026-12-18")
+    }
+
+    /// The stress estimate is one tile where the heart tile was (there is no heart tile any more): "Stress: <Level>",
+    /// the first reason, and the extra "Add to entry" writes. It is one a day by kind: any stress extra counts as
+    /// added, and a tap then removes every stress extra.
+    @Test func stressItemReplacesHeart() throws {
+        let result = items(
+            DayFacts(
+                day: "2026-12-19", sleep: sleepFact, stress: elevated(),
+                movement: MovementFact(steps: 8_432, exerciseMinutes: nil, daylightMinutes: nil)))
+        #expect(result.map(\.id) == ["sleep", "stress", "steps"])
+        #expect(!result.contains { $0.id == "heart" || $0.extra?.kind == "heart" })
+        let item = result[1]
+        #expect(item.kind == .stress)
+        #expect(item.title == "Stress: Elevated")
+        #expect(item.detail == "HRV 21% below your normal")
+        #expect(
+            item.extra
+                == Extra(kind: "stress", text: "Elevated · HRV \u{2212}21% · resting HR +6 bpm · sleep 5 h 10 min"))
+        #expect(item.extra == StressModel.extra(elevated()))
+        #expect(item.bullet == nil)
+        #expect(item.accessibilityText == "Stress: Elevated, an estimate")
+
+        for (level, title) in [(StressLevel.low, "Stress: Low"), (.normal, "Stress: Normal"), (.high, "Stress: High")] {
+            let other = try #require(items(DayFacts(day: "d", stress: elevated(level))).first)
+            #expect(other.title == title)
+            #expect(other.extra?.text.hasPrefix("\(level.title) · ") == true)
+        }
+
+        let old = Extra(kind: "stress", text: "High · HRV \u{2212}30%")
+        let sleep = Extra(kind: "sleep", text: "7 h asleep")
+        let extra = try #require(item.extra)
+        #expect(DayItems.isAdded(item, in: [old]))
+        #expect(DayItems.isAdded(item, in: [extra]))
+        #expect(!DayItems.isAdded(item, in: [sleep, Extra(kind: "heart", text: "HRV 42 ms")]))
+        #expect(DayItems.toggled(item, in: [sleep, old, extra]) == [sleep])
+        #expect(DayItems.toggled(item, in: [sleep]) == [sleep, extra])
+    }
+
+    /// Without a level the tile says why, has no reason line and no extra: it cannot be added, it never counts as
+    /// added, and a tap changes nothing.
+    @Test func notEnoughDataItem() throws {
+        let sleep = Extra(kind: "sleep", text: "7 h asleep")
+        let old = Extra(kind: "stress", text: "Elevated · HRV \u{2212}21%")
+        let cases: [(StressEstimate, String)] = [
+            (.notEnoughData(hrvDays: 13), "Stress: not enough Watch data yet"),
+            (.notEnoughData(hrvDays: 0), "Stress: not enough Watch data yet"),
+            (.noHRVForDay, "Stress: no HRV for this day"),
+        ]
+        for (estimate, title) in cases {
+            let result = items(
+                DayFacts(
+                    day: "2026-12-19", stress: estimate,
+                    movement: MovementFact(steps: 8_432, exerciseMinutes: nil, daylightMinutes: nil)))
+            #expect(result.map(\.id) == ["stress", "steps"])
+            let item = result[0]
+            #expect(item.kind == .stress)
+            #expect(item.title == title)
+            #expect(item.detail.isEmpty)
+            #expect(item.extra == nil)
+            #expect(item.bullet == nil)
+            #expect(item.accessibilityText == title)
+            #expect(!DayItems.isAdded(item, in: [sleep, old]))
+            #expect(DayItems.toggled(item, in: [sleep]) == [sleep])
+            #expect(DayItems.toggled(item, in: [sleep, old]) == [sleep, old])
+        }
     }
 
     @Test func workoutAndEventItems() throws {
@@ -146,7 +203,7 @@ import Testing
         let y = result[1]
         #expect(y.bullet == "Yoga 45 min")
         #expect(y.detail == "18:00 · 45 min")
-        #expect(y.extra.text == "Yoga · 45 min")
+        #expect(y.extra?.text == "Yoga · 45 min")
         let h = result[2]
         #expect(h.detail == "All day")
         #expect(h.extra == Extra(kind: "event", text: "Holiday · All day"))
@@ -154,7 +211,7 @@ import Testing
         let d = result[3]
         #expect(d.title == "Dentist")
         #expect(d.detail == "17:00–17:45")
-        #expect(d.extra.text == "Dentist · 17:00–17:45")
+        #expect(d.extra?.text == "Dentist · 17:00–17:45")
         #expect(d.bullet == "Dentist")
         #expect(d.accessibilityText == "Event: Dentist, 17:00 to 17:45")
 
@@ -165,8 +222,7 @@ import Testing
 
     @Test func itemsSkipMissingParts() {
         #expect(items(DayFacts(day: "2026-12-19")).isEmpty)
-        let none = HeartFact(hrv: nil, hrvTrend: nil, resting: nil, restingTrend: nil)
-        #expect(items(DayFacts(day: "d", heart: none)).isEmpty)
+        #expect(items(DayFacts(day: "d", stress: nil)).isEmpty)
         let zero = MovementFact(steps: 0, exerciseMinutes: nil, daylightMinutes: nil)
         #expect(items(DayFacts(day: "d", movement: zero)).isEmpty)
         let events = (0..<10).map {
@@ -184,31 +240,31 @@ import Testing
         #expect(DayItems.isAdded(sleep, in: [Extra(kind: "sleep", text: "old")]))
         #expect(!DayItems.isAdded(sleep, in: []))
         #expect(DayItems.toggled(sleep, in: [Extra(kind: "sleep", text: "old")]).isEmpty)
-        #expect(DayItems.toggled(sleep, in: []) == [sleep.extra])
+        #expect(DayItems.toggled(sleep, in: []) == [try #require(sleep.extra)])
 
         let run = WorkoutFact(
             id: "w1", name: "Running", noun: "run", start: at("2026-12-19 07:00"), duration: 1_860, distance: 5_240)
         let workout = try #require(items(DayFacts(day: "d", workouts: [run])).first)
+        let workoutExtra = try #require(workout.extra)
         let imported = Extra(kind: "workout", text: "Running · 5 km · 30 min")
         let input = [Extra(kind: "mood", text: "Calm"), imported]
         #expect(!DayItems.isAdded(workout, in: input))
-        #expect(DayItems.isAdded(workout, in: [workout.extra]))
+        #expect(DayItems.isAdded(workout, in: [workoutExtra]))
         let added = DayItems.toggled(workout, in: input)
-        #expect(added == input + [workout.extra])
+        #expect(added == input + [workoutExtra])
         #expect(DayItems.toggled(workout, in: added) == input)
-        #expect(DayItems.toggled(workout, in: [workout.extra, workout.extra]).isEmpty)
+        #expect(DayItems.toggled(workout, in: [workoutExtra, workoutExtra]).isEmpty)
     }
 
-    /// The day's State of Mind from Health is one item a day, after heart. Any mood extra (the mood sheet's, an
+    /// The day's State of Mind from Health is one item a day, after stress. Any mood extra (the mood sheet's, an
     /// import's) counts as added, and a tap then removes every mood extra: it never replaces one silently.
     @Test func healthMoodItemToggles() throws {
         let mood = MoodCheckIn(valence: .pleasant, labels: [.calm, .happy], associations: [.work])
-        let heart = HeartFact(hrv: 41.6, hrvTrend: .lower, resting: nil, restingTrend: nil)
         let result = items(
             DayFacts(
-                day: "2026-12-19", sleep: sleepFact, heart: heart, mood: mood,
+                day: "2026-12-19", sleep: sleepFact, stress: elevated(), mood: mood,
                 movement: MovementFact(steps: 8_432, exerciseMinutes: nil, daylightMinutes: nil)))
-        #expect(result.map(\.id) == ["sleep", "heart", "mood", "steps"])
+        #expect(result.map(\.id) == ["sleep", "stress", "mood", "steps"])
         let item = result[2]
         #expect(item.kind == .mood)
         #expect(item.title == "Calm, Happy")
@@ -222,7 +278,7 @@ import Testing
         let plain = try #require(
             items(DayFacts(day: "d", mood: MoodCheckIn(valence: .slightlyUnpleasant, associations: [.weather]))).first)
         #expect(plain.title == "Slightly Unpleasant")
-        #expect(plain.extra.text == "Slightly Unpleasant · Weather")
+        #expect(plain.extra?.text == "Slightly Unpleasant · Weather")
         #expect(plain.accessibilityText == "Mood: Slightly Unpleasant · Weather")
 
         let sheet = Extra(kind: "mood", text: "Stressed · Work")
@@ -230,11 +286,12 @@ import Testing
         let sleep = Extra(kind: "sleep", text: "7 h asleep")
         #expect(DayItems.isAdded(item, in: [sheet]))
         #expect(DayItems.isAdded(item, in: [imported]))
-        #expect(DayItems.isAdded(item, in: [item.extra]))
+        let extra = try #require(item.extra)
+        #expect(DayItems.isAdded(item, in: [extra]))
         #expect(!DayItems.isAdded(item, in: [sleep]))
         #expect(!DayItems.isAdded(item, in: []))
         #expect(DayItems.toggled(item, in: [sleep, sheet, imported]) == [sleep])
-        #expect(DayItems.toggled(item, in: [sleep]) == [sleep, item.extra])
+        #expect(DayItems.toggled(item, in: [sleep]) == [sleep, extra])
         #expect(DayItems.toggled(item, in: DayItems.toggled(item, in: [sleep])) == [sleep])
     }
 }

@@ -9,10 +9,11 @@ import Testing
 struct EditorDraftExtrasTests {
     static let evening = Date(timeIntervalSince1970: 1_797_714_000)
 
+    static let sleepExtra = Extra(kind: "sleep", text: "6 h 5 min asleep, less than usual · 23:55–06:20")
+
     static let sleepItem = DayItem(
-        id: "sleep", kind: .sleep, title: "6 h 5 min", detail: "23:55–06:20 · less than usual",
-        extra: Extra(kind: "sleep", text: "6 h 5 min asleep, less than usual · 23:55–06:20"), bullet: nil,
-        accessibilityText: "Sleep: 6 h 5 min asleep, less than usual, 23:55 to 06:20")
+        id: "sleep", kind: .sleep, title: "6 h 5 min", detail: "23:55–06:20 · less than usual", extra: sleepExtra,
+        bullet: nil, accessibilityText: "Sleep: 6 h 5 min asleep, less than usual, 23:55 to 06:20")
 
     static let imported = Extra(kind: "workout", text: "Imported")
 
@@ -68,7 +69,7 @@ struct EditorDraftExtrasTests {
         draft.toggle(Self.sleepItem)
         #expect(draft.isAdded(Self.sleepItem))
         #expect(draft.hasUnsavedChanges)
-        #expect(draft.extras.last == Self.sleepItem.extra)
+        #expect(draft.extras.last == Self.sleepExtra)
         #expect(draft.extras.first == Self.imported)
         #expect(draft.cancel() == .askToDiscard)
 
@@ -93,11 +94,11 @@ struct EditorDraftExtrasTests {
         #expect(draft.canFinish)
         #expect(draft.hasChangesToKeep)
         #expect(await draft.finish() == .saved)
-        #expect(repository.entries.first?.extras == [Self.sleepItem.extra])
+        #expect(repository.entries.first?.extras == [Self.sleepExtra])
 
         let reopened = journal.reopened()
         try await reopened.load()
-        #expect(reopened.entries.first?.extras == [Self.sleepItem.extra])
+        #expect(reopened.entries.first?.extras == [Self.sleepExtra])
         // The Health numbers live only inside the sealed entry.
         let bytes = EditorDraftEditingTests.storedBytes(journal)
         for secret in ["23:55–06:20", "6 h 5 min asleep"] {

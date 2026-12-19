@@ -10,7 +10,7 @@ enum YourDayNote: Sendable, Equatable {
     case noHealthData
 }
 
-/// The editor's "Your day" card for one journal day: its tiles (sleep, heart, mood, movement, workouts, events), the
+/// The editor's "Your day" card for one journal day: its tiles (sleep, stress, mood, movement, workouts, events), the
 /// places of its photos, and the prompts they suggest.
 ///
 /// It asks nothing until the user taps "Show my day" or turns the card on in Settings: then the first load asks Health
@@ -193,7 +193,7 @@ final class YourDayModel: Identifiable {
     /// The tiles, prompts and notes from what the load read so far.
     private func publish() {
         let facts = DayFacts(
-            day: day, sleep: healthDay?.sleep, heart: healthDay?.heart, mood: healthDay?.mood,
+            day: day, sleep: healthDay?.sleep, stress: healthDay?.stress, mood: healthDay?.mood,
             movement: healthDay?.movement, workouts: healthDay?.workouts ?? [],
             weekWorkouts: healthDay?.weekWorkouts ?? 0, events: events)
         items = DayItems.items(facts, locale: locale, timeZone: timeZone)

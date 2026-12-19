@@ -7,7 +7,8 @@ import Testing
 
 /// The Health part of the "Your day" card: the loader asks Health for the journal day's windows (05:00 to 05:00, the
 /// night that ends that morning, 30 days of usual values; resting heart rate by calendar day) and builds the day's
-/// facts; a part that fails leaves the others. Every test uses `FakeHealth`: never the iPhone's Health data.
+/// facts and its stress estimate; a part that fails leaves the others. Every test uses `FakeHealth`: never the iPhone's
+/// Health data.
 struct HealthDayLoaderTests {
     private static let zone = TimeZone(identifier: "America/Sao_Paulo")!
     private static let day = "2026-12-19"
@@ -30,6 +31,7 @@ struct HealthDayLoaderTests {
             var totals: [(metric: MovementMetric, interval: DateInterval)] = []
             var workouts: [DateInterval] = []
             var moods: [DateInterval] = []
+            var samples: [(metric: SampleMetric, interval: DateInterval)] = []
         }
 
         struct Failure: Error {}
@@ -44,12 +46,16 @@ struct HealthDayLoaderTests {
         private let mood: MoodCheckIn?
         /// True: `stateOfMind` throws.
         private let failsMood: Bool
+        private let sampleList: [SampleMetric: [(date: Date, value: Double)]]
+        /// The metrics whose `samples` read throws.
+        private let failsSamples: Set<SampleMetric>
         private let calls = Mutex(Calls())
 
         init(
             sleep: [SleepSample]? = [], averages: [HeartMetric: [String: Double]] = [:],
             totals: [MovementMetric: Double] = [:], workouts: [WorkoutFact] = [], failsWeekWorkouts: Bool = false,
-            mood: MoodCheckIn? = nil, failsMood: Bool = false
+            mood: MoodCheckIn? = nil, failsMood: Bool = false,
+            samples: [SampleMetric: [(date: Date, value: Double)]] = [:], failsSamples: Set<SampleMetric> = []
         ) {
             self.sleep = sleep
             self.averages = averages
@@ -58,6 +64,8 @@ struct HealthDayLoaderTests {
             self.failsWeekWorkouts = failsWeekWorkouts
             self.mood = mood
             self.failsMood = failsMood
+            sampleList = samples
+            self.failsSamples = failsSamples
         }
 
         var recorded: Calls { calls.withLock { $0 } }
@@ -97,6 +105,41 @@ struct HealthDayLoaderTests {
             if failsMood { throw Failure() }
             return mood
         }
+
+        /// The samples whose date is inside `interval`.
+        func samples(_ metric: SampleMetric, in interval: DateInterval) async throws -> [(date: Date, value: Double)] {
+            calls.withLock { $0.samples.append((metric, interval)) }
+            if failsSamples.contains(metric) { throw Failure() }
+            return (sampleList[metric] ?? []).filter { interval.start <= $0.date && $0.date < interval.end }
+        }
+    }
+
+    /// `hour:minute` `offset` days from `day` `month` 2026 on the São Paulo clock.
+    private static func at(_ month: Int, _ day: Int, plus offset: Int, _ hour: Int, _ minute: Int = 0) -> Date {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = zone
+        guard let date = calendar.date(byAdding: .day, value: offset, to: at(month, day, hour, minute)) else {
+            preconditionFailure("not a time")
+        }
+        return date
+    }
+
+    /// The stress samples of `loaderBuildsStressInputs`. HRV: 50 ms at 15:00 on the 20 days before (29 November to
+    /// 18 December); on the day 40 and 44 ms during its night's sleep (03:00, 04:00) and 80 ms at 15:00. Wrist
+    /// temperature and breathing rate: 35.0 °C and 14 per minute at 02:00 on 9 to 18 December, 35.5 °C and 16 per
+    /// minute at 02:00 on the day.
+    private static var stressSamples: [SampleMetric: [(date: Date, value: Double)]] {
+        let hrvHistory = (1...20).map { (date: at(12, 19, plus: -$0, 15), value: 50.0) }
+        let hrvDay = [
+            (date: at(12, 19, 3), value: 40.0), (date: at(12, 19, 4), value: 44.0), (date: at(12, 19, 15), value: 80.0),
+        ]
+        let nights = 9...18
+        return [
+            .hrv: hrvHistory + hrvDay,
+            .wristTemperature: nights.map { (date: at(12, $0, 2), value: 35.0) }
+                + [(date: at(12, 19, 2), value: 35.5)],
+            .breathing: nights.map { (date: at(12, $0, 2), value: 14.0) } + [(date: at(12, 19, 2), value: 16.0)],
+        ]
     }
 
     /// Ten nights of 8 h (23:00 to 07:00) that end on 9 to 18 December, and the day's night: 6 h 5 min from 23:55.
@@ -131,16 +174,13 @@ struct HealthDayLoaderTests {
 
         #expect(calls.sleep == [DateInterval(start: Self.at(11, 18, 18), end: Self.at(12, 19, 12))])
 
-        // HRV by journal day, from 05:00 30 days before. Resting heart rate by calendar day, from 00:00: the Watch
-        // writes one sample per calendar day, just after midnight, which a 05:00 day would give to the day before.
-        #expect(calls.averages.count == 2)
-        #expect(Set(calls.averages.map(\.metric)) == [.hrv, .resting])
-        #expect(calls.averages.first { $0.metric == .hrv }?.start == Self.at(11, 19, 5))
-        #expect(calls.averages.first { $0.metric == .resting }?.start == Self.at(11, 19, 0))
-        for call in calls.averages {
-            #expect(call.days == 31)
-            #expect(call.timeZone == Self.zone)
-        }
+        // Resting heart rate by calendar day, from 00:00 30 days before: the Watch writes one sample per calendar day,
+        // just after midnight, which a 05:00 day would give to the day before. HRV comes from its samples.
+        #expect(calls.averages.count == 1)
+        #expect(calls.averages.first?.metric == .resting)
+        #expect(calls.averages.first?.start == Self.at(11, 19, 0))
+        #expect(calls.averages.first?.days == 31)
+        #expect(calls.averages.first?.timeZone == Self.zone)
 
         let journalDay = DateInterval(start: Self.at(12, 19, 5), end: Self.at(12, 20, 5))
         #expect(calls.totals.count == 3)
@@ -153,8 +193,7 @@ struct HealthDayLoaderTests {
 
     @Test func loaderBuildsFacts() async {
         let health = FakeHealth(
-            sleep: Self.nights,
-            averages: [.hrv: Self.averages(usual: 50, day: 40), .resting: Self.averages(usual: 60, day: 58)],
+            sleep: Self.nights, averages: [.resting: Self.averages(usual: 60, day: 58)],
             totals: [.steps: 9120.4, .exerciseMinutes: 41.6, .daylightMinutes: 0],
             workouts: Self.runs)
 
@@ -162,10 +201,8 @@ struct HealthDayLoaderTests {
 
         #expect(day.sleep?.night.asleep == 21900)
         #expect(day.sleep?.trend == .lower)
-        #expect(day.heart?.hrv == 40)
-        #expect(day.heart?.hrvTrend == .lower)
-        #expect(day.heart?.resting == 58)
-        #expect(day.heart?.restingTrend == nil)
+        // No HRV: no level.
+        #expect(day.stress == .notEnoughData(hrvDays: 0))
         #expect(day.movement == MovementFact(steps: 9120, exerciseMinutes: 42, daylightMinutes: nil))
         #expect(day.workouts.map(\.id) == ["day"])
         #expect(day.weekWorkouts == 3)
@@ -174,15 +211,18 @@ struct HealthDayLoaderTests {
 
     @Test func failingPartLeavesOthers() async {
         let health = FakeHealth(
-            sleep: nil,
-            averages: [.hrv: Self.averages(usual: 50, day: 40), .resting: Self.averages(usual: 60, day: 58)],
+            sleep: nil, averages: [.resting: Self.averages(usual: 60, day: 58)],
             totals: [.steps: 9120.4, .exerciseMinutes: 41.6, .daylightMinutes: 12],
-            workouts: [Self.run("late", 12, 19, 18), Self.run("early", 12, 19, 7)])
+            workouts: [Self.run("late", 12, 19, 18), Self.run("early", 12, 19, 7)], samples: Self.stressSamples)
 
         let day = await HealthDayLoader.load(day: Self.day, reader: health, timeZone: Self.zone)
 
         #expect(day.sleep == nil)
-        #expect(day.heart == HeartFact(hrv: 40, hrvTrend: .lower, resting: 58, restingTrend: nil))
+        guard case .level(_, let factors, _, _)? = day.stress else {
+            Issue.record("no level: \(String(describing: day.stress))")
+            return
+        }
+        #expect(factors.map(\.kind) == [.hrv, .resting, .wristTemperature, .breathing])
         #expect(day.movement == MovementFact(steps: 9120, exerciseMinutes: 42, daylightMinutes: 12))
         #expect(day.workouts.map(\.id) == ["early", "late"])
         #expect(day.weekWorkouts == 2)
@@ -256,14 +296,129 @@ struct HealthDayLoaderTests {
         #expect(!rest.isEmpty)
     }
 
+    /// A day with no Health data is empty, and so is a day whose stress estimate has no level.
     @Test func emptyHealthIsEmpty() async {
         let day = await HealthDayLoader.load(day: Self.day, reader: FakeHealth(), timeZone: Self.zone)
 
         #expect(day.isEmpty)
-        #expect(day == HealthDay(sleep: nil, heart: nil, mood: nil, movement: nil, workouts: [], weekWorkouts: 0))
+        #expect(
+            day
+                == HealthDay(
+                    sleep: nil, stress: .notEnoughData(hrvDays: 0), mood: nil, movement: nil, workouts: [],
+                    weekWorkouts: 0))
         #expect(day.sleep?.trend == nil)
-        #expect(day.heart?.hrvTrend == nil)
-        #expect(day.heart?.restingTrend == nil)
+
+        #expect(HealthDay(stress: .notEnoughData(hrvDays: 13)).isEmpty)
+        #expect(HealthDay(stress: .noHRVForDay).isEmpty)
+        let level = StressEstimate.level(
+            .normal, factors: [StressFactor(kind: .hrv, value: 50, usual: 50, z: 0, text: "HRV as usual")],
+            baselineFrom: "2026-11-19", baselineTo: "2026-12-18")
+        #expect(!HealthDay(stress: level).isEmpty)
+    }
+
+    /// The loader reads each stress input once for the day and the 30 days before: HRV, wrist temperature and
+    /// breathing rate over [the night window of 30 days before, the journal day's end), and the resting heart rate
+    /// and the nights it reads anyway. The estimate has each per-day value: HRV during the night's sleep (else over the
+    /// journal day), the resting heart rate of the calendar day, the night's sleep, and the night means of wrist
+    /// temperature and breathing rate.
+    @Test func loaderBuildsStressInputs() async throws {
+        let health = FakeHealth(
+            sleep: Self.nights, averages: [.resting: Self.averages(usual: 60, day: 58)], samples: Self.stressSamples)
+
+        let day = await HealthDayLoader.load(day: Self.day, reader: health, timeZone: Self.zone)
+        let calls = health.recorded
+
+        let window = DateInterval(start: Self.at(11, 18, 18), end: Self.at(12, 20, 5))
+        #expect(calls.samples.count == 3)
+        #expect(Set(calls.samples.map(\.metric)) == [.hrv, .wristTemperature, .breathing])
+        #expect(calls.samples.allSatisfy { $0.interval == window })
+        #expect(calls.sleep == [DateInterval(start: Self.at(11, 18, 18), end: Self.at(12, 19, 12))])
+        #expect(calls.averages.map(\.metric) == [.resting])
+
+        guard case .level(let level, let factors, let from, let to)? = day.stress else {
+            Issue.record("no level: \(String(describing: day.stress))")
+            return
+        }
+        #expect(factors.map(\.kind) == [.hrv, .resting, .sleep, .wristTemperature, .breathing])
+        // HRV: the mean of the night's samples (40 and 44); the 80 ms of the afternoon does not count.
+        #expect(factors.map(\.value) == [42, 58, 21_900, 35.5, 16])
+        #expect(factors.map(\.usual) == [50, 60, 28_800, 35, 14])
+        #expect(
+            factors.map(\.text) == [
+                "HRV 16% below your normal", "resting heart rate \u{2212}2 bpm",
+                "slept 6 h 5 min, 1 h 55 min less than usual", "wrist temperature +0.5 °C",
+                "breathing rate +2.0 per minute",
+            ])
+        #expect(level == .high)
+        #expect(from == "2026-11-29")
+        #expect(to == "2026-12-18")
+        #expect(!day.isEmpty)
+    }
+
+    /// An entry for a past day reads that day and its own 30 days before: its usual values come from those days, and
+    /// the days after it never count.
+    @Test func pastDayUsesItsOwnBaseline() async throws {
+        // 50 ms and 60 bpm on the 30 days before 10 December, 40 ms and 66 bpm on it, 30 ms and 80 bpm after it.
+        var hrv: [(date: Date, value: Double)] = []
+        var resting: [String: Double] = [:]
+        for offset in -30...9 {
+            let date = Self.at(12, 10, plus: offset, 15)
+            let (ms, bpm): (Double, Double) = offset < 0 ? (50, 60) : offset == 0 ? (40, 66) : (30, 80)
+            hrv.append((date: date, value: ms))
+            resting[EntryDay.string(from: date, timeZone: Self.zone)] = bpm
+        }
+        let health = FakeHealth(averages: [.resting: resting], samples: [.hrv: hrv])
+
+        let past = await HealthDayLoader.load(day: "2026-12-10", reader: health, timeZone: Self.zone)
+        let calls = health.recorded
+
+        let window = DateInterval(start: Self.at(11, 9, 18), end: Self.at(12, 11, 5))
+        #expect(calls.samples.count == 3)
+        #expect(calls.samples.allSatisfy { $0.interval == window })
+        #expect(calls.sleep == [DateInterval(start: Self.at(11, 9, 18), end: Self.at(12, 10, 12))])
+        #expect(calls.averages.first?.start == Self.at(11, 10, 0))
+        #expect(calls.averages.first?.days == 31)
+        guard case .level(_, let factors, let from, let to)? = past.stress else {
+            Issue.record("no level: \(String(describing: past.stress))")
+            return
+        }
+        #expect(factors.map(\.kind) == [.hrv, .resting])
+        #expect(factors.map(\.value) == [40, 66])
+        #expect(factors.map(\.usual) == [50, 60])
+        #expect(from == "2026-11-10")
+        #expect(to == "2026-12-09")
+
+        // The same Health on 19 December: that day's own values and 30 days before.
+        let today = await HealthDayLoader.load(day: Self.day, reader: health, timeZone: Self.zone)
+        guard case .level(_, let todayFactors, let todayFrom, let todayTo)? = today.stress else {
+            Issue.record("no level: \(String(describing: today.stress))")
+            return
+        }
+        #expect(todayFactors.map(\.value) == [30, 80])
+        #expect(todayFrom == "2026-11-19")
+        #expect(todayTo == "2026-12-18")
+    }
+
+    /// A stress read that fails leaves its factor out and the others stay. Without sleep, HRV counts over the journal
+    /// day. Without HRV there is no level.
+    @Test func failingStressReadLeavesItsFactorOut() async throws {
+        let health = FakeHealth(
+            sleep: nil, averages: [.resting: Self.averages(usual: 60, day: 58)], samples: Self.stressSamples,
+            failsSamples: [.wristTemperature])
+        let day = await HealthDayLoader.load(day: Self.day, reader: health, timeZone: Self.zone)
+        guard case .level(_, let factors, _, _)? = day.stress else {
+            Issue.record("no level: \(String(describing: day.stress))")
+            return
+        }
+        #expect(factors.map(\.kind) == [.hrv, .resting, .breathing])
+        #expect(factors.first?.value == 80)
+
+        let noHRV = FakeHealth(
+            sleep: Self.nights, averages: [.resting: Self.averages(usual: 60, day: 58)], samples: Self.stressSamples,
+            failsSamples: [.hrv])
+        let withoutHRV = await HealthDayLoader.load(day: Self.day, reader: noHRV, timeZone: Self.zone)
+        #expect(withoutHRV.stress == .notEnoughData(hrvDays: 0))
+        #expect(withoutHRV.sleep?.night.asleep == 21900)
     }
 
     /// The card reads the distances a workout's tile shows; it reads only, so it asks to share nothing.
@@ -273,6 +428,17 @@ struct HealthDayLoaderTests {
         #expect(types.contains(HKQuantityType(.distanceCycling)))
         #expect(types.contains(HKQuantityType(.distanceSwimming)))
         #expect(types.contains(HKObjectType.workoutType()))
+    }
+
+    /// The stress estimate reads HRV, resting heart rate, sleep, the wrist temperature during sleep and the breathing
+    /// rate.
+    @Test func readSetHasStressInputs() {
+        let types = HealthKitReader.readTypes
+        #expect(types.contains(HKQuantityType(.heartRateVariabilitySDNN)))
+        #expect(types.contains(HKQuantityType(.restingHeartRate)))
+        #expect(types.contains(HKCategoryType(.sleepAnalysis)))
+        #expect(types.contains(HKQuantityType(.appleSleepingWristTemperature)))
+        #expect(types.contains(HKQuantityType(.respiratoryRate)))
     }
 
     @Test func workoutNames() {

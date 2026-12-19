@@ -75,6 +75,11 @@ final class YourDayUITests: XCTestCase {
         // Nothing to keep yet: the card adds nothing by itself.
         showMyDay(app)
         XCTAssertFalse(app.buttons["doneButton"].isEnabled)
+        // The stress estimate replaces the heart tile.
+        let stress = item(app, "stress")
+        XCTAssertTrue(stress.exists)
+        XCTAssertEqual(stress.label, "Stress: Elevated, an estimate")
+        XCTAssertFalse(item(app, "heart").exists)
 
         let sleep = item(app, "sleep")
         XCTAssertTrue(sleep.label.contains("6 h 5 min"), sleep.label)
