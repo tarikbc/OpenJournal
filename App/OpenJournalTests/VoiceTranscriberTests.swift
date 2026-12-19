@@ -189,6 +189,14 @@ struct VoiceTranscriberTests {
         #expect(await TimeLimit.finishes(within: .seconds(5)) { false } == false)
     }
 
+    @Test func quickSuccessIsNeverATimeout() async {
+        // The work ends long before the limit: the answer is always its own, never the timer's false. The race was
+        // rare (1 in 20 000 runs before the fix), so the loop is long; it takes about 0.1 s.
+        for _ in 0..<20_000 {
+            #expect(await TimeLimit.finishes(within: .seconds(5)) { true })
+        }
+    }
+
     @Test func languageMenuIsInstalledPlusIPhone() {
         let english = Locale(identifier: "en-US")
         let portuguese = Locale(identifier: "pt-BR")

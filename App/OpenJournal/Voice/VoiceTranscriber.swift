@@ -107,13 +107,15 @@ enum TimeLimit {
         return await withCheckedContinuation { continuation in
             answer.wait(with: continuation)
             let timer = Task {
-                try? await Task.sleep(for: limit)
+                // A cancelled timer (the work ended) gives no answer.
+                guard (try? await Task.sleep(for: limit)) != nil else { return }
                 answer.give(false)
             }
             Task {
                 let done = await work()
-                timer.cancel()
+                // The answer first, then the timer's end: a woken timer can never give false before it.
                 answer.give(done)
+                timer.cancel()
             }
         }
     }
