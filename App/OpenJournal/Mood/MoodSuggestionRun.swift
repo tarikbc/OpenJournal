@@ -85,8 +85,9 @@ final class MoodSuggestionRun {
     @ObservationIgnored private var done: Set<UUID> = []
     /// All the candidates of this run, the ones done before a Stop included.
     @ObservationIgnored private var total = 0
-    /// The candidates still to read, while the run is active: emptied at Stop, at the end and at the lock.
-    @ObservationIgnored private var queue: [Entry] = []
+    /// The candidates still to read, while the run is active: emptied at Stop, at the end and at the lock, also while
+    /// the model still works on one.
+    @ObservationIgnored private(set) var queue: [Entry] = []
     /// Rows with a save running: a second tap does nothing.
     @ObservationIgnored private var saving: Set<UUID> = []
     /// The run saved entries that no sync was started for yet (`syncSaves()`).
@@ -321,7 +322,7 @@ final class MoodSuggestionRun {
         if refused {
             changedSince.insert(item.id)
             skippedCount += 1
-            removeLater(item, list: list)
+            removeLater(item.id, list: list)
         } else {
             review.removeAll { $0.id == item.id }
             savedCount += 1
@@ -335,14 +336,14 @@ final class MoodSuggestionRun {
         !changedSince.contains(item.id) && review.contains { $0.id == item.id && $0.shown == item.shown }
     }
 
-    /// A refused row goes after `noteTime`.
-    private func removeLater(_ item: ReviewItem, list: Int) {
+    /// A refused row goes after `noteTime`. The wait holds only the row's id, never the entry.
+    private func removeLater(_ id: UUID, list: Int) {
         let noteTime = noteTime
         Task { [weak self] in
             try? await Task.sleep(for: noteTime)
-            guard let self, self.listGeneration == list, self.changedSince.contains(item.id) else { return }
-            self.changedSince.remove(item.id)
-            self.review.removeAll { $0.id == item.id }
+            guard let self, self.listGeneration == list, self.changedSince.contains(id) else { return }
+            self.changedSince.remove(id)
+            self.review.removeAll { $0.id == id }
         }
     }
 

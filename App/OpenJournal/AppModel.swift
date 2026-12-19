@@ -847,13 +847,14 @@ final class AppModel {
     }
 
     /// The line shows for `moodDoneLineTime` (`moodDoneLineVoiceOverTime` while VoiceOver runs), unless it is tapped,
-    /// dismissed or replaced first.
+    /// dismissed or replaced first. The wait holds only the line's id, never the entry.
     private func showDoneLine(_ offer: MoodDoneOffer) {
         moodDoneLine = offer
         let time = isVoiceOverRunning() ? moodDoneLineVoiceOverTime : moodDoneLineTime
+        let id = offer.id
         Task { [weak self] in
             try? await Task.sleep(for: time)
-            guard let self, self.moodDoneLine?.id == offer.id else { return }
+            guard let self, self.moodDoneLine?.id == id else { return }
             self.moodDoneLine = nil
         }
     }

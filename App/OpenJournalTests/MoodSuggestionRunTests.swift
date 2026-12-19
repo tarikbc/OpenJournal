@@ -206,6 +206,7 @@ struct MoodSuggestionRunTests {
         await run.runTask?.value
         #expect(run.state == .finished(saved: 1, review: 2, skipped: 0))
         #expect(!awake.isOn)
+        #expect(run.queue.isEmpty)
 
         // Entries with a mood or too little text never go to the model; a default title is not read.
         #expect(inferrer.texts.count == 3)
@@ -334,10 +335,13 @@ struct MoodSuggestionRunTests {
         run.start()
         await held.arrived.wait()
         let task = run.runTask
+        #expect(run.queue.map(\.id) == [saved[1].id])
         run.cancel()
         #expect(run.state == .stopped(saved: 0, review: 0, left: 2))
         #expect(awake.calls == [true, false])
         #expect(run.runTask == nil)
+        // The entries not read go at once, also while the model still works on one.
+        #expect(run.queue.isEmpty)
 
         held.release.open()
         await task?.value
@@ -634,6 +638,7 @@ struct MoodSuggestionRunTests {
 
         model.lockNow()
         #expect(model.moodSuggestions == nil)
+        #expect(run.queue.isEmpty)
         #expect(run.review.isEmpty)
         #expect(run.state == .idle)
         #expect(!awake.isOn)
