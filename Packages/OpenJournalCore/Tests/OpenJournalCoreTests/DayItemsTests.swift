@@ -198,4 +198,43 @@ import Testing
         #expect(DayItems.toggled(workout, in: added) == input)
         #expect(DayItems.toggled(workout, in: [workout.extra, workout.extra]).isEmpty)
     }
+
+    /// The day's State of Mind from Health is one item a day, after heart. Any mood extra (the mood sheet's, an
+    /// import's) counts as added, and a tap then removes every mood extra: it never replaces one silently.
+    @Test func healthMoodItemToggles() throws {
+        let mood = MoodCheckIn(valence: .pleasant, labels: [.calm, .happy], associations: [.work])
+        let heart = HeartFact(hrv: 41.6, hrvTrend: .lower, resting: nil, restingTrend: nil)
+        let result = items(
+            DayFacts(
+                day: "2026-12-19", sleep: sleepFact, heart: heart, mood: mood,
+                movement: MovementFact(steps: 8_432, exerciseMinutes: nil, daylightMinutes: nil)))
+        #expect(result.map(\.id) == ["sleep", "heart", "mood", "steps"])
+        let item = result[2]
+        #expect(item.kind == .mood)
+        #expect(item.title == "Calm, Happy")
+        #expect(item.detail == "Mood from Health")
+        #expect(item.extra == Extra(kind: "mood", text: "Calm, Happy · Work"))
+        #expect(item.extra == mood.extra)
+        #expect(item.bullet == nil)
+        #expect(item.accessibilityText == "Mood: Calm, Happy · Work")
+
+        // No label: the title is the valence title.
+        let plain = try #require(
+            items(DayFacts(day: "d", mood: MoodCheckIn(valence: .slightlyUnpleasant, associations: [.weather]))).first)
+        #expect(plain.title == "Slightly Unpleasant")
+        #expect(plain.extra.text == "Slightly Unpleasant · Weather")
+        #expect(plain.accessibilityText == "Mood: Slightly Unpleasant · Weather")
+
+        let sheet = Extra(kind: "mood", text: "Stressed · Work")
+        let imported = Extra(kind: "mood", text: "Gratidão")
+        let sleep = Extra(kind: "sleep", text: "7 h asleep")
+        #expect(DayItems.isAdded(item, in: [sheet]))
+        #expect(DayItems.isAdded(item, in: [imported]))
+        #expect(DayItems.isAdded(item, in: [item.extra]))
+        #expect(!DayItems.isAdded(item, in: [sleep]))
+        #expect(!DayItems.isAdded(item, in: []))
+        #expect(DayItems.toggled(item, in: [sleep, sheet, imported]) == [sleep])
+        #expect(DayItems.toggled(item, in: [sleep]) == [sleep, item.extra])
+        #expect(DayItems.toggled(item, in: DayItems.toggled(item, in: [sleep])) == [sleep])
+    }
 }

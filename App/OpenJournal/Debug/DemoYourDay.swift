@@ -30,10 +30,26 @@ private enum DemoClock {
     }
 }
 
-/// Health: a short night against 30 nights of 7 h 30 min, lower HRV, steps and one run. The asked day is the last day
-/// of each read (the loader reads the 30 days before it with it). `-uitest-no-health` makes it hold no data at all.
+/// The demo Health's mood writes, in memory only, shared by the copies of a demo source.
+private final class DemoMoodWrites: Sendable {
+    private struct State {
+        var asked = false
+        var saved: [(checkIn: MoodCheckIn, date: Date)] = []
+    }
+
+    private let state = Mutex(State())
+    var asked: Bool { state.withLock { $0.asked } }
+    var saved: [(checkIn: MoodCheckIn, date: Date)] { state.withLock { $0.saved } }
+    func ask() { state.withLock { $0.asked = true } }
+    func save(_ checkIn: MoodCheckIn, at date: Date) { state.withLock { $0.saved.append((checkIn, date)) } }
+}
+
+/// Health: a short night against 30 nights of 7 h 30 min, lower HRV, a "Calm · Work" mood, steps and one run. The
+/// asked day is the last day of each read (the loader reads the 30 days before it with it). `-uitest-no-health` makes
+/// it hold no data at all. As a mood writer it allows writing once asked, and records each write in memory.
 struct DemoHealth: HealthReading {
     private let asked = DemoAsked()
+    private let writes = DemoMoodWrites()
     private static var isEmpty: Bool { CommandLine.arguments.contains("-uitest-no-health") }
 
     var isAvailable: Bool { true }
@@ -118,6 +134,27 @@ struct DemoHealth: HealthReading {
                 duration: 50 * 60, distance: 14_000),
         ]
         return earlier.filter { interval.contains($0.start) }
+    }
+
+    func stateOfMind(in interval: DateInterval) async throws -> MoodCheckIn? {
+        if Self.isEmpty { return nil }
+        return MoodCheckIn(valence: .pleasant, labels: [.calm], associations: [.work])
+    }
+
+    /// The check-ins written so far, with their dates.
+    var savedMoods: [(checkIn: MoodCheckIn, date: Date)] { writes.saved }
+}
+
+extension DemoHealth: MoodHealthWriting {
+    func writeStatus() -> MoodWriteStatus { writes.asked ? .allowed : .notAsked }
+
+    func requestWrite() async -> MoodWriteStatus {
+        writes.ask()
+        return writeStatus()
+    }
+
+    func save(_ checkIn: MoodCheckIn, at date: Date) async throws {
+        writes.save(checkIn, at: date)
     }
 }
 

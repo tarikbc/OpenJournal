@@ -29,6 +29,7 @@ struct HealthDayLoaderTests {
             var averages: [(metric: HeartMetric, start: Date, days: Int, timeZone: TimeZone)] = []
             var totals: [(metric: MovementMetric, interval: DateInterval)] = []
             var workouts: [DateInterval] = []
+            var moods: [DateInterval] = []
         }
 
         struct Failure: Error {}
@@ -40,17 +41,23 @@ struct HealthDayLoaderTests {
         private let workoutList: [WorkoutFact]
         /// True: a workout read longer than one day (the week's) throws.
         private let failsWeekWorkouts: Bool
+        private let mood: MoodCheckIn?
+        /// True: `stateOfMind` throws.
+        private let failsMood: Bool
         private let calls = Mutex(Calls())
 
         init(
             sleep: [SleepSample]? = [], averages: [HeartMetric: [String: Double]] = [:],
-            totals: [MovementMetric: Double] = [:], workouts: [WorkoutFact] = [], failsWeekWorkouts: Bool = false
+            totals: [MovementMetric: Double] = [:], workouts: [WorkoutFact] = [], failsWeekWorkouts: Bool = false,
+            mood: MoodCheckIn? = nil, failsMood: Bool = false
         ) {
             self.sleep = sleep
             self.averages = averages
             self.totals = totals
             self.workoutList = workouts
             self.failsWeekWorkouts = failsWeekWorkouts
+            self.mood = mood
+            self.failsMood = failsMood
         }
 
         var recorded: Calls { calls.withLock { $0 } }
@@ -83,6 +90,12 @@ struct HealthDayLoaderTests {
             calls.withLock { $0.workouts.append(interval) }
             if failsWeekWorkouts, interval.duration > 2 * 86_400 { throw Failure() }
             return workoutList.filter { $0.start >= interval.start && $0.start < interval.end }
+        }
+
+        func stateOfMind(in interval: DateInterval) async throws -> MoodCheckIn? {
+            calls.withLock { $0.moods.append(interval) }
+            if failsMood { throw Failure() }
+            return mood
         }
     }
 
@@ -221,11 +234,33 @@ struct HealthDayLoaderTests {
         #expect(!HealthKitReader.isNoData(FakeHealth.Failure()))
     }
 
+    /// The day's State of Mind is read over the journal day (05:00 to 05:00). A day with only a mood is not empty; a
+    /// failed mood read leaves the other parts.
+    @Test func loaderReadsTheDaysMood() async {
+        let mood = MoodCheckIn(valence: .pleasant, labels: [.calm], associations: [.work])
+        let health = FakeHealth(mood: mood)
+
+        let day = await HealthDayLoader.load(day: Self.day, reader: health, timeZone: Self.zone)
+
+        #expect(health.recorded.moods == [DateInterval(start: Self.at(12, 19, 5), end: Self.at(12, 20, 5))])
+        #expect(day.mood == mood)
+        #expect(!day.isEmpty)
+
+        let failing = FakeHealth(totals: [.steps: 9120], workouts: [Self.run("day", 12, 19, 18)], failsMood: true)
+        let rest = await HealthDayLoader.load(day: Self.day, reader: failing, timeZone: Self.zone)
+
+        #expect(failing.recorded.moods.count == 1)
+        #expect(rest.mood == nil)
+        #expect(rest.movement == MovementFact(steps: 9120, exerciseMinutes: nil, daylightMinutes: nil))
+        #expect(rest.workouts.map(\.id) == ["day"])
+        #expect(!rest.isEmpty)
+    }
+
     @Test func emptyHealthIsEmpty() async {
         let day = await HealthDayLoader.load(day: Self.day, reader: FakeHealth(), timeZone: Self.zone)
 
         #expect(day.isEmpty)
-        #expect(day == HealthDay(sleep: nil, heart: nil, movement: nil, workouts: [], weekWorkouts: 0))
+        #expect(day == HealthDay(sleep: nil, heart: nil, mood: nil, movement: nil, workouts: [], weekWorkouts: 0))
         #expect(day.sleep?.trend == nil)
         #expect(day.heart?.hrvTrend == nil)
         #expect(day.heart?.restingTrend == nil)

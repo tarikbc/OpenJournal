@@ -20,12 +20,16 @@ public struct MoodCheckIn: Sendable, Equatable {
         self.otherAssociations = otherAssociations
     }
 
+    /// The label part of the mood text: the labels joined by ", ", or the valence title when there is none.
+    public var labelText: String {
+        let words = labels.map(\.title) + otherLabels
+        return words.isEmpty ? valence.title : words.joined(separator: ", ")
+    }
+
     /// The `mood` extra: "<labels> · <associations>". With no label the label part is the valence title; the
     /// association part is left out when empty. `ContentStats.moodWords` reads this text.
     public var extra: Extra {
-        var words = labels.map(\.title) + otherLabels
-        if words.isEmpty { words = [valence.title] }
-        var text = words.joined(separator: ", ")
+        var text = labelText
         let context = associations.map(\.title) + otherAssociations
         if !context.isEmpty { text += " · " + context.joined(separator: ", ") }
         return Extra(kind: "mood", text: text)

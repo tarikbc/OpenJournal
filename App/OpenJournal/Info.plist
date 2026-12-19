@@ -42,6 +42,8 @@
 	<string>OpenJournal uses Face ID to unlock your journal.</string>
 	<key>NSHealthShareUsageDescription</key>
 	<string>OpenJournal shows your sleep, heart, movement and workouts for the day you write about. Health data stays on this iPhone. Only what you add goes into an entry, encrypted.</string>
+	<key>NSHealthUpdateUsageDescription</key>
+	<string>OpenJournal saves the moods you check in to Apple Health when you turn this on in Settings.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>OpenJournal connects to your server and Immich on your home network.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>

@@ -38,6 +38,19 @@ struct MoodCheckInTests {
         for step in MoodValence.allCases { #expect(MoodValence(value: step.value) == step) }
     }
 
+    /// A value that is not a number (from Health or a bad slider value) never traps: it is Neutral. A huge value is
+    /// the first or last step.
+    @Test func valenceOfNonFiniteValueIsNeutral() {
+        #expect(MoodValence(value: .nan) == .neutral)
+        #expect(MoodValence(value: .infinity) == .neutral)
+        #expect(MoodValence(value: -.infinity) == .neutral)
+        #expect(MoodValence(value: .signalingNaN) == .neutral)
+        #expect(MoodValence(value: 1e300) == .veryPleasant)
+        #expect(MoodValence(value: -1e300) == .veryUnpleasant)
+        #expect(MoodValence(value: .greatestFiniteMagnitude) == .veryPleasant)
+        #expect(MoodValence(value: 1) == .veryPleasant)
+    }
+
     @Test func extraText() {
         let both = MoodCheckIn(valence: .pleasant, labels: [.calm, .happy], associations: [.work, .family])
         #expect(both.extra == Extra(kind: "mood", text: "Calm, Happy · Work, Family"))

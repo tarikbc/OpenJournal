@@ -1,7 +1,7 @@
 import Foundation
 
 public enum DayItemKind: String, Sendable, Equatable {
-    case sleep, heart, steps, workout, event
+    case sleep, heart, mood, steps, workout, event
 }
 
 /// One tile of the card. Tapping it adds `extra` to the entry (or removes it again).
@@ -32,12 +32,13 @@ public struct DayItem: Sendable, Equatable, Identifiable {
 public enum DayItems {
     public static let maxEvents = 8
 
-    /// The tiles for `facts`, in this order: sleep, heart, steps, workouts by start, events (all-day first, then by
-    /// start, at most `maxEvents`). A part with no data has no tile.
+    /// The tiles for `facts`, in this order: sleep, heart, mood, steps, workouts by start, events (all-day first, then
+    /// by start, at most `maxEvents`). A part with no data has no tile.
     public static func items(_ facts: DayFacts, locale: Locale, timeZone: TimeZone) -> [DayItem] {
         var result: [DayItem] = []
         if let sleep = facts.sleep, let item = sleepItem(sleep, locale: locale, timeZone: timeZone) { result.append(item) }
         if let heart = facts.heart, let item = heartItem(heart) { result.append(item) }
+        if let mood = facts.mood { result.append(moodItem(mood)) }
         if let movement = facts.movement, let item = stepsItem(movement, locale: locale) { result.append(item) }
         for workout in facts.workouts.sorted(by: { $0.start < $1.start }) {
             result.append(workoutItem(workout, locale: locale, timeZone: timeZone))
@@ -53,8 +54,8 @@ public enum DayItems {
         return result
     }
 
-    /// Sleep, heart and steps are one item a day: any extra of that kind counts. A workout or an event counts when an
-    /// extra has the same kind and text.
+    /// Sleep, heart, mood and steps are one item a day: any extra of that kind counts (any mood, also the mood sheet's
+    /// or an import's). A workout or an event counts when an extra has the same kind and text.
     public static func isAdded(_ item: DayItem, in extras: [Extra]) -> Bool {
         extras.contains { matches(item, $0) }
     }
@@ -66,7 +67,7 @@ public enum DayItems {
 
     private static func matches(_ item: DayItem, _ extra: Extra) -> Bool {
         switch item.kind {
-        case .sleep, .heart, .steps: extra.kind == item.extra.kind
+        case .sleep, .heart, .mood, .steps: extra.kind == item.extra.kind
         case .workout, .event: extra == item.extra
         }
     }
@@ -124,6 +125,15 @@ public enum DayItems {
         return DayItem(
             id: "heart", kind: .heart, title: title, detail: detail, extra: Extra(kind: "heart", text: text),
             bullet: nil, accessibilityText: "Heart: \(text)")
+    }
+
+    /// The day's State of Mind from Health: the title is the label part of the mood text (the labels, or the valence
+    /// title), the extra is the mood text a check-in writes.
+    private static func moodItem(_ mood: MoodCheckIn) -> DayItem {
+        let extra = mood.extra
+        return DayItem(
+            id: "mood", kind: .mood, title: mood.labelText, detail: "Mood from Health", extra: extra, bullet: nil,
+            accessibilityText: "Mood: \(extra.text)")
     }
 
     private static func stepsItem(_ fact: MovementFact, locale: Locale) -> DayItem? {

@@ -19,9 +19,15 @@ public enum MoodValence: Int, CaseIterable, Sendable {
     /// The center of the step's bin, from -1 to 1: (step - 4) x 2/7.
     public var value: Double { Double(rawValue - 4) * 2 / 7 }
 
-    /// The step whose bin (width 2/7, from -1) holds `value`; values out of range give the first or last step.
+    /// The step whose bin (width 2/7, from -1) holds `value`; values out of range give the first or last step. A value
+    /// that is not finite (NaN, infinity) is Neutral.
     public init(value: Double) {
-        let index = Int(((value + 1) / (2.0 / 7.0)).rounded(.down))
+        guard value.isFinite else {
+            self = .neutral
+            return
+        }
+        let clamped = min(1, max(-1, value))
+        let index = Int(((clamped + 1) / (2.0 / 7.0)).rounded(.down))
         self = MoodValence(rawValue: min(7, max(1, index + 1))) ?? .neutral
     }
 }

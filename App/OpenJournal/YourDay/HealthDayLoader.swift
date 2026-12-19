@@ -5,29 +5,32 @@ import OpenJournalCore
 struct HealthDay: Sendable, Equatable {
     var sleep: SleepFact?
     var heart: HeartFact?
+    /// The day's State of Mind: its last daily mood, else its last momentary emotion.
+    var mood: MoodCheckIn?
     var movement: MovementFact?
     /// The day's workouts, by start.
     var workouts: [WorkoutFact] = []
     /// The workouts of the seven journal days that end on the day (at least the day's own).
     var weekWorkouts = 0
 
-    /// No sleep, heart, movement or workout: the card shows one line instead.
+    /// No sleep, heart, mood, movement or workout: the card shows one line instead.
     var isEmpty: Bool {
-        sleep == nil && heart == nil && movement == nil && workouts.isEmpty
+        sleep == nil && heart == nil && mood == nil && movement == nil && workouts.isEmpty
     }
 }
 
-/// Reads a journal day (05:00 to 05:00) from Health and builds its facts. Each part (sleep, heart, movement,
+/// Reads a journal day (05:00 to 05:00) from Health and builds its facts. Each part (sleep, heart, mood, movement,
 /// workouts) is read on its own: a part that fails is missing, the others stay.
 enum HealthDayLoader {
     static func load(day: String, reader: any HealthReading, timeZone: TimeZone) async -> HealthDay {
         async let sleep = sleepFact(day: day, reader: reader, timeZone: timeZone)
         async let heart = heartFact(day: day, reader: reader, timeZone: timeZone)
+        async let mood = moodFact(day: day, reader: reader, timeZone: timeZone)
         async let movement = movementFact(day: day, reader: reader, timeZone: timeZone)
         async let workouts = workoutFacts(day: day, reader: reader, timeZone: timeZone)
         let (dayWorkouts, weekWorkouts) = await workouts
         return HealthDay(
-            sleep: await sleep, heart: await heart, movement: await movement, workouts: dayWorkouts,
+            sleep: await sleep, heart: await heart, mood: await mood, movement: await movement, workouts: dayWorkouts,
             weekWorkouts: weekWorkouts)
     }
 
@@ -83,6 +86,12 @@ enum HealthDayLoader {
         } catch {
             return (nil, [])
         }
+    }
+
+    /// The State of Mind of the journal day (05:00 to 05:00). Nil when the read fails.
+    private static func moodFact(day: String, reader: any HealthReading, timeZone: TimeZone) async -> MoodCheckIn? {
+        guard let interval = DayWindows.journalDay(day, timeZone: timeZone) else { return nil }
+        return try? await reader.stateOfMind(in: interval)
     }
 
     /// The day's steps, exercise minutes and daylight minutes, rounded. A total of 0 is missing; nil when all are.
