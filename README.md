@@ -346,8 +346,10 @@ Its [README](Tools/openjournal-migrate/README.md) has the full procedure and its
 - **Mood suggestions:** entry text is read only by Apple's on-device model on this iPhone; nothing
   is sent anywhere to suggest a mood. While you write, the model also reads the day's stress level
   from the Your day card, when it has one; "Suggest moods" does not. "Suggest moods" saves the sure
-  suggestions into their entries without a tap, and lists the others for you to check. A suggestion
-  that is saved goes into the entry, encrypted like the rest. Moods saved by "Suggest moods" or by
+  suggestions into their entries without a tap, and lists the others for you to check; tap a row to
+  read its entry first. Under "Saved automatically" it lists the moods it saved by itself, to Keep,
+  Change or Undo (Undo takes away only that mood). A suggestion that is saved goes into the entry,
+  encrypted like the rest. Moods saved by "Suggest moods" or by
   "Add" after Done are never written to Apple Health. A suggestion that you save in the mood sheet
   is your own check-in, as above. While the "Suggest moods" page shows a run, the screen stays on.
   Suggestions that are not saved are not stored or logged, and the lock clears them.
