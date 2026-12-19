@@ -23,9 +23,9 @@ struct EditorServices {
 }
 
 /// The editor (screen 3): Cancel, the journal day, Done; the photos and videos in a row (tap to view, drag or the
-/// context menu to reorder, remove); the title; the places; the text as rich text (bullets, bold and italic, stored
-/// as Markdown: `RichTextController`); the note "Encrypted on this iPhone"; and a floating glass toolbar: Today's
-/// photos, the photo library, Place, and Text style.
+/// context menu to reorder, remove); the title; the places; the "Your day" card (`YourDayCard`); the text as rich text
+/// (bullets, bold and italic, stored as Markdown: `RichTextController`); the note "Encrypted on this iPhone"; and a
+/// floating glass toolbar: Today's photos, the photo library, Place, and Text style.
 ///
 /// It edits a draft that the app made and registered (`AppModel.openEditor`). The app saves that draft when it leaves
 /// the foreground and before the device lock, and unregisters it when the editor's sheet is dismissed, never when a
@@ -51,6 +51,10 @@ struct EditorView: View {
     @State private var pickerItems: [PhotosPickerItem] = []
     @State private var libraryProblem: LibraryAddResult?
     @State private var viewer: ViewerTarget?
+    /// The "Your day" card's model, made once for this editor (`showYourDay`): nil when the card is off, the journal
+    /// is locked, or after "Not now". The view holds it; the app keeps only a weak link to clear it at the lock.
+    @State private var yourDay: YourDayModel?
+    @State private var madeYourDay = false
     @FocusState private var focus: Field?
 
     private enum Field: Hashable { case title }
@@ -87,6 +91,19 @@ struct EditorView: View {
                 if !draft.places.isEmpty {
                     placeChips
                         .padding(.top, 10)
+                }
+                if let yourDay, yourDay.choice != .off, yourDay.phase != .cleared {
+                    YourDayCard(
+                        model: yourDay, draft: draft,
+                        onPrompt: { prompt in
+                            draft.insertPrompt(prompt)
+                            editor.focus()
+                        },
+                        onBullet: { bullet in draft.insertBullet(bullet) },
+                        onHide: { self.yourDay = nil }
+                    )
+                    .padding(.horizontal, 20)
+                    .padding(.top, 12)
                 }
                 // A new entry's text starts with an empty bullet; the text view has the accessibility identifier
                 // "entryBodyEditor".
@@ -145,7 +162,12 @@ struct EditorView: View {
                 Text(Self.libraryProblemMessage(problem))
             }
             .onChange(of: pickerItems) { _, items in addPicked(items) }
+            .onChange(of: draft.day) { _, day in
+                guard let yourDay else { return }
+                Task { await yourDay.setDay(EntryDay.string(from: day)) }
+            }
             .task { await focusNewEntry() }
+            .task { await showYourDay() }
         }
         // A swipe down must never drop typed text.
         .interactiveDismissDisabled(draft.hasUnsavedChanges)
@@ -546,6 +568,18 @@ struct EditorView: View {
         guard isNew, !focusedOnOpen, RichMarkdown.isBlank(draft.text) else { return }
         focusedOnOpen = true
         await editor.focusWhenShown()
+    }
+
+    /// Makes the "Your day" card once for this editor, then reads its day when it shows open. Nothing is read while it
+    /// is collapsed, before "Show my day", or when its day is already read; a load that runs is joined. Shown again
+    /// (after the full-screen viewer), a load that the viewer cancelled starts again.
+    private func showYourDay() async {
+        if !madeYourDay {
+            madeYourDay = true
+            yourDay = services.makeYourDay?(EntryDay.string(from: draft.day))
+        }
+        guard let yourDay, yourDay.phase != .ready else { return }
+        await yourDay.load()
     }
 
     private func cancel() {
