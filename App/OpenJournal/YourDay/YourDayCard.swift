@@ -270,17 +270,20 @@ struct YourDayCard: View {
     }
 }
 
-/// A tile of the card: the kind's icon and the add mark (a check when added), then the title and the detail.
+/// A tile of the card: the kind's icon and the add mark (a check when added), then the title (one line) and the
+/// detail (up to two lines, so the trend words show). The widest tile grows with the text size.
 private struct DayTile: View {
     let title: String
     let detail: String
     let systemImage: String
     let isAdded: Bool
 
+    @ScaledMetric(relativeTo: .subheadline) private var maxWidth: CGFloat = 220
+
     private static let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
 
     var body: some View {
-        WidthRange(min: 120, max: 220) {
+        WidthRange(min: 120, max: maxWidth) {
             face
                 .padding(12)
         }
@@ -310,7 +313,8 @@ private struct DayTile: View {
             Text(detail)
                 .font(.caption)
                 .foregroundStyle(.secondary)
-                .lineLimit(1)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 }
