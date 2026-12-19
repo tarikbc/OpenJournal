@@ -58,7 +58,7 @@ struct MediaImageModelTests {
         let refused = FakeMedia(picture: .failure(ImmichError.unauthorized))
         let refusedModel = MediaImageModel(ref: immichRef(id), size: .thumbnail, media: refused)
         await refusedModel.load()
-        #expect(refusedModel.state == .offline(nil))
+        #expect(refusedModel.state == .keyRefused(nil))
         #expect(refused.existsCalls == 0)
         let broken = FakeMedia(picture: .failure(ImmichError.http(500)), existence: .success(true))
         let brokenModel = MediaImageModel(
@@ -167,6 +167,38 @@ struct MediaImageModelTests {
         #expect(MediaImageModel.nextDelay(after: .seconds(300)) == .seconds(300))
     }
 
+    /// Immich refused the key (401 or 403): the photo says so, not "offline", and says where to change the key. Full
+    /// screen still shows the thumbnail this iPhone has.
+    @Test func refusedKeySaysSo() async throws {
+        let id = UUID().uuidString
+        for error in [ImmichError.unauthorized, .forbidden] {
+            let model = MediaImageModel(
+                ref: immichRef(id), size: .thumbnail, media: FakeMedia(picture: .failure(error)))
+            await model.load()
+            #expect(model.state == .keyRefused(nil))
+            #expect(
+                MediaImageView.accessibilityLabel(ref: model.ref, state: model.state)
+                    == "Photo, Immich refused the key. Change it in Settings.")
+        }
+        #expect(MediaImageModel.keyRefusedText == "Immich refused the key")
+        #expect(MediaImageModel.keyRefusedHint == "Change it in Settings.")
+
+        let thumbnail = TestPictures.image(width: 4, height: 3)
+        let full = MediaImageModel(
+            ref: immichRef(id), size: .preview,
+            media: FakeMedia(picture: .failure(ImmichError.forbidden), disk: [.thumbnail: thumbnail]))
+        await full.load()
+        #expect(full.state == .keyRefused(thumbnail))
+
+        // A video too.
+        let video = VideoModel(
+            assetId: id,
+            media: FakeMedia(picture: .failure(ImmichError.unauthorized), videoFailure: ImmichError.unauthorized),
+            statuses: VideoModel.steady)
+        await video.load()
+        #expect(video.state == .keyRefused)
+    }
+
     /// Immich refused the key: waiting does not help (a new key loads every cell again), so only a network change
     /// tries again (a proxy on the away address can refuse too).
     @Test func refusedKeyTriesAgainOnlyAfterANetworkChange() async throws {
@@ -177,7 +209,7 @@ struct MediaImageModelTests {
             retrySettle: .milliseconds(5))
         let running = Task { await model.run() }
         defer { running.cancel() }
-        #expect(await eventually { model.state == .offline(nil) })
+        #expect(await eventually { model.state == .keyRefused(nil) })
         try await Task.sleep(for: .milliseconds(200))
         #expect(media.imageCalls == 1)
 

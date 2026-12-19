@@ -65,6 +65,18 @@ final class MediaImageModel {
         case onIPhone
         /// "Processing in Immich": Immich has the asset but not its picture yet (a photo linked just after its upload).
         case processing
+        /// Immich refused the key (401, 403): a cached smaller picture, or nil for the placeholder. Waiting does not
+        /// help; a new key in Settings does.
+        case keyRefused(UIImage?)
+    }
+
+    static let keyRefusedText = "Immich refused the key"
+    static let keyRefusedHint = "Change it in Settings."
+
+    /// Immich refused the key (not offline, not missing).
+    static func isKeyRefusal(_ error: Error) -> Bool {
+        guard let error = error as? ImmichError else { return false }
+        return error == .unauthorized || error == .forbidden
     }
 
     static let missingText = "Not in Immich"
@@ -84,8 +96,6 @@ final class MediaImageModel {
     @ObservationIgnored private let retryDelay: Duration
     /// After a network change, the wait for the path to settle before the next try.
     @ObservationIgnored private let retrySettle: Duration
-    /// The last try failed because Immich refused the key (401, 403).
-    @ObservationIgnored private var keyRefused = false
 
     /// The longest wait between two tries while Immich cannot give the picture.
     static let maxRetryDelay: Duration = .seconds(300)
@@ -142,7 +152,13 @@ final class MediaImageModel {
         while true {
             let seen = media?.network?.value
             await loadImmich(id)
-            guard case .offline = state, let media, !Task.isCancelled else { return }
+            let keyRefused: Bool
+            switch state {
+            case .offline: keyRefused = false
+            case .keyRefused: keyRefused = true
+            default: return
+            }
+            guard let media, !Task.isCancelled else { return }
             if keyRefused, media.network == nil { return }
             await Self.waitForRetry(
                 after: keyRefused ? nil : delay, settle: retrySettle, network: media.network, seen: seen)
@@ -192,11 +208,10 @@ final class MediaImageModel {
                     state = .missing
                     return
                 case .offline:
-                    keyRefused = (error as? ImmichError).map { $0 == .unauthorized || $0 == .forbidden } ?? false
                     // Offline full screen still shows the thumbnail when this iPhone has it.
                     let fallback = size == .preview ? await media.storedImage(id: id, size: .thumbnail) : nil
                     guard !Task.isCancelled else { return }
-                    state = .offline(fallback)
+                    state = Self.isKeyRefusal(error) ? .keyRefused(fallback) : .offline(fallback)
                     return
                 case .processing:
                     state = .processing
@@ -293,6 +308,23 @@ struct MediaImageView: View {
             MediaPlaceholder(systemImage: "iphone", text: MediaImageModel.onIPhoneText)
         case .processing:
             MediaPlaceholder(systemImage: "hourglass", text: MediaImageModel.processingText)
+        case .keyRefused(.some(let image)):
+            // Full screen: the thumbnail this iPhone has, and why there is no more.
+            Image(uiImage: image)
+                .resizable()
+                .aspectRatio(contentMode: contentMode)
+                .overlay(alignment: .bottom) {
+                    Label(
+                        "\(MediaImageModel.keyRefusedText). \(MediaImageModel.keyRefusedHint)", systemImage: "key.slash"
+                    )
+                    .font(.footnote)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .glassEffect()
+                    .padding(.bottom, 12)
+                }
+        case .keyRefused(.none):
+            MediaPlaceholder(systemImage: "key.slash", text: MediaImageModel.keyRefusedText)
         }
     }
 
@@ -310,6 +342,7 @@ struct MediaImageView: View {
             case .onIPhone: MediaImageModel.onIPhoneText
             case .processing: MediaImageModel.processingText
             case .loading: "Loading"
+            case .keyRefused: "\(MediaImageModel.keyRefusedText). \(MediaImageModel.keyRefusedHint)"
             case .image, .offline(.some): nil
             }
         let caption = ref.caption?.trimmingCharacters(in: .whitespacesAndNewlines)

@@ -93,18 +93,21 @@ final class FakeMedia: MediaLoading, @unchecked Sendable {
     private let memory: UIImage?
     private let disk: [ImmichMediaSize: UIImage]
     private let video: URL?
+    private let videoFailure: (any Error)?
     let network: NetworkGeneration?
     private var _existsCalls = 0
 
     init(
         picture: Result<UIImage, Error>, existence: Result<Bool, Error> = .success(true), memory: UIImage? = nil,
-        disk: [ImmichMediaSize: UIImage] = [:], video: URL? = nil, network: NetworkGeneration? = nil
+        disk: [ImmichMediaSize: UIImage] = [:], video: URL? = nil, videoFailure: (any Error)? = nil,
+        network: NetworkGeneration? = nil
     ) {
         _picture = picture
         self.existence = existence
         self.memory = memory
         self.disk = disk
         self.video = video
+        self.videoFailure = videoFailure
         self.network = network
     }
 
@@ -130,6 +133,7 @@ final class FakeMedia: MediaLoading, @unchecked Sendable {
     }
 
     func playbackAsset(id: String) async throws -> AVURLAsset {
+        if let videoFailure { throw videoFailure }
         guard let video else { throw URLError(.notConnectedToInternet) }
         return AVURLAsset(url: video)
     }

@@ -113,6 +113,8 @@ final class VideoModel {
         case offline
         /// AVFoundation could not play the video that Immich gave (its item failed).
         case unplayable
+        /// Immich refused the key (401, 403).
+        case keyRefused
     }
 
     static let unplayableText = "This video cannot play"
@@ -252,6 +254,11 @@ final class VideoModel {
             watch(item, of: player, generation: generation)
             if let point = resumePoint { await resume(player, at: point, generation: generation) }
         } catch {
+            if MediaImageModel.isKeyRefusal(error) {
+                guard generation == self.generation, !Task.isCancelled else { return }
+                state = .keyRefused
+                return
+            }
             guard let failure = await MediaFailure.classify(error, id: assetId, media: media),
                 generation == self.generation, !Task.isCancelled
             else { return }
@@ -393,6 +400,18 @@ private struct VideoPage: View {
                 MediaPlaceholder(systemImage: "video.badge.exclamationmark", text: MediaImageModel.missingText)
             case .unplayable:
                 MediaPlaceholder(systemImage: "video.slash", text: VideoModel.unplayableText)
+            case .keyRefused:
+                ZStack {
+                    MediaImageView(
+                        ref: MediaRef(link: .immich(assetId: assetId), type: .video), size: .preview, contentMode: .fit)
+                    Label(
+                        "\(MediaImageModel.keyRefusedText). \(MediaImageModel.keyRefusedHint)", systemImage: "key.slash"
+                    )
+                    .font(.footnote)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .glassEffect()
+                }
             case .offline:
                 ZStack {
                     MediaImageView(
