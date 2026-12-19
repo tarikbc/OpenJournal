@@ -61,8 +61,9 @@ final class MoodUITests: XCTestCase {
         XCTAssertEqual(title.label, "Neutral")
         XCTAssertTrue(app.navigationBars["How did the day feel?"].exists)
         XCTAssertTrue(app.staticTexts["What describes this feeling?"].exists)
+        // A new check-in can be saved as it opens (Neutral).
         let save = app.buttons["moodSaveButton"]
-        XCTAssertFalse(save.isEnabled)
+        XCTAssertTrue(save.isEnabled)
         XCTAssertFalse(app.buttons["moodRemoveButton"].exists)
 
         // From the middle (Neutral) to step 6 of 7 (Pleasant).

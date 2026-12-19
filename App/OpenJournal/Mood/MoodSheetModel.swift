@@ -4,9 +4,9 @@ import OpenJournalCore
 
 /// The mood sheet's state: how pleasant the day felt (seven steps), the feeling words and what had the biggest impact,
 /// in the order picked. A new check-in starts at Neutral with nothing picked; an entry's mood (`EditorDraft.mood`)
-/// opens with its words picked, and its words that are not Apple's (an import's) are kept as text after them. Save is
-/// on only after a change (`hasChanges`), so opening the sheet never changes the entry. Nothing here is stored or
-/// logged.
+/// opens with its words picked, and its words that are not Apple's (an import's) are kept as text after them. A new
+/// check-in can be saved as it opens (Neutral with no words); for an entry's mood Save is on only after a change
+/// (`hasChanges`), so opening the sheet never changes the entry. Nothing here is stored or logged.
 @MainActor @Observable
 final class MoodSheetModel: Identifiable {
     var valence: MoodValence
@@ -62,6 +62,6 @@ final class MoodSheetModel: Identifiable {
             otherAssociations: otherAssociations)
     }
 
-    /// The check-in differs from the one the sheet opened with: Save is on.
-    var hasChanges: Bool { result != start }
+    /// Save is on: a new check-in (the entry has no mood), or a check-in that differs from the entry's mood.
+    var hasChanges: Bool { !hasMood || result != start }
 }
