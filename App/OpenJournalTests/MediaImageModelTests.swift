@@ -124,6 +124,84 @@ struct MediaImageModelTests {
         #expect(slow.requests.filter { $0.url?.path.hasSuffix("/thumbnail") == true }.count == 2)
     }
 
+    /// Offline: the cell tries again after a network change (once the path settles), without waiting for its timer.
+    @Test func offlineTriesAgainAfterANetworkChange() async throws {
+        let network = NetworkGeneration()
+        let media = FakeMedia(picture: .failure(URLError(.notConnectedToInternet)), network: network)
+        let model = MediaImageModel(
+            ref: immichRef(UUID().uuidString), size: .thumbnail, media: media, retryDelay: .seconds(3600),
+            retrySettle: .milliseconds(20))
+        let running = Task { await model.run() }
+        defer { running.cancel() }
+        #expect(await eventually { model.state == .offline(nil) })
+        #expect(media.imageCalls == 1)
+
+        // Back online: the next network change brings the picture.
+        let picture = TestPictures.image(width: 4, height: 3)
+        media.picture = .success(picture)
+        network.advance()
+        #expect(await eventually { model.state == .image(picture) })
+        #expect(media.imageCalls == 2)
+        await running.value
+    }
+
+    /// Offline with no network change (Immich came back, a weak signal got better): the cell tries again after a
+    /// while, each time waiting twice as long.
+    @Test func offlineTriesAgainAfterAWhile() async throws {
+        let media = FakeMedia(picture: .failure(URLError(.timedOut)))
+        let model = MediaImageModel(
+            ref: immichRef(UUID().uuidString), size: .thumbnail, media: media, retryDelay: .milliseconds(40))
+        let running = Task { await model.run() }
+        defer { running.cancel() }
+        #expect(await eventually { media.imageCalls >= 3 })
+        #expect(model.state == .offline(nil))
+
+        let picture = TestPictures.image(width: 4, height: 3)
+        media.picture = .success(picture)
+        #expect(await eventually { model.state == .image(picture) })
+        await running.value
+        #expect(MediaImageModel.maxRetryDelay == .seconds(300))
+    }
+
+    /// Only "offline" tries again: a missing asset, a photo with no Immich, or a cell that went away stops.
+    @Test func retryOnlyWhileOffline() async throws {
+        let missing = FakeMedia(picture: .failure(ImmichError.http(404)), existence: .success(false))
+        let gone = MediaImageModel(
+            ref: immichRef(UUID().uuidString), size: .thumbnail, media: missing, retryDelay: .milliseconds(10))
+        await gone.run()
+        #expect(gone.state == .missing)
+        #expect(missing.imageCalls == 1)
+
+        // No Immich key: nothing to try again with.
+        let keyless = MediaImageModel(
+            ref: immichRef(UUID().uuidString), size: .thumbnail, media: nil, retryDelay: .milliseconds(10))
+        await keyless.run()
+        #expect(keyless.state == .offline(nil))
+
+        // The cell went away: its task is cancelled and no more tries go out.
+        let offline = FakeMedia(picture: .failure(URLError(.notConnectedToInternet)))
+        let model = MediaImageModel(
+            ref: immichRef(UUID().uuidString), size: .thumbnail, media: offline, retryDelay: .milliseconds(30))
+        let running = Task { await model.run() }
+        #expect(await eventually { offline.imageCalls == 1 })
+        running.cancel()
+        await running.value
+        let calls = offline.imageCalls
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(offline.imageCalls == calls)
+    }
+
+    /// A new Immich key makes a new media layer: every cell loads again with it, also one that showed offline.
+    @Test func loadKeyFollowsTheMediaLayer() {
+        let ref = immichRef(UUID().uuidString)
+        let first = FakeMedia(picture: .failure(URLError(.notConnectedToInternet)))
+        let second = FakeMedia(picture: .failure(URLError(.notConnectedToInternet)))
+        let key = MediaImageView.loadKey(ref: ref, size: .thumbnail, fill: nil, media: first, library: nil)
+        #expect(key == MediaImageView.loadKey(ref: ref, size: .thumbnail, fill: nil, media: first, library: nil))
+        #expect(key != MediaImageView.loadKey(ref: ref, size: .thumbnail, fill: nil, media: second, library: nil))
+        #expect(key != MediaImageView.loadKey(ref: ref, size: .thumbnail, fill: nil, media: nil, library: nil))
+    }
+
     @Test func offlinePreviewShowsCachedThumbnail() async throws {
         let folder = TemporaryFolder()
         defer { folder.cleanUp() }

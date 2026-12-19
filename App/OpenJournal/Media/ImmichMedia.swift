@@ -3,8 +3,9 @@ import Foundation
 import OpenJournalCore
 import UIKit
 
-/// What the media views need from Immich. `ImmichMedia` is the real one; tests use fakes.
-protocol MediaLoading: Sendable {
+/// What the media views need from Immich. `ImmichMedia` is the real one; tests use fakes. A reference type: a view
+/// loads again when it gets another one (a new Immich key makes a new media layer).
+protocol MediaLoading: AnyObject, Sendable {
     /// The picture when it is in memory now. No disk, no network, no wait.
     func cachedImage(id: String, size: ImmichMediaSize) -> UIImage?
     /// The picture from memory or disk only (for example a thumbnail to show while Immich is offline).

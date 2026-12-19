@@ -87,7 +87,8 @@ struct FakeImmichServer {
 /// A fake `MediaLoading` with set answers. It counts the lookups.
 final class FakeMedia: MediaLoading, @unchecked Sendable {
     private let lock = NSLock()
-    private let picture: Result<UIImage, Error>
+    private var _picture: Result<UIImage, Error>
+    private var _imageCalls = 0
     private let existence: Result<Bool, Error>
     private let memory: UIImage?
     private let disk: [ImmichMediaSize: UIImage]
@@ -99,7 +100,7 @@ final class FakeMedia: MediaLoading, @unchecked Sendable {
         picture: Result<UIImage, Error>, existence: Result<Bool, Error> = .success(true), memory: UIImage? = nil,
         disk: [ImmichMediaSize: UIImage] = [:], video: URL? = nil, network: NetworkGeneration? = nil
     ) {
-        self.picture = picture
+        _picture = picture
         self.existence = existence
         self.memory = memory
         self.disk = disk
@@ -108,10 +109,20 @@ final class FakeMedia: MediaLoading, @unchecked Sendable {
     }
 
     var existsCalls: Int { lock.withLock { _existsCalls } }
+    var imageCalls: Int { lock.withLock { _imageCalls } }
+
+    /// The answer to `image(id:size:)`: change it to bring Immich back.
+    var picture: Result<UIImage, Error> {
+        get { lock.withLock { _picture } }
+        set { lock.withLock { _picture = newValue } }
+    }
 
     func cachedImage(id: String, size: ImmichMediaSize) -> UIImage? { memory }
     func storedImage(id: String, size: ImmichMediaSize) async -> UIImage? { disk[size] }
-    func image(id: String, size: ImmichMediaSize) async throws -> UIImage { try picture.get() }
+    func image(id: String, size: ImmichMediaSize) async throws -> UIImage {
+        lock.withLock { _imageCalls += 1 }
+        return try picture.get()
+    }
 
     func exists(id: String) async throws -> Bool {
         lock.withLock { _existsCalls += 1 }
