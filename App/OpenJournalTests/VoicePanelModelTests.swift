@@ -4,13 +4,16 @@ import Synchronization
 import Testing
 @testable import OpenJournal
 
-/// A transcriber that a test drives: it records each start and stop, sends what the test gives it, and at a stop sends
-/// `lastEvents` before its stream ends, as the real one sends the phrase that it still finishes from what it heard.
+/// A transcriber that a test drives: it records each start, stop and cancel, sends what the test gives it, and at a stop
+/// sends `lastEvents` before its stream ends, as the real one sends the phrase that it still finishes from what it
+/// heard. A cancel sends `lastEvents` too, as a phrase that the real one finished just before the cancel would come:
+/// the panel must drop it.
 final class ScriptedTranscriber: VoiceTranscribing {
     private struct State {
         var events: AsyncThrowingStream<VoiceEvent, Error>.Continuation?
         var starts: [Locale] = []
         var stops = 0
+        var cancels = 0
         var stopHeld: CheckedContinuation<Void, Never>?
     }
 
@@ -29,6 +32,7 @@ final class ScriptedTranscriber: VoiceTranscribing {
     var starts: [Locale] { state.withLock { $0.starts } }
     /// The number of `stop()` calls (counted when a stop begins).
     var stops: Int { state.withLock { $0.stops } }
+    var cancels: Int { state.withLock { $0.cancels } }
     var isStopHeld: Bool { state.withLock { $0.stopHeld != nil } }
 
     func start(locale: Locale) async throws -> AsyncThrowingStream<VoiceEvent, Error> {
@@ -45,6 +49,16 @@ final class ScriptedTranscriber: VoiceTranscribing {
             await withCheckedContinuation { continuation in state.withLock { $0.stopHeld = continuation } }
         }
         let events = state.withLock { state in
+            defer { state.events = nil }
+            return state.events
+        }
+        for event in lastEvents { events?.yield(event) }
+        events?.finish()
+    }
+
+    func cancel() async {
+        let events = state.withLock { state in
+            state.cancels += 1
             defer { state.events = nil }
             return state.events
         }
@@ -153,12 +167,52 @@ struct VoicePanelModelTests {
         #expect(panel.state == .idle)
         #expect(panel.volatileText.isEmpty)
         #expect(!panel.isListening)
+        #expect(panel.isFinishing)
         transcriber.releaseStop()
         await stopping.value
         #expect(entry.phrases == ["Lunch with Ana"])
         #expect(panel.volatileText.isEmpty)
         #expect(panel.state == .idle)
+        #expect(!panel.isFinishing)
         #expect(transcriber.stops == 1)
+        #expect(transcriber.cancels == 0)
+    }
+
+    /// A second stop while the first one still waits for the transcriber (Stop, then Done) returns only after the last
+    /// phrase went in.
+    @Test func secondStopWaitsForTheFirst() async throws {
+        let transcriber = ScriptedTranscriber(lastEvents: [.phrase("Lunch with Ana")], holdsStop: true)
+        let (panel, entry) = panel(transcriber)
+        await panel.start(locale: Self.english)
+        let first = Task { await panel.stop() }
+        #expect(await eventually { transcriber.isStopHeld })
+
+        let second = Task {
+            await panel.stop()
+            return entry.phrases
+        }
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(entry.phrases.isEmpty)
+        #expect(panel.isFinishing)
+        transcriber.releaseStop()
+        // What the entry had when the second stop returned.
+        #expect(await second.value == ["Lunch with Ana"])
+        await first.value
+        #expect(transcriber.stops == 1)
+        #expect(!panel.isFinishing)
+    }
+
+    /// Close (the lock, the editor's close) cancels the transcriber (no finalize) and drops a phrase that still comes.
+    @Test func closeCancelsAndDropsTheLastPhrase() async throws {
+        let transcriber = ScriptedTranscriber(lastEvents: [.phrase("Lunch with Ana")])
+        let (panel, entry) = panel(transcriber)
+        await panel.start(locale: Self.english)
+        panel.close()
+        #expect(panel.state == .idle)
+        #expect(await eventually { transcriber.cancels == 1 })
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(transcriber.stops == 0)
+        #expect(entry.phrases.isEmpty)
     }
 
     /// The language's speech model downloads first: "Downloading the speech model…" with its progress, then

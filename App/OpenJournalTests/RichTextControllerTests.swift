@@ -394,6 +394,19 @@ struct RichTextControllerTests {
         #expect(spaced.markdown == "Slow day")
     }
 
+    /// Text that the keyboard still composes (marked text) is committed first, and the line is read after the commit:
+    /// the composed word stays the bullet's text, and the phrase becomes the next bullet.
+    @Test func markedTextIsCommittedBeforeThePhrase() throws {
+        let rig = try Rig(RichMarkdown.emptyBullet)
+        rig.textView.becomeFirstResponder()
+        rig.textView.setMarkedText("Gym", selectedRange: NSRange(location: 3, length: 0))
+        #expect(rig.textView.markedTextRange != nil)
+        rig.controller.insertPhrase("Lunch with Ana")
+        #expect(rig.textView.markedTextRange == nil)
+        #expect(rig.markdown == "- Gym\n- Lunch with Ana")
+        #expect(rig.textView.selectedRange == NSRange(location: 18, length: 0))
+    }
+
     /// `insertAtCursor` makes its new lines bullets or normal lines as asked, and each insert is one undo step (the
     /// text view's own), with redo.
     @Test func insertAtCursorIsOneUndoStep() throws {

@@ -523,11 +523,12 @@ final class AppModel {
     func scenePhase(_ phase: ScenePhase) {
         isCovered = phase != .active
         sceneIsActive = phase == .active
+        // The microphone is never on in the background. As with Stop, the last finished phrase still goes in: before
+        // the save below, which waits for it.
+        if phase == .background { voicePanel?.stopWithoutWaiting() }
         if phase != .active { saveOpenDraft() }
         switch phase {
         case .background:
-            // The microphone is never on in the background. As with Stop, the last finished phrase still goes in.
-            voicePanel?.stopWithoutWaiting()
             wasBackgrounded = true
             lock.didEnterBackground()
         case .active:
@@ -672,13 +673,16 @@ final class AppModel {
     }
 
     /// The app leaves the foreground: the open editor's draft is saved as a normal local edit, with background time
-    /// from iOS so a suspension does not stop the write halfway. A blank draft is not saved.
+    /// from iOS so a suspension does not stop the write halfway. A voice panel's stop that still waits for its last
+    /// phrase goes first, so the save has it. A blank draft is not saved.
     @discardableResult
     func saveOpenDraft() -> Task<Void, Never>? {
-        guard let draft = openDraft, draft.hasChangesToKeep, repository != nil else { return nil }
+        let panel = voicePanel?.isFinishing == true ? voicePanel : nil
+        guard let draft = openDraft, draft.hasChangesToKeep || panel != nil, repository != nil else { return nil }
         let hold = BackgroundHold(backgroundTime, name: "OpenJournal: save the open entry") {}
         let task = Task {
-            try? await draft.save()
+            await panel?.waitForStop()
+            if draft.hasChangesToKeep { try? await draft.save() }
             hold.end()
         }
         draftSaveTask = task

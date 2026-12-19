@@ -159,6 +159,33 @@ struct VoiceTranscriberTests {
         #expect(setUps.value == 0)
     }
 
+    @Test func cancelDuringStartWins() async throws {
+        // The lock cancels while start still waits: the cancel wins as a stop does, and no run goes to the microphone.
+        let gate = Gate()
+        let setUps = Counter()
+        let transcriber = SpeechAnalyzerTranscriber(steps: Self.steps(gate: gate, setUps: setUps))
+        let starting = Task { try await transcriber.start(locale: Locale(identifier: "en_US")) }
+        #expect(await eventually { gate.isWaiting })
+
+        await transcriber.cancel()
+        gate.open()
+        let (events, failure) = await drain(try await starting.value)
+        #expect(events.isEmpty)
+        #expect(failure == nil)
+        #expect(setUps.value == 0)
+    }
+
+    @Test func fakeCancelEndsTheStreamAtOnce() async throws {
+        let fake = FakeTranscriber(phrases: ["Went to the gym"], pause: .seconds(30))
+        let heard = Heard()
+        let listening = heard.listen(to: try await fake.start(locale: Locale(identifier: "en_US")))
+
+        await fake.cancel()
+        try await listening.value
+        #expect(heard.ended)
+        #expect(heard.events.isEmpty)
+    }
+
     @Test func startAfterStopStillListens() async throws {
         // A stop before a start does not block it: the run goes on to its setup.
         let setUps = Counter()

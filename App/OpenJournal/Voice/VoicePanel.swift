@@ -1,10 +1,10 @@
 import SwiftUI
 import UIKit
 
-/// The voice panel above the editor's toolbar while the microphone button is in use (`VoicePanelModel`):
-/// "Listening…" with what it hears now in grey (never in the entry), the language menu and Stop; "Downloading the
-/// speech model…" while the language's model downloads; a note when the microphone or speech access is off, or when
-/// listening failed.
+/// The voice panel above the editor's toolbar while the microphone button is in use (`VoicePanelModel`): "Asking for
+/// access…" while it asks for the permissions and starts; "Listening…" with what it hears now in grey (never in the
+/// entry), the language menu and Stop; "Downloading the speech model…" while the language's model downloads; a note
+/// when the microphone or speech access is off, or when listening failed.
 struct VoicePanel: View {
     let model: VoicePanelModel
     @Environment(\.openURL) private var openURL
@@ -16,7 +16,15 @@ struct VoicePanel: View {
                 EmptyView()
             case .asking:
                 HStack(spacing: 10) {
-                    ProgressView()
+                    HStack(spacing: 10) {
+                        ProgressView()
+                        Text("Asking for access…")
+                            .font(.subheadline.weight(.semibold))
+                            .lineLimit(1)
+                    }
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("Asking for access to the microphone and speech recognition")
+                    .accessibilityIdentifier("voiceAskingText")
                     Spacer(minLength: 8)
                     stopButton
                 }

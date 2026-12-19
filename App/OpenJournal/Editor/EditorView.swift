@@ -29,11 +29,12 @@ struct EditorServices {
     /// the microphone button.
     var makeVoicePanel: ((@escaping @MainActor (String) -> Void) -> VoicePanelModel?)?
 
-    /// Done: saves the draft (`EditorDraft.finish`). Once it is saved, the mood sheet's check-in of this editor
-    /// (`moodToWrite`) goes to Apple Health when the user allows it, once. Only Done writes: the saves when the app
-    /// leaves the foreground or locks, Cancel and Discard never do.
-    func finish(_ draft: EditorDraft) async -> EditorDraft.FinishResult {
-        let result = await draft.finish()
+    /// Done: stops the voice panel and waits for its last phrase (also a stop that already runs), then saves the draft
+    /// (`EditorDraft.finish`: a second Done meanwhile is ignored). Once it is saved, the mood sheet's check-in of this
+    /// editor (`moodToWrite`) goes to Apple Health when the user allows it, once. Only Done writes: the saves when the
+    /// app leaves the foreground or locks, Cancel and Discard never do.
+    func finish(_ draft: EditorDraft, voice: VoicePanelModel? = nil) async -> EditorDraft.FinishResult {
+        let result = await draft.finish(after: { await voice?.stop() })
         guard result == .saved, let saveMood, let checkIn = draft.takeMoodToWrite() else { return result }
         await saveMood(checkIn, EntryDay.string(from: draft.day))
         return result
@@ -251,7 +252,8 @@ struct EditorView: View {
                 }
             }
             .buttonStyle(.glassProminent)
-            .disabled(!draft.canFinish)
+            // Not while the voice panel's stop waits for its last phrase.
+            .disabled(!draft.canFinish || voice?.isFinishing == true)
             .accessibilityLabel("Done")
             .accessibilityValue(draft.isWaitingForPhotos ? "Adding photos" : "")
             .accessibilityIdentifier("doneButton")
@@ -724,8 +726,7 @@ struct EditorView: View {
     private func done() {
         Task {
             // The words said just before Done go in first.
-            await voice?.stop()
-            switch await services.finish(draft) {
+            switch await services.finish(draft, voice: voice) {
             case .saved:
                 dismiss()
                 onSaved()

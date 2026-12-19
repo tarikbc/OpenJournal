@@ -14,12 +14,14 @@ enum VoiceEvent: Sendable, Equatable {
 }
 
 /// Speech to text. `start` listens and returns what it hears; `stop` ends listening, and the stream ends after the
-/// last finished phrase (a stop waits for it a few seconds at most). A new `start` ends the run before it. A stop
-/// always wins: a `stop()` that comes while `start` still runs makes `start` return a stream that is already
-/// finished, and the microphone never turns on.
+/// last finished phrase (a stop waits for it a few seconds at most); `cancel` ends listening and drops what was not
+/// finished (the lock), and the stream ends at once. A new `start` ends the run before it. A stop or a cancel always
+/// wins: one that comes while `start` still runs makes `start` return a stream that is already finished, and the
+/// microphone never turns on.
 protocol VoiceTranscribing: Sendable {
     func start(locale: Locale) async throws -> AsyncThrowingStream<VoiceEvent, Error>
     func stop() async
+    func cancel() async
 }
 
 enum VoiceError: Error, Equatable {
@@ -51,6 +53,10 @@ struct SpeechAnalyzerTranscriber: VoiceTranscribing {
 
     func stop() async {
         await listening.stop()
+    }
+
+    func cancel() async {
+        await listening.cancel()
     }
 
     /// The languages for the panel's menu: the installed ones, plus the iPhone's language when `SpeechTranscriber`
@@ -180,6 +186,8 @@ private actor SpeechListening {
 
     private let steps: SpeechSteps
     private var run: Run?
+    /// A stopped run whose finalize still runs (`end`): `cancel()` cuts it.
+    private var finalizing: Run?
     private var runCount = 0
     /// The number of `stop()` calls. A start that sees it change while it waits gives up: a stop always wins.
     private var stops = 0
@@ -219,6 +227,19 @@ private actor SpeechListening {
     func stop() async {
         stops += 1
         await end(nil)
+    }
+
+    /// As `stop()`, but nothing is finalized: the microphone stops, the analyzer cancels, and the events end at once.
+    /// A stop that still finalizes is cut too: its events end now, its analyzer cancels after the current run's
+    /// microphone is off.
+    func cancel() async {
+        stops += 1
+        let late = finalizing
+        finalizing = nil
+        late?.events.finish()
+        late?.results?.cancel()
+        await end(nil, finalize: false)
+        await late?.analyzer?.cancelAndFinishNow()
     }
 
     private static func finishedStream() -> AsyncThrowingStream<VoiceEvent, Error> {
@@ -315,9 +336,9 @@ private actor SpeechListening {
     }
 
     /// Ends the run `id` (the current run when nil). The microphone stops at once; then the analyzer finalizes what
-    /// it already heard, so the last phrase still comes; then the events end. With an error, the events end with it
-    /// at once (a failed run has no phrase to wait for).
-    private func end(_ id: Int?, error: Error? = nil, waitForResults: Bool = true) async {
+    /// it already heard, so the last phrase still comes; then the events end. With an error, or without `finalize`
+    /// (a cancel), the events end at once.
+    private func end(_ id: Int?, error: Error? = nil, waitForResults: Bool = true, finalize: Bool = true) async {
         guard let current = run, id == nil || current.id == id else { return }
         run = nil
         if let error { current.events.finish(throwing: error) }
@@ -333,8 +354,10 @@ private actor SpeechListening {
         // cancelled task) or takes longer cancels too, so a stop always returns.
         var finalized = false
         if let analyzer = current.analyzer {
-            if current.analyzing, error == nil {
+            if current.analyzing, error == nil, finalize {
                 let results = waitForResults ? current.results : nil
+                finalizing = current
+                defer { if finalizing === current { finalizing = nil } }
                 finalized = await TimeLimit.finishes(within: Self.stopLimit) {
                     do {
                         try await analyzer.finalizeAndFinishThroughEndOfInput()

@@ -458,13 +458,15 @@ final class EditorDraft: OpenEditorDraft {
         }
     }
 
-    /// Done: waits for photos that are still being added from the photo picker, saves, and says whether the editor can
-    /// close. A second call while one runs is `.ignored`; so is a draft left with nothing to keep (every photo being
-    /// added failed), so the editor stays open.
-    func finish() async -> FinishResult {
+    /// Done: runs `first` (the voice panel's stop, so its last phrase is in the text), waits for photos that are still
+    /// being added from the photo picker, saves, and says whether the editor can close. A second call while one runs
+    /// (also while `first` runs) is `.ignored`; so is a draft left with nothing to keep (every photo being added
+    /// failed), so the editor stays open.
+    func finish(after first: () async -> Void = {}) async -> FinishResult {
         guard !isFinishing else { return .ignored }
         isFinishing = true
         defer { isFinishing = false }
+        await first()
         await addsFinished()
         guard !isDiscarded, !isBlank else { return .ignored }
         do {

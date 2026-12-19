@@ -4,7 +4,7 @@ import Synchronization
 
 /// A transcriber for UI tests: no microphone, no speech model and no permission prompt. When started it plays a
 /// script: for each phrase one volatile text, then the finished phrase, with a short pause before each. Then it
-/// listens (hears nothing) until `stop()`, which ends the stream at once; nothing comes after the stop.
+/// listens (hears nothing) until `stop()` or `cancel()`, which end the stream at once; nothing comes after them.
 ///
 /// The launch argument "-uitest-voice" with the phrases in the next argument, separated by "|" (for example
 /// "-uitest-voice", "Went to the gym|Lunch with Ana"), selects it.
@@ -51,6 +51,11 @@ struct FakeTranscriber: VoiceTranscribing {
     }
 
     func stop() async {
+        listening.end()
+    }
+
+    /// As `stop()`: the fake has nothing to finalize.
+    func cancel() async {
         listening.end()
     }
 }

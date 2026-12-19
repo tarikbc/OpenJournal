@@ -859,7 +859,9 @@ struct AppModelTests {
         model.lockNow()
         #expect(panel.state == .idle)
         #expect(panel.volatileText.isEmpty)
-        #expect(await eventually { transcriber.stops == 1 })
+        // A cancel, not a stop: nothing is finalized.
+        #expect(await eventually { transcriber.cancels == 1 })
+        #expect(transcriber.stops == 0)
         transcriber.send(.phrase("Sent after the lock"))
         try await Task.sleep(for: .milliseconds(50))
         #expect(entry.phrases == ["Went to the gym"])
@@ -888,7 +890,8 @@ struct AppModelTests {
         model.deviceWillLock()
         #expect(model.pendingLock != nil)
         #expect(panel.state == .idle)
-        #expect(await eventually { transcriber.stops == 1 })
+        #expect(await eventually { transcriber.cancels == 1 })
+        #expect(transcriber.stops == 0)
         await model.pendingLock?.value
         #expect(model.screen == .locked)
         #expect(entry.phrases.isEmpty)
@@ -910,7 +913,8 @@ struct AppModelTests {
 
         model.editorClosed(draft)
         #expect(panel.state == .idle)
-        #expect(await eventually { transcriber.stops == 1 })
+        #expect(await eventually { transcriber.cancels == 1 })
+        #expect(transcriber.stops == 0)
         try await Task.sleep(for: .milliseconds(50))
         #expect(entry.phrases.isEmpty)
 
@@ -921,23 +925,67 @@ struct AppModelTests {
     }
 
     /// The app leaves the foreground: listening stops (the microphone is never on in the background). As with Stop,
-    /// the phrase that the transcriber still finishes goes in.
+    /// the phrase that the transcriber still finishes goes in, and the background save waits for it, so the saved
+    /// entry has it.
     @Test func leavingTheForegroundStopsListening() async throws {
         let rig = try Rig()
-        let transcriber = ScriptedTranscriber(lastEvents: [.phrase("Lunch with Ana")])
-        let model = rig.model(transcriber: transcriber)
+        let transcriber = ScriptedTranscriber(lastEvents: [.phrase("Lunch with Ana")], holdsStop: true)
+        let model = rig.model(backgroundTime: FakeBackgroundTime(), transcriber: transcriber)
         await model.unlock()
         await model.syncTask?.value
-        let entry = VoicePanelModelTests.Entry()
-        let panel = try #require(model.makeVoicePanel { entry.phrases.append($0) })
+        let repository = try #require(model.repository)
+        let draft = try #require(model.openEditor(entry: nil))
+        draft.text = "- Gym"
+        let panel = try #require(model.makeVoicePanel { draft.text += "\n- " + $0 })
         await panel.start(locale: Locale(identifier: "en_US"))
 
         model.scenePhase(.inactive)
+        await model.draftSaveTask?.value
         #expect(panel.state == .listening)
         model.scenePhase(.background)
-        #expect(await eventually { transcriber.stops == 1 })
         #expect(panel.state == .idle)
-        #expect(await eventually { entry.phrases == ["Lunch with Ana"] })
+        #expect(await eventually { transcriber.isStopHeld })
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(repository.entries.first?.body == "- Gym")
+        transcriber.releaseStop()
+        await model.draftSaveTask?.value
+        #expect(transcriber.stops == 1)
+        #expect(repository.entries.count == 1)
+        #expect(repository.entries.first?.body == "- Gym\n- Lunch with Ana")
+    }
+
+    /// Stop, then Done while the stop still waits for the transcriber, then a second Done: Done is not allowed while
+    /// the panel finishes; the save waits for the last phrase; the second Done is ignored (one save, one "saved").
+    @Test func doneWaitsForTheLastDictatedPhrase() async throws {
+        let rig = try Rig()
+        let transcriber = ScriptedTranscriber(lastEvents: [.phrase("Lunch with Ana")], holdsStop: true)
+        let model = rig.model(transcriber: transcriber)
+        await model.unlock()
+        await model.syncTask?.value
+        let repository = try #require(model.repository)
+        let draft = try #require(model.openEditor(entry: nil))
+        draft.text = "- Gym"
+        let panel = try #require(model.makeVoicePanel { draft.text += "\n- " + $0 })
+        await panel.start(locale: Locale(identifier: "en_US"))
+        let services = model.editorServices()
+
+        let stopping = Task { await panel.stop() }
+        #expect(await eventually { transcriber.isStopHeld })
+        #expect(panel.isFinishing)
+        let first = Task { await services.finish(draft, voice: panel) }
+        #expect(await eventually { !draft.canFinish })
+        let second = Task { await services.finish(draft, voice: panel) }
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(repository.entries.isEmpty)
+
+        transcriber.releaseStop()
+        let results = [await first.value, await second.value]
+        await stopping.value
+        #expect(results.filter { $0 == .saved }.count == 1)
+        #expect(results.filter { $0 == .ignored }.count == 1)
+        #expect(repository.entries.count == 1)
+        #expect(repository.entries.first?.body == "- Gym\n- Lunch with Ana")
+        #expect(transcriber.stops == 1)
     }
 
     /// Settings' switch: off makes no card.

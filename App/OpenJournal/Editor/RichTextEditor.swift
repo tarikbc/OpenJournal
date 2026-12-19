@@ -407,8 +407,9 @@ final class RichTextController: NSObject, UITextViewDelegate {
 
     /// A finished dictated phrase at the cursor (`VoiceText.insertion`): on an empty bullet it becomes the bullet's
     /// text, on a bullet with text the next bullet after it; on a normal line it joins the line with one space. An
-    /// empty phrase adds nothing.
+    /// empty phrase adds nothing. Text that the keyboard still composes is committed first, so the line is read with it.
     func insertPhrase(_ phrase: String) {
+        if textView.markedTextRange != nil { textView.unmarkText() }
         keepSelectionInText()
         let location = textView.selectedRange.location
         let line = lineRange(at: location)

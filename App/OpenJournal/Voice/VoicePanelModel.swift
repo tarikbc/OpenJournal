@@ -26,11 +26,12 @@ struct VoiceLanguages: Sendable {
 ///
 /// Two stops:
 /// - `stop()` (Stop, the microphone button, another language, an audio interruption, the app leaving the
-///   foreground, Done): the panel shows it stopped at once, before it waits for the transcriber. The phrase that the
-///   transcriber still finishes from what it heard before the stop goes in; its grey text does not.
-/// - `close()` (the lock, the editor's close): the panel stops at once and nothing more goes in, not even that phrase.
-///   It never waits: the transcriber's stop (the microphone off first) runs in a task of its own. A closed panel
-///   never starts again.
+///   foreground, Done): the panel shows it stopped at once, before it waits for the transcriber's stop. The phrase
+///   that the transcriber still finishes from what it heard before the stop goes in; its grey text does not. While
+///   that runs `isFinishing` is true (Done waits), and a second `stop()` waits for it too.
+/// - `close()` (the lock, the iPhone's lock, the editor's close): the panel stops at once and nothing more goes in,
+///   not even that phrase. It never waits: the transcriber's cancel (the microphone off first, nothing finalized)
+///   runs in a task of its own. A closed panel never starts again.
 ///
 /// Nothing heard is logged or written to a file.
 @MainActor @Observable
@@ -56,6 +57,8 @@ final class VoicePanelModel {
     private(set) var language: Locale?
     /// Closed by the lock or the editor's close: it never starts again.
     private(set) var isClosed = false
+    /// A stop still waits for the transcriber and its last phrase: Done is not allowed yet.
+    private(set) var isFinishing = false
 
     /// One listening run, and what its events still do.
     @MainActor private final class Run {
@@ -78,6 +81,9 @@ final class VoicePanelModel {
     @ObservationIgnored private let source: VoiceLanguages
     /// Runs whose stream has not ended yet.
     @ObservationIgnored private var runs: [Run] = []
+    /// The stops that still wait for the transcriber and their last phrases (`isFinishing`), as one task.
+    @ObservationIgnored private var finishing: Task<Void, Never>?
+    @ObservationIgnored private var finishCount = 0
     @ObservationIgnored private var interruptions: InterruptionObserver?
     /// The longest a stop waits for the last phrases once the transcriber stopped.
     private static let drainLimit = Duration.seconds(1)
@@ -153,18 +159,38 @@ final class VoicePanelModel {
     /// Stop: see the type's notes. It also hides the note of a denied or failed start. It returns once the
     /// transcriber stopped and its last phrase went in.
     func stop() async {
-        let live = markStopped()
-        guard !live.isEmpty else { return }
-        await finish(live)
+        stopWithoutWaiting(keepingNotes: false)
+        await waitForStop()
     }
 
     /// `stop()` for a caller that cannot wait (an interruption, the app leaving the foreground), while listening only
-    /// (a note stays): the panel shows it stopped now; the transcriber's stop and the last phrase follow in a task.
+    /// (a note stays): the panel shows it stopped now; the transcriber's stop and the last phrase follow in a task
+    /// (`waitForStop()`).
     func stopWithoutWaiting() {
-        guard isListening else { return }
+        stopWithoutWaiting(keepingNotes: true)
+    }
+
+    /// Returns once every stop so far has its last phrase in (at once when none runs).
+    func waitForStop() async {
+        await finishing?.value
+    }
+
+    private func stopWithoutWaiting(keepingNotes: Bool) {
+        if keepingNotes, !isListening { return }
         let live = markStopped()
         guard !live.isEmpty else { return }
-        Task { await finish(live) }
+        // One task for every running stop: this one, and any before it.
+        let earlier = finishing
+        finishCount += 1
+        let number = finishCount
+        isFinishing = true
+        finishing = Task {
+            await self.finish(live)
+            await earlier?.value
+            guard self.finishCount == number else { return }
+            self.finishing = nil
+            self.isFinishing = false
+        }
     }
 
     /// The live runs now finish, and the panel shows it stopped.
@@ -205,7 +231,7 @@ final class VoicePanelModel {
         volatileText = ""
         guard active else { return }
         let transcriber = transcriber
-        Task { await transcriber.stop() }
+        Task { await transcriber.cancel() }
     }
 
     /// Another language: a run stops (its last phrase still goes in) and starts again in it.
