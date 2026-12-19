@@ -290,9 +290,13 @@ final class EditorDraft: OpenEditorDraft {
 
     // MARK: Mood
 
-    /// The entry's mood: its first `mood` extra, read as a check-in (`MoodCheckIn.parse`). Nil without one.
+    /// The entry's mood: its first `mood` extra, read as a check-in (`MoodCheckIn.parse`). Nil without one. While that
+    /// extra is the check-in saved in the mood sheet in this editor (`moodToWrite`), it is that check-in, so the sheet
+    /// opens again on the valence picked there (the text has only the words: "Calm" alone reads as Pleasant).
     var mood: MoodCheckIn? {
-        extras.first { $0.kind == Self.moodKind }.map { MoodCheckIn.parse($0.text) }
+        guard let extra = extras.first(where: { $0.kind == Self.moodKind }) else { return nil }
+        if let moodToWrite, moodToWrite.extra == extra { return moodToWrite }
+        return MoodCheckIn.parse(extra.text)
     }
 
     /// The check-in that Done writes to Apple Health when the user allows it (`EditorServices.finish`): the last one
