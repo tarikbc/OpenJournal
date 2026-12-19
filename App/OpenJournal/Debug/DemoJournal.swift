@@ -144,6 +144,32 @@ enum DemoJournal {
         ]
     }
 
+    /// Two more made-up entries for the mood suggestions (`-uitest-mood-journal`), with no mood: yesterday's, which
+    /// the fake model is sure of ("gym": Happy · Fitness), and the one of three days ago, to check ("tired": Drained ·
+    /// Work). Fake data only.
+    static func moodEntries(now: Date = Date()) -> [Entry] {
+        let today = EntryDay.journalCalendarDay(for: now)
+        let zone = TimeZone.current.identifier
+        func entry(_ id: String, _ offset: Int, hour: Int, title: String, body: String) -> Entry {
+            let day = today.adding(days: -offset).text
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = .current
+            let noon = EntryDay.date(from: day) ?? now
+            let written = calendar.date(bySettingHour: hour, minute: 15, second: 0, of: noon) ?? noon
+            return Entry(
+                id: UUID(uuidString: id)!, day: day, timeZone: zone, createdAt: written, updatedAt: written,
+                title: title, body: body, source: nil)
+        }
+        return [
+            entry(
+                "D0000000-0000-4000-8000-000000000009", 1, hour: 8, title: "Morning gym",
+                body: "Early session at the gym before work. Felt strong and clear-headed all day."),
+            entry(
+                "D0000000-0000-4000-8000-00000000000A", 3, hour: 23, title: "Long week",
+                body: "So tired after the long week at the office. Meetings ran late again and I skipped dinner."),
+        ]
+    }
+
     /// About 850 short made-up entries shaped like the imported journal: ten days in a row 1,100 days ago, then a
     /// daily habit from 838 days ago with some empty days and some days with two entries. The last days are fixed:
     /// three days ago has two entries and two days ago is empty (a crowded day next to a day to fill), yesterday has

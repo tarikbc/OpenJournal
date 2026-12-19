@@ -34,6 +34,15 @@ final class MoodSheetModel: Identifiable {
         otherAssociations = start.otherAssociations
     }
 
+    /// Picks a suggested mood (its valence, words and impacts) in a new check-in, as if the user had picked it; the user
+    /// can still change it or Cancel. An entry's own mood is never replaced: then it does nothing.
+    func preselect(_ suggested: MoodCheckIn) {
+        guard !hasMood else { return }
+        valence = suggested.valence
+        labels = suggested.labels
+        associations = suggested.associations
+    }
+
     /// Every feeling word, the ones of the chosen side first (`MoodLabel.ordered(for:)`).
     var orderedLabels: [MoodLabel] { MoodLabel.ordered(for: valence) }
 

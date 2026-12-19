@@ -1,0 +1,631 @@
+import Foundation
+import OpenJournalCore
+import Synchronization
+import Testing
+@testable import OpenJournal
+
+/// "Suggest moods": one run over the past entries that have no mood. Sure answers are saved over the entry as listed,
+/// the others go to the review list (Accept, Change, Skip). An entry changed since the list, deleted or open in the
+/// editor is skipped, never overwritten; a model error skips one entry; Stop and the lock stop the run at once; the
+/// screen stays awake only while a run is active; nothing goes to disk, UserDefaults or Apple Health. Every test uses
+/// a fake model, never Apple Intelligence.
+@MainActor
+struct MoodSuggestionRunTests {
+    // MARK: Fakes
+
+    /// A model error for one entry. Its description holds the entry's text, as a real one can.
+    private struct ModelError: Error, CustomStringConvertible {
+        let description: String
+    }
+
+    /// Answers by keyword, as the app's fake: "gym" Happy · Fitness (high), "tired" Drained · Work (medium), anything
+    /// else Calm (low); "error" throws. It records every text it reads, and can hold the call for a keyword until it is
+    /// released. A held call answers after the release also when the run stopped meanwhile (as a model that does not
+    /// stop at once).
+    private final class TestInferrer: MoodInferring {
+        private struct Hold {
+            let keyword: String
+            let arrived: TestGate
+            let release: TestGate
+        }
+
+        private struct State {
+            var availability: MoodInferenceAvailability
+            var texts: [String] = []
+            var holds: [Hold] = []
+        }
+
+        private let state: Mutex<State>
+
+        init(availability: MoodInferenceAvailability = .available) {
+            state = Mutex(State(availability: availability))
+        }
+
+        /// Every text the model read, in order.
+        var texts: [String] { state.withLock { $0.texts } }
+
+        func set(_ availability: MoodInferenceAvailability) {
+            state.withLock { $0.availability = availability }
+        }
+
+        /// The next call for a text with `keyword` opens `arrived`, then waits for `release`.
+        func hold(_ keyword: String) -> (arrived: TestGate, release: TestGate) {
+            let hold = Hold(keyword: keyword, arrived: TestGate(), release: TestGate())
+            state.withLock { $0.holds.append(hold) }
+            return (hold.arrived, hold.release)
+        }
+
+        func availability() -> MoodInferenceAvailability {
+            state.withLock { $0.availability }
+        }
+
+        func suggest(for text: String) async throws -> MoodSuggestion {
+            let hold = state.withLock { state -> Hold? in
+                state.texts.append(text)
+                guard let index = state.holds.firstIndex(where: { text.contains($0.keyword) }) else { return nil }
+                return state.holds.remove(at: index)
+            }
+            if let hold {
+                hold.arrived.open()
+                await hold.release.wait()
+            }
+            if text.contains("error") { throw ModelError(description: text) }
+            if text.contains("gym") { return MoodSuggestion(checkIn: MoodSuggestionRunTests.happy, confidence: .high) }
+            if text.contains("tired") {
+                return MoodSuggestion(checkIn: MoodSuggestionRunTests.drained, confidence: .medium)
+            }
+            return MoodSuggestion(checkIn: MoodSuggestionRunTests.calm, confidence: .low)
+        }
+    }
+
+    /// Every `keepAwake` call, in order.
+    private final class Awake {
+        var calls: [Bool] = []
+        var isOn: Bool { calls.last ?? false }
+    }
+
+    /// The entries open in the editor.
+    private final class OpenEntries {
+        var ids: Set<UUID> = []
+    }
+
+    /// Writes to Apple Health that never should happen.
+    private final class FakeMoodWriter: MoodHealthWriting {
+        private let saved = Mutex<[MoodCheckIn]>([])
+        var saves: [MoodCheckIn] { saved.withLock { $0 } }
+        func writeStatus() -> MoodWriteStatus { .allowed }
+        func requestWrite() async -> MoodWriteStatus { .allowed }
+        func save(_ checkIn: MoodCheckIn, at date: Date) async throws { saved.withLock { $0.append(checkIn) } }
+    }
+
+    // MARK: Entries
+
+    nonisolated static let happy = MoodCheckIn(valence: .pleasant, labels: [.happy], associations: [.fitness])
+    nonisolated static let drained = MoodCheckIn(
+        valence: .slightlyUnpleasant, labels: [.drained], associations: [.work])
+    nonisolated static let calm = MoodCheckIn(valence: .neutral, labels: [.calm])
+
+    private func entry(_ day: String, title: String?, body: String, extras: [Extra] = []) -> Entry {
+        let written = Date(timeIntervalSince1970: 1_797_516_309)
+        return Entry(
+            id: UUID(), day: day, timeZone: "America/Sao_Paulo", createdAt: written, updatedAt: written, title: title,
+            body: body, extras: extras)
+    }
+
+    /// "gym": saved at once.
+    private var gym: Entry {
+        entry("2026-12-18", title: "Morning", body: "Went to the gym before work and felt strong all day long.")
+    }
+
+    /// "tired": to check.
+    private var tired: Entry {
+        entry("2026-12-17", title: "Long week", body: "So tired after the meetings that ran late again at the office.")
+    }
+
+    /// Neither: to check. Its title is the day's default title, so the model never reads it.
+    private var calm: Entry {
+        entry(
+            "2026-12-16", title: EntryDay.defaultTitle(for: "2026-12-16"),
+            body: "A slow walk by the river with nothing much to think about at all.")
+    }
+
+    /// Has a mood already: never read.
+    private var withMood: Entry {
+        entry(
+            "2026-12-15", title: "Dinner", body: "Long table, too much bread, the best kind of noise all night.",
+            extras: [Extra(kind: "mood", text: "Joyful · Family")])
+    }
+
+    /// Too little text: never read.
+    private var short: Entry {
+        entry("2026-12-14", title: nil, body: "Gym.")
+    }
+
+    /// The model fails on it.
+    private var failing: Entry {
+        entry("2026-12-19", title: "Odd day", body: "This one makes the model fail with an error about the words inside.")
+    }
+
+    /// A loaded repository on this iPhone holding `entries`, and the entries as saved.
+    private func journal(_ entries: [Entry]) async throws -> (TestJournal, [Entry]) {
+        let journal = try TestJournal()
+        try await journal.repository.load()
+        var saved: [Entry] = []
+        for entry in entries { saved.append(try await journal.repository.save(entry, original: nil)) }
+        return (journal, saved)
+    }
+
+    private func make(
+        _ journal: TestJournal, inferrer: TestInferrer, open: OpenEntries = OpenEntries(), awake: Awake = Awake()
+    ) -> MoodSuggestionRun {
+        MoodSuggestionRun(
+            repository: journal.repository, inferrer: inferrer, isOpenInEditor: { open.ids.contains($0) },
+            hasDefaultTitle: { EntryDay.isDefaultTitle($0.title, of: $0.day) }, keepAwake: { awake.calls.append($0) },
+            noteTime: .milliseconds(50))
+    }
+
+    private func stored(_ id: UUID, in journal: TestJournal) -> Entry? {
+        journal.repository.entries.first { $0.id == id }
+    }
+
+    /// Waits until `condition` holds.
+    private func eventually(_ condition: () -> Bool) async -> Bool {
+        for _ in 0..<500 {
+            if condition() { return true }
+            try? await Task.sleep(for: .milliseconds(2))
+        }
+        return condition()
+    }
+
+    // MARK: The run
+
+    /// Plan calls 2 and 3: the run reads the entries with no mood and enough text, newest day first; a sure answer is
+    /// saved as the mood extra over the entry as listed (nothing else changes); medium and low go to the review list.
+    @Test func confidentSavedOthersToReview() async throws {
+        let (journal, saved) = try await journal([gym, tired, calm, withMood, short])
+        defer { journal.cleanUp() }
+        let inferrer = TestInferrer()
+        let awake = Awake()
+        let run = make(journal, inferrer: inferrer, awake: awake)
+        #expect(run.state == .idle)
+
+        run.start()
+        #expect(run.state == .running(done: 0, total: 3))
+        #expect(awake.isOn)
+        await run.runTask?.value
+        #expect(run.state == .finished(saved: 1, review: 2, skipped: 0))
+        #expect(!awake.isOn)
+
+        // Entries with a mood or too little text never go to the model; a default title is not read.
+        #expect(inferrer.texts.count == 3)
+        #expect(inferrer.texts.first?.hasPrefix("Morning\n\nWent to the gym") == true)
+        #expect(inferrer.texts.last?.hasPrefix("A slow walk") == true)
+
+        // The sure one: exactly the mood extra, nothing else changed.
+        let gymStored = try #require(stored(saved[0].id, in: journal))
+        var expected = try #require(
+            MoodBackfill.applying(MoodSuggestion(checkIn: Self.happy, confidence: .high), to: saved[0]))
+        expected.updatedAt = gymStored.updatedAt
+        #expect(gymStored == expected)
+        #expect(gymStored.extras == [Extra(kind: "mood", text: "Happy · Fitness")])
+
+        // The others: listed as they were, newest day first, not saved.
+        #expect(run.review.map(\.id) == [saved[1].id, saved[2].id])
+        #expect(run.review.map(\.shown) == [saved[1], saved[2]])
+        #expect(run.review.map(\.suggestion.confidence) == [.medium, .low])
+        #expect(run.review.map(\.suggestion.checkIn) == [Self.drained, Self.calm])
+        #expect(run.review.map(\.day) == ["2026-12-17", "2026-12-16"])
+        #expect(run.review.map(\.title) == ["Long week", nil])
+        #expect(stored(saved[1].id, in: journal) == saved[1])
+        #expect(stored(saved[2].id, in: journal) == saved[2])
+    }
+
+    /// Review focus 1: an entry edited between the list and the save is never overwritten. In the run the sure answer
+    /// is skipped; on the review list Accept and Change are refused, the row says "Changed since. Skipped.", then goes.
+    /// A deleted entry is skipped the same way.
+    @Test func changedEntryIsSkipped() async throws {
+        let (journal, saved) = try await journal([gym, tired, calm])
+        defer { journal.cleanUp() }
+        let inferrer = TestInferrer()
+        let held = inferrer.hold("gym")
+        let run = make(journal, inferrer: inferrer)
+        run.start()
+        await held.arrived.wait()
+        // An edit (another device's, pulled by a sync) reaches the store while the model reads the entry.
+        var edited = saved[0]
+        edited.body += "\nAnd a long lunch."
+        let editStored = try await journal.repository.save(edited, original: saved[0])
+        held.release.open()
+        await run.runTask?.value
+        #expect(run.state == .finished(saved: 0, review: 2, skipped: 1))
+        #expect(stored(saved[0].id, in: journal) == editStored)
+
+        // Accept after an edit.
+        var tiredEdit = saved[1]
+        tiredEdit.title = "Long week, really"
+        let tiredStored = try await journal.repository.save(tiredEdit, original: saved[1])
+        let item = try #require(run.review.first { $0.id == saved[1].id })
+        await run.accept(item)
+        #expect(stored(saved[1].id, in: journal) == tiredStored)
+        #expect(run.changedSince == [saved[1].id])
+        #expect(run.review.contains { $0.id == saved[1].id })
+        #expect(run.state == .finished(saved: 0, review: 1, skipped: 2))
+        // A second tap on the row does nothing more.
+        await run.accept(item)
+        #expect(run.state == .finished(saved: 0, review: 1, skipped: 2))
+        #expect(await eventually { !run.review.contains { $0.id == saved[1].id } })
+        #expect(run.changedSince.isEmpty)
+
+        // Change after a delete.
+        let calmItem = try #require(run.review.first { $0.id == saved[2].id })
+        try await journal.repository.delete(saved[2])
+        await run.change(calmItem, to: Self.happy)
+        #expect(stored(saved[2].id, in: journal) == nil)
+        #expect(run.changedSince == [saved[2].id])
+        #expect(run.state == .finished(saved: 0, review: 0, skipped: 3))
+        #expect(await eventually { run.review.isEmpty })
+        #expect(MoodSuggestionsCopy.changedSince == "Changed since. Skipped.")
+    }
+
+    /// An entry open in the editor is left alone: never sent to the model, never saved (also when the editor opens it
+    /// while the model reads it), and Accept on its row is refused.
+    @Test func openEntryIsSkipped() async throws {
+        let (journal, saved) = try await journal([gym, tired, calm])
+        defer { journal.cleanUp() }
+        let open = OpenEntries()
+        open.ids = [saved[2].id]
+        let inferrer = TestInferrer()
+        let held = inferrer.hold("gym")
+        let run = make(journal, inferrer: inferrer, open: open)
+        run.start()
+        await held.arrived.wait()
+        open.ids.insert(saved[0].id)
+        held.release.open()
+        await run.runTask?.value
+        #expect(run.state == .finished(saved: 0, review: 1, skipped: 2))
+        #expect(inferrer.texts.count == 2)
+        #expect(!inferrer.texts.contains { $0.contains("river") })
+        #expect(stored(saved[0].id, in: journal) == saved[0])
+
+        open.ids.insert(saved[1].id)
+        let item = try #require(run.review.first)
+        await run.accept(item)
+        #expect(stored(saved[1].id, in: journal) == saved[1])
+        #expect(run.changedSince == [saved[1].id])
+        #expect(run.state == .finished(saved: 0, review: 0, skipped: 3))
+    }
+
+    /// Review focus 4: a model error skips its entry and the run goes on. The error's words are kept nowhere.
+    @Test func modelErrorSkipsOneEntry() async throws {
+        let (journal, saved) = try await journal([failing, gym, tired])
+        defer { journal.cleanUp() }
+        let inferrer = TestInferrer()
+        let run = make(journal, inferrer: inferrer)
+        run.start()
+        await run.runTask?.value
+        #expect(inferrer.texts.count == 3)
+        #expect(run.state == .finished(saved: 1, review: 1, skipped: 1))
+        #expect(stored(saved[0].id, in: journal) == saved[0])
+        #expect(stored(saved[1].id, in: journal)?.extras == [Self.happy.extra])
+        #expect(run.review.map(\.id) == [saved[2].id])
+        #expect(!String(describing: run.state).contains("words inside"))
+    }
+
+    /// Stop ends the run at once: the result so far shows, the screen may lock again, and the answer the model was
+    /// working on is dropped (no save, no row, no more calls).
+    @Test func cancelStopsAtOnce() async throws {
+        let (journal, saved) = try await journal([gym, tired])
+        defer { journal.cleanUp() }
+        let inferrer = TestInferrer()
+        let awake = Awake()
+        let held = inferrer.hold("gym")
+        let run = make(journal, inferrer: inferrer, awake: awake)
+        run.start()
+        await held.arrived.wait()
+        let task = run.runTask
+        run.cancel()
+        #expect(run.state == .finished(saved: 0, review: 0, skipped: 0))
+        #expect(awake.calls == [true, false])
+        #expect(run.runTask == nil)
+
+        held.release.open()
+        await task?.value
+        #expect(inferrer.texts.count == 1)
+        #expect(stored(saved[0].id, in: journal) == saved[0])
+        #expect(run.review.isEmpty)
+        #expect(run.state == .finished(saved: 0, review: 0, skipped: 0))
+        #expect(awake.calls == [true, false])
+    }
+
+    /// The screen stays awake only while a run is active: on at Start; off at the end, at Stop and at the lock. With
+    /// Apple Intelligence off the run shows how to turn it on and does nothing else. After the lock nothing starts.
+    @Test func keepAwakeOnlyWhileRunning() async throws {
+        let (journal, _) = try await journal([gym, tired])
+        defer { journal.cleanUp() }
+        let inferrer = TestInferrer(availability: .notEnabled)
+        let awake = Awake()
+        let run = make(journal, inferrer: inferrer, awake: awake)
+        let off = "Turn on Apple Intelligence in Settings › Apple Intelligence & Siri to suggest moods."
+        run.refreshAvailability()
+        #expect(run.state == .unavailable(off))
+        run.start()
+        #expect(run.state == .unavailable(off))
+        #expect(awake.calls.isEmpty)
+        #expect(inferrer.texts.isEmpty)
+        inferrer.set(.available)
+        run.refreshAvailability()
+        #expect(run.state == .idle)
+
+        var held = inferrer.hold("gym")
+        run.start()
+        await held.arrived.wait()
+        #expect(awake.calls == [true])
+        held.release.open()
+        await run.runTask?.value
+        #expect(awake.calls == [true, false])
+        // A finished run stays as it is.
+        run.refreshAvailability()
+        #expect(run.state == .finished(saved: 1, review: 1, skipped: 0))
+
+        held = inferrer.hold("tired")
+        run.start()
+        await held.arrived.wait()
+        #expect(awake.calls == [true, false, true])
+        run.cancel()
+        #expect(awake.calls == [true, false, true, false])
+        held.release.open()
+
+        held = inferrer.hold("tired")
+        run.start()
+        await held.arrived.wait()
+        run.clear()
+        #expect(awake.calls == [true, false, true, false, true, false])
+        #expect(run.state == .idle)
+        held.release.open()
+
+        run.start()
+        run.refreshAvailability()
+        #expect(run.state == .idle)
+        #expect(awake.calls.count == 6)
+    }
+
+    /// A rerun builds the review list again from the entries as they are now: entries that got a mood (saved by the
+    /// run, accepted, changed) are not read again; a skipped one is. With nothing left it ends at once, and the screen
+    /// is never kept awake.
+    @Test func rerunSkipsEntriesWithAMood() async throws {
+        let (journal, saved) = try await journal([gym, tired, calm])
+        defer { journal.cleanUp() }
+        let inferrer = TestInferrer()
+        let awake = Awake()
+        let run = make(journal, inferrer: inferrer, awake: awake)
+        run.start()
+        await run.runTask?.value
+        #expect(run.state == .finished(saved: 1, review: 2, skipped: 0))
+
+        let tiredItem = try #require(run.review.first { $0.id == saved[1].id })
+        await run.accept(tiredItem)
+        #expect(stored(saved[1].id, in: journal)?.extras == [Extra(kind: "mood", text: "Drained · Work")])
+        #expect(run.state == .finished(saved: 2, review: 1, skipped: 0))
+        let calmItem = try #require(run.review.first { $0.id == saved[2].id })
+        run.skip(calmItem)
+        #expect(run.review.isEmpty)
+        #expect(run.state == .finished(saved: 2, review: 0, skipped: 1))
+        #expect(stored(saved[2].id, in: journal) == saved[2])
+
+        run.start()
+        await run.runTask?.value
+        #expect(inferrer.texts.count == 4)
+        #expect(inferrer.texts.last?.hasPrefix("A slow walk") == true)
+        #expect(run.state == .finished(saved: 0, review: 1, skipped: 0))
+        let again = try #require(run.review.first)
+        #expect(again.id == saved[2].id)
+
+        // Change: the check-in from the mood sheet is saved instead of the suggestion.
+        await run.change(again, to: Self.happy)
+        #expect(stored(saved[2].id, in: journal)?.extras == [Extra(kind: "mood", text: "Happy · Fitness")])
+        #expect(run.state == .finished(saved: 1, review: 0, skipped: 0))
+
+        let calls = awake.calls
+        run.start()
+        #expect(run.state == .finished(saved: 0, review: 0, skipped: 0))
+        #expect(awake.calls == calls)
+        #expect(inferrer.texts.count == 4)
+    }
+
+    // MARK: Privacy and the lock
+
+    /// Review focus 2: the lock during a run stops it at once. No more model calls, no more saves, the review list is
+    /// empty (also for a page that still holds the run), the screen may lock again, and the app drops the run.
+    @Test func lockStopsTheRun() async throws {
+        let rig = try Rig()
+        defer { rig.cleanUp() }
+        let inferrer = TestInferrer()
+        let awake = Awake()
+        let model = rig.model(inferrer: inferrer, awake: awake)
+        #expect(model.moodSuggestions == nil)
+        await model.unlock()
+        await model.syncTask?.value
+        let repository = try #require(model.repository)
+        // Read newest day first: gym (saved), tired (to check), pool (held, then sure).
+        let gymSaved = try await repository.save(gym, original: nil)
+        let tiredSaved = try await repository.save(tired, original: nil)
+        var poolEntry = calm
+        poolEntry.body = "The pool in the morning, then the gym, and a long nap after it."
+        let poolSaved = try await repository.save(poolEntry, original: nil)
+        let held = inferrer.hold("pool")
+        let run = try #require(model.moodSuggestions)
+        run.start()
+        await held.arrived.wait()
+        #expect(run.review.map(\.id) == [tiredSaved.id])
+        #expect(repository.entries.first { $0.id == gymSaved.id }?.extras == [Self.happy.extra])
+        let task = run.runTask
+
+        model.lockNow()
+        #expect(model.moodSuggestions == nil)
+        #expect(run.review.isEmpty)
+        #expect(run.state == .idle)
+        #expect(!awake.isOn)
+        held.release.open()
+        await task?.value
+        #expect(inferrer.texts.count == 3)
+        #expect(run.review.isEmpty)
+        #expect(run.state == .idle)
+        #expect(!awake.isOn)
+
+        // The held answer was never saved; the one before the lock was.
+        await model.unlock()
+        let reopened = try #require(model.repository)
+        #expect(reopened.entries.first { $0.id == poolSaved.id }?.extras == [])
+        #expect(reopened.entries.first { $0.id == gymSaved.id }?.extras == [Self.happy.extra])
+        // A new unlock makes a new run.
+        let next = try #require(model.moodSuggestions)
+        #expect(next !== run)
+        #expect(next.state == .idle)
+        #expect(inferrer.texts.count == 3)
+    }
+
+    /// No mood model: no run (no "Suggest moods").
+    @Test func noRunWithoutAModel() async throws {
+        let rig = try Rig()
+        defer { rig.cleanUp() }
+        let model = rig.model(inferrer: nil, awake: Awake())
+        await model.unlock()
+        #expect(model.repository != nil)
+        #expect(model.moodSuggestions == nil)
+    }
+
+    /// The run, its review list and the model's answers live in memory only: a whole run (with Accept, Change, Skip,
+    /// a rerun, Stop and the lock) adds or changes no file outside the journal's store and no UserDefaults key.
+    @Test func nothingOnDisk() async throws {
+        let (journal, saved) = try await journal([gym, tired, calm, failing])
+        defer { journal.cleanUp() }
+        let store = journal.folder.url.resolvingSymlinksInPath().path
+        let filesBefore = Self.files(excluding: store)
+        let defaultsBefore = Self.defaults()
+
+        let inferrer = TestInferrer()
+        let run = make(journal, inferrer: inferrer)
+        run.refreshAvailability()
+        run.start()
+        await run.runTask?.value
+        #expect(run.state == .finished(saved: 1, review: 2, skipped: 1))
+        let tiredItem = try #require(run.review.first { $0.id == saved[1].id })
+        await run.change(tiredItem, to: Self.calm)
+        let calmItem = try #require(run.review.first { $0.id == saved[2].id })
+        run.skip(calmItem)
+        let held = inferrer.hold("river")
+        run.start()
+        await held.arrived.wait()
+        run.cancel()
+        held.release.open()
+        run.start()
+        await run.runTask?.value
+        let item = try #require(run.review.first)
+        await run.accept(item)
+        run.clear()
+        try? await Task.sleep(for: .milliseconds(100))
+
+        let changed = Self.files(excluding: store).filter { filesBefore[$0.key] != $0.value }.map(\.key)
+        #expect(changed.isEmpty, "\(changed)")
+        let defaultsAfter = Self.defaults()
+        let changedKeys = defaultsAfter.keys.filter { defaultsBefore[$0] != defaultsAfter[$0] }
+        #expect(changedKeys.isEmpty, "\(changedKeys)")
+    }
+
+    /// No Apple Health write: not for a sure answer the run saves, not for Accept, not for Change, also with "Save moods
+    /// to Apple Health" on.
+    @Test func noHealthWrite() async throws {
+        var rig = try Rig()
+        defer { rig.cleanUp() }
+        rig.config.moodToHealth = true
+        let writer = FakeMoodWriter()
+        let model = rig.model(inferrer: TestInferrer(), awake: Awake(), moodWriter: writer)
+        await model.unlock()
+        await model.syncTask?.value
+        #expect(model.canSaveMoodsToHealth)
+        let repository = try #require(model.repository)
+        _ = try await repository.save(gym, original: nil)
+        let tiredEntry = try await repository.save(tired, original: nil)
+        let calmEntry = try await repository.save(calm, original: nil)
+        let run = try #require(model.moodSuggestions)
+        run.start()
+        await run.runTask?.value
+        #expect(run.state == .finished(saved: 1, review: 2, skipped: 0))
+        await run.accept(try #require(run.review.first { $0.id == tiredEntry.id }))
+        await run.change(try #require(run.review.first { $0.id == calmEntry.id }), to: Self.happy)
+        #expect(run.state == .finished(saved: 3, review: 0, skipped: 0))
+        #expect(repository.entries.allSatisfy { $0.extras.contains { $0.kind == "mood" } })
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(writer.saves.isEmpty)
+    }
+
+    @Test func suggestionsCopy() {
+        #expect(
+            MoodSuggestionsCopy.intro
+                == "OpenJournal reads entries with no mood on this iPhone and suggests one. Sure ones are saved; you check the others. Nothing leaves this iPhone."
+        )
+        #expect(MoodSuggestionsCopy.reading(done: 3, total: 10) == "Reading 3 of 10…")
+        #expect(MoodSuggestionsCopy.summary(saved: 4, review: 2, skipped: 1) == "4 saved · 2 to check · 1 skipped")
+        #expect(MoodSuggestionsCopy.changedSince == "Changed since. Skipped.")
+    }
+
+    // MARK: Helpers
+
+    /// A set-up app on an in-memory server with fake notifications and marker, no Health or calendars, `inferrer` as
+    /// its mood model and `awake` for the screen lock.
+    private struct Rig {
+        let vault = MemoryVault()
+        let api = InMemoryJournalAPI()
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MoodSuggestionRunTests-\(UUID().uuidString)", isDirectory: true)
+        var config: AppConfig
+        let notifications = FakeNotifications()
+        let marker = HabitMarker.temporary()
+
+        init() throws {
+            config = AppConfig(defaults: UserDefaults(suiteName: "MoodSuggestionRunTests-\(UUID().uuidString)")!)
+            config.serverURL = URL(string: "https://journal.example.test")
+            config.immichURL = URL(string: "https://immich.example.test")
+            try vault.storeJournalKey(.generate())
+            try vault.store("token", for: .deviceToken)
+            try vault.store("immich", for: .immichAPIKey)
+        }
+
+        @MainActor func model(
+            inferrer: (any MoodInferring)?, awake: Awake, moodWriter: (any MoodHealthWriting)? = nil
+        ) -> AppModel {
+            let api = api
+            return AppModel(
+                vault: vault, config: config, storeDirectory: directory, makeAPI: { _, _ in api },
+                makeKeyringServer: { _, _ in api }, biometryLockedOut: { false },
+                notificationCenter: NotificationCenter(), notifications: notifications, marker: marker, health: nil,
+                calendarEvents: nil, dayPlaces: nil, moodWriter: moodWriter, transcriber: nil, moodInferrer: inferrer,
+                keepAwake: { awake.calls.append($0) })
+        }
+
+        func cleanUp() { try? FileManager.default.removeItem(at: directory) }
+    }
+
+    /// Every file in this app's container (the test host's), outside `excluded`: its size and modification date.
+    private static func files(excluding excluded: String) -> [String: String] {
+        let home = URL(fileURLWithPath: NSHomeDirectory()).resolvingSymlinksInPath()
+        let keys: [URLResourceKey] = [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey]
+        var result: [String: String] = [:]
+        guard let walk = FileManager.default.enumerator(at: home, includingPropertiesForKeys: keys) else {
+            return result
+        }
+        for case let url as URL in walk {
+            let path = url.resolvingSymlinksInPath().path
+            guard !path.hasPrefix(excluded),
+                let values = try? url.resourceValues(forKeys: Set(keys)), values.isRegularFile == true
+            else { continue }
+            result[path] = "\(values.fileSize ?? -1) \(values.contentModificationDate?.timeIntervalSince1970 ?? 0)"
+        }
+        return result
+    }
+
+    /// Every key of the standard UserDefaults, with its value as text.
+    private static func defaults() -> [String: String] {
+        UserDefaults.standard.dictionaryRepresentation().mapValues { "\($0)" }
+    }
+}

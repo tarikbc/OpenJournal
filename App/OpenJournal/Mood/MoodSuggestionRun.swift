@@ -1,0 +1,338 @@
+import Foundation
+import Observation
+import OpenJournalCore
+
+/// "Suggest moods" (Stats › Moods and Settings › Journal): a mood for each past entry that has none, from Apple's
+/// on-device model (`MoodInferring`), one entry at a time.
+///
+/// A run reads the shown entries once, at `start()`: the candidates are the entries with no mood, not conflict copies,
+/// with text worth reading, newest journal day first (`MoodBackfill.candidates`). For each one: an entry open in the
+/// editor is skipped; the model reads its text (`MoodSuggestionText`); a sure answer (high confidence) is saved at once,
+/// the others go to the review list (Accept, Change, Skip). Every save is `JournalRepository.replace(_:with:)` over the
+/// entry as listed, with the mood extra and nothing else added: an entry changed since the list (here or on another
+/// device), deleted, unreadable or open in the editor is skipped, never overwritten. A model error (guardrail, language,
+/// context window, any other) skips its entry and the run goes on; the error is never kept, logged or shown, because it
+/// can hold the entry's text. The progress counts every candidate. After every wait the run checks that it is still the
+/// current one (a Stop, the lock or a new Start ends it): nothing more is asked, listed or saved after that.
+///
+/// While a run is active the screen does not lock by itself (`keepAwake`), so the journal stays open; that ends with the
+/// run, at Stop and at the lock. The review list, the counts and every answer live in memory only: nothing here writes
+/// to disk or UserDefaults, logs, or writes to Apple Health. The app makes this model at unlock; the lock calls `clear()`
+/// and drops it, so a page that still holds it shows nothing, and nothing more is read, asked or saved.
+@MainActor @Observable
+final class MoodSuggestionRun {
+    enum State: Equatable {
+        /// No run yet (and after the lock).
+        case idle
+        /// Apple Intelligence cannot run now: how to make it possible (`MoodInferenceAvailability.message`).
+        case unavailable(String)
+        /// `done` of `total` candidates read.
+        case running(done: Int, total: Int)
+        /// The run ended or was stopped: entries saved, rows to check, entries skipped. The counts follow the review
+        /// list's Accept, Change and Skip.
+        case finished(saved: Int, review: Int, skipped: Int)
+    }
+
+    /// A suggestion to check: the entry as listed (its saves build on exactly this), its day and title for the row,
+    /// and the proposed mood.
+    struct ReviewItem: Identifiable {
+        /// The entry's id.
+        let id: UUID
+        /// The entry's journal day ("yyyy-MM-dd").
+        let day: String
+        /// The entry's title; nil when it has none or it is the day's default title.
+        let title: String?
+        let suggestion: MoodSuggestion
+        let shown: Entry
+    }
+
+    private(set) var state: State = .idle
+    private(set) var review: [ReviewItem] = []
+    /// Rows whose save was refused (the entry changed since the list, was deleted, or is open in the editor): the row
+    /// says "Changed since. Skipped." for `noteTime`, then goes.
+    private(set) var changedSince: Set<UUID> = []
+
+    /// The open journal; nil after `clear()`.
+    @ObservationIgnored private var repository: JournalRepository?
+    @ObservationIgnored private let inferrer: any MoodInferring
+    @ObservationIgnored private let isOpenInEditor: @MainActor (UUID) -> Bool
+    @ObservationIgnored private let hasDefaultTitle: (Entry) -> Bool
+    @ObservationIgnored private let keepAwake: @MainActor (Bool) -> Void
+    /// Called after saves (the app syncs them).
+    @ObservationIgnored private let saved: @MainActor () -> Void
+    @ObservationIgnored private let noteTime: Duration
+    /// The run that reads the candidates, while it runs (tests wait for it).
+    @ObservationIgnored private(set) var runTask: Task<Void, Never>?
+    /// Bumped by each Start, Stop and `clear()`: only the run of the current generation asks, lists or saves.
+    @ObservationIgnored private var generation = 0
+    /// Bumped by each Start and `clear()`: the counts and the review list belong to one run.
+    @ObservationIgnored private var listGeneration = 0
+    @ObservationIgnored private var isAwake = false
+    @ObservationIgnored private var savedCount = 0
+    @ObservationIgnored private var skippedCount = 0
+    /// Rows with a save running: a second tap does nothing.
+    @ObservationIgnored private var saving: Set<UUID> = []
+
+    /// `isOpenInEditor`: the editor has that entry open now. `hasDefaultTitle`: the entry's title is its day's default
+    /// title (not read). `keepAwake`: true keeps the screen from locking by itself, false lets it lock again.
+    /// `saved`: entries were saved. `noteTime`: how long a refused row says so.
+    init(
+        repository: JournalRepository, inferrer: any MoodInferring,
+        isOpenInEditor: @escaping @MainActor (UUID) -> Bool, hasDefaultTitle: @escaping (Entry) -> Bool,
+        keepAwake: @escaping @MainActor (Bool) -> Void, saved: @escaping @MainActor () -> Void = {},
+        noteTime: Duration = .seconds(3)
+    ) {
+        self.repository = repository
+        self.inferrer = inferrer
+        self.isOpenInEditor = isOpenInEditor
+        self.hasDefaultTitle = hasDefaultTitle
+        self.keepAwake = keepAwake
+        self.saved = saved
+        self.noteTime = noteTime
+    }
+
+    var isRunning: Bool {
+        if case .running = state { true } else { false }
+    }
+
+    /// The page opened, or the app came back: whether Apple Intelligence can run now. Before a run it shows how to
+    /// turn it on, or the start again; a run and its result stay as they are. Nothing after `clear()`.
+    func refreshAvailability() {
+        guard repository != nil else { return }
+        switch state {
+        case .idle, .unavailable:
+            state = inferrer.availability().message.map { .unavailable($0) } ?? .idle
+        case .running, .finished:
+            break
+        }
+    }
+
+    /// Starts a run over the entries as they are now; a new review list replaces the old one. With Apple Intelligence
+    /// unavailable it only says how to turn it on. Nothing while a run is active, and nothing after `clear()`.
+    func start() {
+        guard let repository, !repository.isClosed, !isRunning else { return }
+        if let message = inferrer.availability().message {
+            state = .unavailable(message)
+            return
+        }
+        generation += 1
+        listGeneration += 1
+        review = []
+        changedSince = []
+        saving = []
+        savedCount = 0
+        skippedCount = 0
+        let candidates = MoodBackfill.candidates(repository.entries, hasDefaultTitle: hasDefaultTitle)
+        guard !candidates.isEmpty else {
+            showResult()
+            return
+        }
+        state = .running(done: 0, total: candidates.count)
+        setAwake(true)
+        let mine = generation
+        runTask = Task { [weak self] in
+            await self?.run(candidates, in: repository, generation: mine)
+        }
+    }
+
+    /// Stop: the run ends at once and its result so far shows. The answer the model is working on is dropped.
+    func cancel() {
+        guard isRunning else { return }
+        generation += 1
+        runTask?.cancel()
+        runTask = nil
+        setAwake(false)
+        showResult()
+    }
+
+    /// Accept: the suggestion is saved over the entry as listed.
+    func accept(_ item: ReviewItem) async {
+        await save(item, checkIn: item.suggestion.checkIn)
+    }
+
+    /// Change: the check-in from the mood sheet is saved over the entry as listed.
+    func change(_ item: ReviewItem, to checkIn: MoodCheckIn) async {
+        await save(item, checkIn: checkIn)
+    }
+
+    /// Skip: the row goes, and the entry stays as it is.
+    func skip(_ item: ReviewItem) {
+        guard isListed(item), !saving.contains(item.id) else { return }
+        review.removeAll { $0.id == item.id }
+        skippedCount += 1
+        updateResult()
+    }
+
+    /// The journal locked: the run stops at once, the review list and the counts go, the screen may lock again, and
+    /// nothing is read, asked or saved from now on.
+    func clear() {
+        generation += 1
+        listGeneration += 1
+        runTask?.cancel()
+        runTask = nil
+        repository = nil
+        review = []
+        changedSince = []
+        saving = []
+        savedCount = 0
+        skippedCount = 0
+        state = .idle
+        setAwake(false)
+    }
+
+    // MARK: The run
+
+    private func run(_ candidates: [Entry], in repository: JournalRepository, generation mine: Int) async {
+        var savedAny = false
+        for (index, entry) in candidates.enumerated() {
+            guard isCurrent(mine) else { return }
+            if await suggest(for: entry, in: repository, generation: mine) { savedAny = true }
+            guard isCurrent(mine) else { return }
+            state = .running(done: index + 1, total: candidates.count)
+        }
+        runTask = nil
+        setAwake(false)
+        showResult()
+        if savedAny { saved() }
+    }
+
+    /// One candidate: skipped, listed, or saved (true).
+    private func suggest(for entry: Entry, in repository: JournalRepository, generation mine: Int) async -> Bool {
+        // An entry open in the editor is left alone: a save here would make the editor's next save a copy.
+        guard !isOpenInEditor(entry.id), let text = MoodSuggestionText.text(of: entry, hasDefaultTitle: hasDefaultTitle)
+        else {
+            skippedCount += 1
+            return false
+        }
+        let suggestion: MoodSuggestion
+        do {
+            suggestion = try await inferrer.suggest(for: text)
+        } catch {
+            // The error itself is dropped: it can hold the entry's text.
+            if isCurrent(mine) { skippedCount += 1 }
+            return false
+        }
+        guard isCurrent(mine) else { return false }
+        if MoodBackfill.needsReview(suggestion) {
+            review.append(
+                ReviewItem(
+                    id: entry.id, day: entry.day, title: title(of: entry), suggestion: suggestion, shown: entry))
+            return false
+        }
+        // Checked again right before the save: the editor may have opened the entry while the model read it.
+        guard !isOpenInEditor(entry.id), let updated = MoodBackfill.applying(suggestion, to: entry) else {
+            skippedCount += 1
+            return false
+        }
+        let list = listGeneration
+        do {
+            try await repository.replace(entry, with: updated)
+        } catch {
+            // Changed since the list, deleted, unreadable, or the journal locked.
+            if isCurrent(mine) { skippedCount += 1 }
+            return false
+        }
+        // A save that ended after Stop still counts for this run's result.
+        guard self.repository != nil, list == listGeneration else { return false }
+        savedCount += 1
+        updateResult()
+        return true
+    }
+
+    // MARK: The review list
+
+    private func save(_ item: ReviewItem, checkIn: MoodCheckIn) async {
+        guard let repository, isListed(item), !saving.contains(item.id) else { return }
+        saving.insert(item.id)
+        let list = listGeneration
+        var refused = isOpenInEditor(item.id)
+        if !refused,
+            let updated = MoodBackfill.applying(
+                MoodSuggestion(checkIn: checkIn, confidence: item.suggestion.confidence), to: item.shown)
+        {
+            do {
+                try await repository.replace(item.shown, with: updated)
+            } catch {
+                refused = true
+            }
+        } else {
+            refused = true
+        }
+        // The lock or a new Start came in meanwhile: this list is gone.
+        guard self.repository != nil, list == listGeneration else { return }
+        saving.remove(item.id)
+        if refused {
+            changedSince.insert(item.id)
+            skippedCount += 1
+            removeLater(item, list: list)
+        } else {
+            review.removeAll { $0.id == item.id }
+            savedCount += 1
+            saved()
+        }
+        updateResult()
+    }
+
+    /// In the review list as listed, and not refused already.
+    private func isListed(_ item: ReviewItem) -> Bool {
+        !changedSince.contains(item.id) && review.contains { $0.id == item.id && $0.shown == item.shown }
+    }
+
+    /// A refused row goes after `noteTime`.
+    private func removeLater(_ item: ReviewItem, list: Int) {
+        let noteTime = noteTime
+        Task { [weak self] in
+            try? await Task.sleep(for: noteTime)
+            guard let self, self.listGeneration == list, self.changedSince.contains(item.id) else { return }
+            self.changedSince.remove(item.id)
+            self.review.removeAll { $0.id == item.id }
+        }
+    }
+
+    // MARK: Helpers
+
+    private func isCurrent(_ mine: Int) -> Bool {
+        generation == mine && !Task.isCancelled && repository?.isClosed == false
+    }
+
+    /// The entry's title for its row: nil when it has none or it is the day's default title.
+    private func title(of entry: Entry) -> String? {
+        guard !hasDefaultTitle(entry), let title = entry.title?.trimmingCharacters(in: .whitespacesAndNewlines),
+            !title.isEmpty
+        else { return nil }
+        return title
+    }
+
+    private func showResult() {
+        state = .finished(saved: savedCount, review: review.count - changedSince.count, skipped: skippedCount)
+    }
+
+    /// A finished run's counts follow the review list.
+    private func updateResult() {
+        if case .finished = state { showResult() }
+    }
+
+    private func setAwake(_ on: Bool) {
+        guard on != isAwake else { return }
+        isAwake = on
+        keepAwake(on)
+    }
+}
+
+/// The words of the "Suggest moods" page.
+enum MoodSuggestionsCopy {
+    static let title = "Suggest moods"
+    static let intro =
+        "OpenJournal reads entries with no mood on this iPhone and suggests one. Sure ones are saved; you check the others. Nothing leaves this iPhone."
+    static let changedSince = "Changed since. Skipped."
+
+    /// "Reading 3 of 10…".
+    static func reading(done: Int, total: Int) -> String {
+        "Reading \(done) of \(total)…"
+    }
+
+    /// "4 saved · 2 to check · 1 skipped".
+    static func summary(saved: Int, review: Int, skipped: Int) -> String {
+        "\(saved) saved · \(review) to check · \(skipped) skipped"
+    }
+}

@@ -1,0 +1,180 @@
+import XCTest
+
+/// "Suggest moods" on the demo journal with the fake mood model (`-uitest-mood-ai`, never Apple Intelligence), a fixed
+/// clock (Saturday, 19 December 2026, 22:30) and British English. `-uitest-mood-journal` adds two demo entries without
+/// a mood: "Morning gym" (the fake is sure: Happy · Fitness) and "Long week" (to check: Drained · Work). The demo
+/// journal's other six entries without a mood get Calm, to check.
+final class MoodSuggestionsUITests: XCTestCase {
+    private static var evening: Date {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .current
+        return calendar.date(from: DateComponents(year: 2026, month: 12, day: 19, hour: 22, minute: 30)) ?? Date()
+    }
+
+    /// The demo entries' ids (`DemoJournal`).
+    private static let marketDay = "D0000000-0000-4000-8000-000000000001"
+    private static let lateSwim = "D0000000-0000-4000-8000-000000000002"
+    private static let longWeek = "D0000000-0000-4000-8000-00000000000A"
+
+    @MainActor
+    private func launch(_ model: String = "-uitest-mood-ai") -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments += [
+            "-uitest-memory", "-uitest-demo-journal", "-uitest-mood-journal", model, "-uitest-now",
+            String(Self.evening.timeIntervalSince1970), "-AppleLanguages", "(en)", "-AppleLocale", "en_GB",
+        ]
+        app.launch()
+        return app
+    }
+
+    /// Timeline › Calendar › Stats › Moods › "Suggest moods".
+    @MainActor
+    private func openFromStats(_ app: XCUIApplication) {
+        let calendarButton = app.buttons["calendarButton"]
+        XCTAssertTrue(calendarButton.waitForExistence(timeout: 15))
+        calendarButton.tap()
+        let statsButton = app.buttons["statsButton"]
+        XCTAssertTrue(statsButton.waitForExistence(timeout: 10))
+        statsButton.tap()
+        XCTAssertTrue(app.navigationBars["Stats"].waitForExistence(timeout: 10))
+        let suggest = app.buttons["suggestMoodsButton"]
+        XCTAssertTrue(suggest.waitForExistence(timeout: 10))
+        for _ in 0..<12 where !suggest.isHittable { app.swipeUp() }
+        XCTAssertEqual(suggest.label, "Suggest moods")
+        suggest.tap()
+        XCTAssertTrue(app.navigationBars["Suggest moods"].waitForExistence(timeout: 10))
+    }
+
+    /// Settings › Journal › "Suggest moods".
+    @MainActor
+    private func openFromSettings(_ app: XCUIApplication) {
+        let more = app.buttons["moreButton"]
+        XCTAssertTrue(more.waitForExistence(timeout: 15))
+        more.tap()
+        let settings = app.buttons["settingsButton"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 5))
+        settings.tap()
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
+        let row = app.buttons["suggestMoodsRow"]
+        for _ in 0..<4 where !(row.exists && row.isHittable) { app.swipeUp() }
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        row.tap()
+        XCTAssertTrue(app.navigationBars["Suggest moods"].waitForExistence(timeout: 10))
+    }
+
+    /// The summary line, once it says `text`.
+    @MainActor
+    private func waitForSummary(_ app: XCUIApplication, _ text: String) {
+        let summary = app.staticTexts["suggestMoodsSummary"]
+        let shown = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", text), object: summary)
+        XCTAssertEqual(XCTWaiter().wait(for: [shown], timeout: 15), .completed, summary.label)
+    }
+
+    /// The timeline card whose label holds `title`.
+    @MainActor
+    private func card(_ app: XCUIApplication, _ title: String) -> XCUIElement {
+        let predicate = NSPredicate(format: "identifier == 'entryCard' AND label CONTAINS %@", title)
+        let card = app.buttons.matching(predicate).firstMatch
+        for _ in 0..<6 where !card.exists { app.swipeUp() }
+        XCTAssertTrue(card.waitForExistence(timeout: 10))
+        return card
+    }
+
+    /// Stats › Moods › "Suggest moods": Start reads the 8 entries without a mood; the sure one is saved and 7 are to
+    /// check. Accept saves a row's mood, Change saves the mood sheet's check-in (it opens with the suggestion picked),
+    /// Skip leaves the entry as it is. The timeline then shows the moods; Settings › Journal opens the same result.
+    @MainActor
+    func testSuggestAndReview() {
+        let app = launch()
+        openFromStats(app)
+        let intro =
+            "OpenJournal reads entries with no mood on this iPhone and suggests one. Sure ones are saved; you check the others. Nothing leaves this iPhone."
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label == %@", intro)).firstMatch.exists)
+        app.buttons["suggestMoodsStart"].tap()
+        waitForSummary(app, "1 saved · 7 to check · 0 skipped")
+
+        // A row: the day, the title, the proposed mood.
+        let row = app.descendants(matching: .any)["reviewRow-\(Self.longWeek)"]
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        XCTAssertTrue(row.staticTexts["Long week"].exists)
+        XCTAssertTrue(row.staticTexts.matching(NSPredicate(format: "label CONTAINS '16 December 2026'")).firstMatch.exists)
+        XCTAssertTrue(
+            row.descendants(matching: .any).matching(NSPredicate(format: "label == 'Mood: Drained · Work'")).firstMatch
+                .exists)
+        let accept = app.buttons["reviewAccept-\(Self.longWeek)"]
+        XCTAssertEqual(accept.label, "Accept")
+        accept.tap()
+        XCTAssertTrue(row.waitForNonExistence(timeout: 5))
+        waitForSummary(app, "2 saved · 6 to check · 0 skipped")
+
+        // Change: the mood sheet, a new check-in with Calm picked.
+        let change = app.buttons["reviewChange-\(Self.marketDay)"]
+        XCTAssertEqual(change.label, "Change")
+        change.tap()
+        XCTAssertTrue(app.sliders["moodValenceSlider"].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.staticTexts["moodValenceTitle"].label, "Neutral")
+        XCTAssertTrue(app.buttons["moodLabel-calm"].isSelected)
+        XCTAssertFalse(app.buttons["moodRemoveButton"].exists)
+        let save = app.buttons["moodSaveButton"]
+        XCTAssertTrue(save.isEnabled)
+        save.tap()
+        XCTAssertTrue(app.sliders["moodValenceSlider"].waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.descendants(matching: .any)["reviewRow-\(Self.marketDay)"].waitForNonExistence(timeout: 5))
+        waitForSummary(app, "3 saved · 5 to check · 0 skipped")
+
+        let skip = app.buttons["reviewSkip-\(Self.lateSwim)"]
+        XCTAssertEqual(skip.label, "Skip")
+        skip.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["reviewRow-\(Self.lateSwim)"].waitForNonExistence(timeout: 5))
+        waitForSummary(app, "3 saved · 4 to check · 1 skipped")
+
+        // Suggest moods › Stats › Calendar › the timeline.
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(app.navigationBars["Stats"].waitForExistence(timeout: 10))
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(app.buttons["statsButton"].waitForExistence(timeout: 10))
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(app.buttons["calendarButton"].waitForExistence(timeout: 10))
+        XCTAssertTrue(card(app, "Market day").label.contains("Mood: Calm"))
+        XCTAssertTrue(card(app, "Morning gym").label.contains("Mood: Happy"))
+        let swim = card(app, "Late swim")
+        XCTAssertFalse(swim.label.contains("Mood:"), swim.label)
+        XCTAssertTrue(card(app, "Long week").label.contains("Mood: Drained"))
+
+        // Settings › Journal opens the same run.
+        openFromSettings(app)
+        waitForSummary(app, "3 saved · 4 to check · 1 skipped")
+    }
+
+    /// A slow model: the page shows the progress and Stop; Stop ends the run at once and shows what it did so far.
+    @MainActor
+    func testStopARun() {
+        let app = launch("-uitest-mood-ai-slow")
+        openFromSettings(app)
+        app.buttons["suggestMoodsStart"].tap()
+        let progress = app.staticTexts["suggestMoodsProgress"]
+        XCTAssertTrue(progress.waitForExistence(timeout: 5))
+        XCTAssertTrue(progress.label.hasPrefix("Reading "), progress.label)
+        XCTAssertTrue(progress.label.hasSuffix(" of 8…"), progress.label)
+        let stop = app.buttons["suggestMoodsStop"]
+        XCTAssertEqual(stop.label, "Stop")
+        stop.tap()
+        let summary = app.staticTexts["suggestMoodsSummary"]
+        XCTAssertTrue(summary.waitForExistence(timeout: 5))
+        XCTAssertNotNil(summary.label.range(of: #"^\d saved · \d to check · 0 skipped$"#, options: .regularExpression))
+        XCTAssertFalse(progress.exists)
+        XCTAssertTrue(app.buttons["suggestMoodsStart"].exists)
+    }
+
+    /// Apple Intelligence off: the page says how to turn it on, and nothing else.
+    @MainActor
+    func testAppleIntelligenceOff() {
+        let app = launch("-uitest-mood-ai-off")
+        openFromSettings(app)
+        let message = app.staticTexts["suggestMoodsUnavailable"]
+        XCTAssertTrue(message.waitForExistence(timeout: 5))
+        XCTAssertEqual(
+            message.label, "Turn on Apple Intelligence in Settings › Apple Intelligence & Siri to suggest moods.")
+        XCTAssertFalse(app.buttons["suggestMoodsStart"].exists)
+    }
+}

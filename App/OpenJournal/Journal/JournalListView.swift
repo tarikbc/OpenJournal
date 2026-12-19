@@ -313,7 +313,12 @@ struct JournalListView: View {
             }
         case .stats:
             if let stats = model.stats, let calendar = model.calendar {
-                StatsView(model: stats, firstWeekday: calendar.firstWeekday)
+                StatsView(
+                    model: stats, firstWeekday: calendar.firstWeekday, canSuggestMoods: model.moodSuggestions != nil)
+            }
+        case .moodSuggestions:
+            if let run = model.moodSuggestions {
+                MoodSuggestionsView(run: run)
             }
         }
     }

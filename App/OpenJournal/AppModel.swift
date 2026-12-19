@@ -134,6 +134,10 @@ final class AppModel {
     /// The templates for new entries, read from `templates.oj` in the store folder (sealed with the journal key). Made
     /// and read at unlock; the lock clears it (also for a Settings page that still holds it) and drops it.
     private(set) var templates: TemplatesModel?
+    /// "Suggest moods" (Stats › Moods, Settings › Journal): the run over past entries and its review list, in memory
+    /// only. Made at unlock when the app has a mood model; the lock clears it (also for a page that still holds it) and
+    /// drops it.
+    private(set) var moodSuggestions: MoodSuggestionRun?
     /// The iPhone's local notifications (a fake in tests).
     @ObservationIgnored let notifications: any NotificationScheduling
     /// The plain day marker that the bedtime check and the widgets read (journal days and the streak, no entry
@@ -190,6 +194,10 @@ final class AppModel {
     /// The last voice panel made, while an editor holds it: the lock, the iPhone's lock and the editor's closing stop
     /// it at once (nothing more goes into the entry); leaving the foreground stops it as Stop does.
     @ObservationIgnored private weak var voicePanel: VoicePanelModel?
+    /// Apple's on-device model for mood suggestions (a fake in tests and UI tests). Nil: no "Suggest moods".
+    @ObservationIgnored private let moodInferrer: (any MoodInferring)?
+    /// Keeps the screen from locking by itself while a mood suggestion run is active (`isIdleTimerDisabled`).
+    @ObservationIgnored private let keepAwake: @MainActor (Bool) -> Void
 
     init(
         vault: KeyVault,
@@ -228,9 +236,13 @@ final class AppModel {
         moodWriter: (any MoodHealthWriting)? = nil,
         transcriber: (any VoiceTranscribing)? = SpeechAnalyzerTranscriber.available(),
         voiceLanguages: VoiceLanguages = .speech,
-        voicePermissions: @escaping @Sendable () async -> Bool = { await VoicePermissions.request() }
+        voicePermissions: @escaping @Sendable () async -> Bool = { await VoicePermissions.request() },
+        moodInferrer: (any MoodInferring)? = FoundationModelsMoodInferrer(),
+        keepAwake: @escaping @MainActor (Bool) -> Void = { UIApplication.shared.isIdleTimerDisabled = $0 }
     ) {
         self.vault = vault
+        self.moodInferrer = moodInferrer
+        self.keepAwake = keepAwake
         self.transcriber = transcriber
         self.voiceLanguages = voiceLanguages
         self.voicePermissions = voicePermissions
@@ -421,6 +433,7 @@ final class AppModel {
                 repository: repository, habitStart: { [weak self] in self?.calendar?.habitStart }, now: currentDate)
             weekReview = makeWeekReview(repository)
             self.templates = templates
+            moodSuggestions = makeMoodSuggestions(repository)
             photoPositions = PhotoPositions(source: media?.endpoint)
             screen = .journal
             observeEntries(of: repository)
@@ -502,6 +515,10 @@ final class AppModel {
         // The templates and the key in their model go too, also from a Settings page that still holds it.
         templates?.clear()
         templates = nil
+        // A mood suggestion run stops at once (no more model calls or saves), its review list goes, and the screen may
+        // lock by itself again; also for a page that still holds it.
+        moodSuggestions?.clear()
+        moodSuggestions = nil
         // The photo points go too, also from a page that still holds the store.
         photoPositions?.clear()
         photoPositions = nil
@@ -751,6 +768,19 @@ final class AppModel {
             notificationCenter: notificationCenter)
         voicePanel = panel
         return panel
+    }
+
+    // MARK: Mood suggestions
+
+    /// The "Suggest moods" run on the open journal; nil without a mood model. Its saves never go to Apple Health; a sync
+    /// sends them to the server (sealed, as any edit).
+    private func makeMoodSuggestions(_ repository: JournalRepository) -> MoodSuggestionRun? {
+        guard let moodInferrer else { return nil }
+        return MoodSuggestionRun(
+            repository: repository, inferrer: moodInferrer,
+            isOpenInEditor: { [weak self] id in self?.isOpenInEditor(id) ?? false },
+            hasDefaultTitle: { EntryDay.isDefaultTitle($0.title, of: $0.day) }, keepAwake: keepAwake,
+            saved: { [weak self] in self?.startSync() })
     }
 
     // MARK: Mood check-in

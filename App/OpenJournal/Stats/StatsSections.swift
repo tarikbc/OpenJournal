@@ -345,9 +345,11 @@ struct StatsPlacesSection: View {
 
 // MARK: 7. Moods
 
-/// The most common mood words (the mood check-ins' and Apple Journal's), and their months.
+/// The most common mood words (the mood check-ins' and Apple Journal's), their months, and "Suggest moods" (when the
+/// app has a mood model), which opens the suggestions page.
 struct StatsMoodsSection: View {
     let content: ContentStats
+    var canSuggestMoods = false
 
     /// The color dot of a mood word: it grows with the text size, up to a limit.
     @ScaledMetric(relativeTo: .body) private var dot: CGFloat = 10
@@ -389,6 +391,23 @@ struct StatsMoodsSection: View {
                     }
                     .monthAxis(months)
                     .statsChart(identifier: "statsMoodChart")
+                }
+            }
+            if canSuggestMoods {
+                StatsCard {
+                    NavigationLink(value: TimelineRoute.moodSuggestions) {
+                        HStack(spacing: 10) {
+                            Image(systemName: "sparkles")
+                                .foregroundStyle(.tint)
+                                .accessibilityHidden(true)
+                            Text(MoodSuggestionsCopy.title)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            StatsChevron()
+                        }
+                        .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("suggestMoodsButton")
                 }
             }
         }

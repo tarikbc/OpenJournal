@@ -6,19 +6,24 @@ import OpenJournalCore
 /// Pleasant, high. "tired": Drained · Work, Slightly Unpleasant, medium. Anything else: Calm, Neutral, low.
 ///
 /// The launch argument "-uitest-mood-ai" selects it; "-uitest-mood-ai-off" selects it with Apple Intelligence off
-/// (`.notEnabled`), and then it suggests nothing.
+/// (`.notEnabled`), and then it suggests nothing; "-uitest-mood-ai-slow" selects it with each answer after a second
+/// (to see a "Suggest moods" run in progress).
 struct FakeMoodInferrer: MoodInferring {
     static let launchArgument = "-uitest-mood-ai"
     static let offArgument = "-uitest-mood-ai-off"
+    static let slowArgument = "-uitest-mood-ai-slow"
 
     /// What `suggest` throws while Apple Intelligence is off, as the real model would.
     struct Unavailable: Error {}
 
     let state: MoodInferenceAvailability
+    /// The wait before each answer (Stop ends it).
+    var delay: Duration = .zero
 
     /// The fake for the launch arguments; nil without them (the real model).
     static func from(arguments: [String]) -> FakeMoodInferrer? {
         if arguments.contains(offArgument) { return FakeMoodInferrer(state: .notEnabled) }
+        if arguments.contains(slowArgument) { return FakeMoodInferrer(state: .available, delay: .seconds(1)) }
         if arguments.contains(launchArgument) { return FakeMoodInferrer(state: .available) }
         return nil
     }
@@ -29,6 +34,7 @@ struct FakeMoodInferrer: MoodInferring {
 
     func suggest(for text: String) async throws -> MoodSuggestion {
         guard state == .available else { throw Unavailable() }
+        if delay > .zero { try await Task.sleep(for: delay) }
         if text.localizedCaseInsensitiveContains("gym") {
             return MoodSuggestion(
                 checkIn: MoodCheckIn(valence: .pleasant, labels: [.happy], associations: [.fitness]), confidence: .high)

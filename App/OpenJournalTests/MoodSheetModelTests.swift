@@ -83,4 +83,27 @@ struct MoodSheetModelTests {
         #expect(model.result.otherLabels == ["Gratidão"])
         #expect(model.result.otherAssociations == ["Viagem"])
     }
+
+    /// A suggested mood (the review list's Change) opens picked in a new check-in: Save is on as it opens, and there is
+    /// no "Remove mood". An entry's own mood is never replaced by a suggestion.
+    @Test func preselectsASuggestion() {
+        let suggested = MoodCheckIn(valence: .slightlyUnpleasant, labels: [.drained], associations: [.work])
+        let model = MoodSheetModel(current: nil)
+        model.preselect(suggested)
+        #expect(model.valence == .slightlyUnpleasant)
+        #expect(model.labels == [.drained])
+        #expect(model.associations == [.work])
+        #expect(!model.hasMood)
+        #expect(model.hasChanges)
+        #expect(model.result == suggested)
+        model.toggle(.stressed)
+        #expect(model.result.extra.text == "Drained, Stressed · Work")
+
+        let existing = MoodSheetModel(current: MoodCheckIn(valence: .pleasant, labels: [.happy]))
+        existing.preselect(suggested)
+        #expect(existing.valence == .pleasant)
+        #expect(existing.labels == [.happy])
+        #expect(existing.associations.isEmpty)
+        #expect(!existing.hasChanges)
+    }
 }
