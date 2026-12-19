@@ -1,0 +1,169 @@
+#if DEBUG
+import Foundation
+import OpenJournalCore
+import Synchronization
+
+/// Fake sources for the "Your day" card in UI tests and screenshots. Everything is made up and relative to the asked
+/// day: no real person, address or Health data, and nothing is read from the iPhone.
+
+/// "Was the access asked yet?", shared by the copies of a demo source.
+private final class DemoAsked: Sendable {
+    private let asked = Mutex(false)
+    var value: Bool { asked.withLock { $0 } }
+    func set() { asked.withLock { $0 = true } }
+}
+
+private enum DemoClock {
+    static let zone = TimeZone.current
+
+    static var calendar: Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = zone
+        return calendar
+    }
+
+    /// `hour`:`minute` on the calendar day of `date`, moved `days` days.
+    static func time(_ hour: Int, _ minute: Int, on date: Date, days: Int = 0) -> Date {
+        let calendar = calendar
+        let moved = calendar.date(byAdding: .day, value: days, to: date) ?? date
+        return calendar.date(bySettingHour: hour, minute: minute, second: 0, of: moved) ?? moved
+    }
+}
+
+/// Health: a short night against 30 nights of 7 h 30 min, lower HRV, steps and one run. The asked day is the last day
+/// of each read (the loader reads the 30 days before it with it).
+struct DemoHealth: HealthReading {
+    private let asked = DemoAsked()
+
+    var isAvailable: Bool { true }
+
+    func needsRequest() async -> Bool { !asked.value }
+
+    func requestAccess() async { asked.set() }
+
+    func sleepSamples(in interval: DateInterval) async throws -> [SleepSample] {
+        // The night of the last day ends on the morning of the day the interval ends on (it ends at noon).
+        let lastMorning = interval.end
+        var samples: [SleepSample] = []
+        for back in 0...31 {
+            let morning = DemoClock.time(6, 20, on: lastMorning, days: -back)
+            let isLast = back == 0
+            let night = isLast ? Self.shortNight(morning: morning) : Self.usualNight(morning: morning)
+            samples += night.filter { $0.end > interval.start && $0.start < interval.end }
+        }
+        return samples.sorted { $0.start < $1.start }
+    }
+
+    /// 23:55 to 06:20: 6 h 05 min asleep (core 3 h 55 min, deep 50 min, REM 1 h 20 min) and 20 min awake.
+    private static func shortNight(morning: Date) -> [SleepSample] {
+        let bed = DemoClock.time(23, 55, on: morning, days: -1)
+        var cursor = bed
+        return [(SleepStage.core, 120), (.deep, 50), (.awake, 20), (.core, 115), (.rem, 80)].map { stage, minutes in
+            defer { cursor = cursor.addingTimeInterval(Double(minutes) * 60) }
+            return SleepSample(stage: stage, start: cursor, end: cursor.addingTimeInterval(Double(minutes) * 60))
+        }
+    }
+
+    /// 23:30 to 07:00, all asleep: 7 h 30 min.
+    private static func usualNight(morning: Date) -> [SleepSample] {
+        let bed = DemoClock.time(23, 30, on: morning, days: -1)
+        return [SleepSample(stage: .core, start: bed, end: bed.addingTimeInterval(450 * 60))]
+    }
+
+    func dailyAverages(_ metric: HeartMetric, from start: Date, days: Int, timeZone: TimeZone) async throws
+        -> [String: Double]
+    {
+        let calendar = DemoClock.calendar
+        let parts = calendar.dateComponents([.year, .month, .day], from: start)
+        guard let year = parts.year, let month = parts.month, let day = parts.day,
+            let first = CalendarDay(year: year, month: month, day: day)
+        else { return [:] }
+        var averages: [String: Double] = [:]
+        for index in 0..<days {
+            let isLast = index == days - 1
+            let value: Double =
+                switch metric {
+                case .hrv: isLast ? 38 : 52
+                case .resting: isLast ? 57 : 56
+                }
+            averages[first.adding(days: index).text] = value
+        }
+        return averages
+    }
+
+    func total(_ metric: MovementMetric, in interval: DateInterval) async throws -> Double? {
+        switch metric {
+        case .steps: 9_120
+        case .exerciseMinutes: 41
+        case .daylightMinutes: 64
+        }
+    }
+
+    func workouts(in interval: DateInterval) async throws -> [WorkoutFact] {
+        // The interval ends at 05:00 after the day: the day's 07:10 is 21 h 50 min before.
+        let run = interval.end.addingTimeInterval(-(21 * 3600 + 50 * 60))
+        let earlier = [
+            WorkoutFact(
+                id: "demo-run", name: "Running", noun: "run", start: run, duration: 31 * 60, distance: 5_240),
+            WorkoutFact(
+                id: "demo-walk", name: "Walking", noun: "walk", start: run.addingTimeInterval(-2 * 86_400),
+                duration: 40 * 60, distance: 3_100),
+            WorkoutFact(
+                id: "demo-cycle", name: "Cycling", noun: "ride", start: run.addingTimeInterval(-4 * 86_400),
+                duration: 50 * 60, distance: 14_000),
+        ]
+        return earlier.filter { interval.contains($0.start) }
+    }
+}
+
+/// Calendar: "not asked" until `requestAccess`, then allowed with two events. `-uitest-calendar-denied` makes it
+/// answer "denied".
+struct DemoCalendar: CalendarReading {
+    private let asked = DemoAsked()
+    private static var denied: Bool { CommandLine.arguments.contains("-uitest-calendar-denied") }
+
+    func access() -> CalendarAccess {
+        if Self.denied { return .denied }
+        return asked.value ? .allowed : .notAsked
+    }
+
+    func requestAccess() async -> CalendarAccess {
+        asked.set()
+        return access()
+    }
+
+    func events(in interval: DateInterval) async -> [EventFact] {
+        guard access() == .allowed else { return [] }
+        // The interval starts at 05:00 of the day.
+        let day = interval.start
+        return [
+            EventFact(
+                id: "demo-lunch", title: "Lunch with Ana", start: DemoClock.time(12, 30, on: day),
+                end: DemoClock.time(13, 30, on: day), isAllDay: false),
+            EventFact(
+                id: "demo-dentist", title: "Dentist", start: DemoClock.time(17, 0, on: day),
+                end: DemoClock.time(17, 45, on: day), isAllDay: false),
+        ]
+    }
+}
+
+/// Photo places: two parks and districts of São Paulo (made-up visits).
+struct DemoDayPlaces: DayPlaceFinding {
+    func places(onDay day: String) async -> [PhotoPlace] {
+        guard let range = LibraryPhotos.range(ofDay: day, in: DemoClock.zone) else { return [] }
+        let midnight = range.start
+        return [
+            PhotoPlace(
+                place: Place(
+                    name: "Ibirapuera Park", address: "São Paulo", latitude: -23.5874, longitude: -46.6576,
+                    source: .photo),
+                first: DemoClock.time(10, 20, on: midnight), last: DemoClock.time(11, 40, on: midnight), count: 4),
+            PhotoPlace(
+                place: Place(
+                    name: "Vila Madalena", address: "São Paulo", latitude: -23.5560, longitude: -46.6916,
+                    source: .photo),
+                first: DemoClock.time(15, 0, on: midnight), last: DemoClock.time(15, 30, on: midnight), count: 2),
+        ]
+    }
+}
+#endif

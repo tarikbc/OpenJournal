@@ -25,6 +25,8 @@
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>OpenJournal shows the day's events so you can add them to an entry. It never changes your calendars.</string>
 	<key>NSFaceIDUsageDescription</key>
 	<string>OpenJournal uses Face ID to unlock your journal.</string>
 	<key>NSHealthShareUsageDescription</key>

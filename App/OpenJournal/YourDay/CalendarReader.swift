@@ -1,0 +1,79 @@
+import EventKit
+import Foundation
+import OpenJournalCore
+
+/// Whether OpenJournal may read the calendars.
+enum CalendarAccess: Sendable, Equatable {
+    case notAsked, allowed, denied
+}
+
+/// What the "Your day" card reads from the calendars. Read only: nothing is ever written to a calendar, and nothing
+/// read here is stored, logged or sent anywhere.
+protocol CalendarReading: Sendable {
+    func access() -> CalendarAccess
+    /// Shows the system's calendar access sheet when it was not shown yet; gives the access after it.
+    func requestAccess() async -> CalendarAccess
+    /// The events that overlap `interval`, ready for the card. Empty without access.
+    func events(in interval: DateInterval) async -> [EventFact]
+}
+
+/// One calendar event as EventKit gave it, before the card's rules.
+struct EventSnapshot: Sendable, Equatable {
+    var id: String
+    var title: String
+    var start: Date
+    var end: Date
+    var isAllDay: Bool
+    var isDeclined: Bool
+}
+
+/// The calendars through EventKit (full access, read only).
+final class EventKitReader: CalendarReading, @unchecked Sendable {
+    // EKEventStore is safe to use from any thread for these reads.
+    private let store = EKEventStore()
+
+    func access() -> CalendarAccess {
+        Self.access(EKEventStore.authorizationStatus(for: .event))
+    }
+
+    func requestAccess() async -> CalendarAccess {
+        do {
+            return try await store.requestFullAccessToEvents() ? .allowed : .denied
+        } catch {
+            return .denied
+        }
+    }
+
+    static func access(_ status: EKAuthorizationStatus) -> CalendarAccess {
+        switch status {
+        case .fullAccess: .allowed
+        case .notDetermined: .notAsked
+        default: .denied
+        }
+    }
+
+    func events(in interval: DateInterval) async -> [EventFact] {
+        guard access() == .allowed else { return [] }
+        let predicate = store.predicateForEvents(withStart: interval.start, end: interval.end, calendars: nil)
+        let snapshots = store.events(matching: predicate).map { event in
+            EventSnapshot(
+                id: event.eventIdentifier ?? event.calendarItemIdentifier, title: event.title ?? "",
+                start: event.startDate, end: event.endDate, isAllDay: event.isAllDay,
+                isDeclined: event.attendees?.first(where: \.isCurrentUser)?.participantStatus == .declined)
+        }
+        return Self.facts(snapshots)
+    }
+
+    /// Declined events are left out; all-day events come first, then by start; at most `DayItems.maxEvents`. The id
+    /// is the event's id and its start in whole seconds, so the repeats of one event differ.
+    static func facts(_ events: [EventSnapshot]) -> [EventFact] {
+        events.filter { !$0.isDeclined }
+            .sorted { a, b in a.isAllDay != b.isAllDay ? a.isAllDay : a.start < b.start }
+            .prefix(DayItems.maxEvents)
+            .map {
+                EventFact(
+                    id: "\($0.id)-\(Int($0.start.timeIntervalSince1970))", title: $0.title, start: $0.start,
+                    end: $0.end, isAllDay: $0.isAllDay)
+            }
+    }
+}
