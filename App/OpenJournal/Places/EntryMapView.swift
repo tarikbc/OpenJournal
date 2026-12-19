@@ -299,6 +299,8 @@ private struct EntryMapRowView: View {
             Button("Open in Maps") { MapsLink.open(name: row.title, point: row.point) }
                 .buttonStyle(.bordered)
                 .accessibilityLabel(openLabel)
+                // Voice Control: "Tap Open in Maps" (the button's text) works too.
+                .accessibilityInputLabels(["Open in Maps", openLabel])
                 .accessibilityIdentifier("openInMapsButton")
         }
         .accessibilityElement(children: .contain)

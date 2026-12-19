@@ -62,7 +62,8 @@ struct EntryMapTests {
     /// several.
     @Test func openInMapsLabels() {
         let places = EntryMapContent(entry: mapEntry("2026-12-01", places: [casa, praia]), positions: [:]).rows
-        #expect(places.map { EntryMapContent.openLabel(for: $0, in: places) } == ["Open Casa in Maps", "Open Praia in Maps"])
+        #expect(
+            places.map { EntryMapContent.openLabel(for: $0, in: places) } == ["Open Casa in Maps", "Open Praia in Maps"])
 
         let positions = [aid(1): P, aid(2): north(P, 5_000)]
         let spots = EntryMapContent(entry: mapEntry("2026-12-01", photos: [1, 2]), positions: positions).rows
