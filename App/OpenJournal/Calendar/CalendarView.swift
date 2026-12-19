@@ -13,8 +13,9 @@ import SwiftUI
 /// entry (`JournalRoute.review(day:)`).
 struct CalendarView: View {
     let model: CalendarModel
-    /// The "Week in review" card's model (made by the app at unlock); nil: no card.
-    var review: WeekReviewModel?
+    /// The "Week in review" card's model (made by the app at unlock); nil: no card. Read through the closure, so a model
+    /// that the app makes again (a new journal day, another "Your day" choice) reaches the page that shows.
+    var review: () -> WeekReviewModel? = { nil }
     /// Opens a tapped day, or the review entry.
     let open: (JournalRoute) -> Void
     let showDaysToFill: () -> Void
@@ -23,6 +24,7 @@ struct CalendarView: View {
         // One computation per update: the grid and the header read the same stats.
         let stats = model.stats
         let months = CalendarModel.months(for: stats, firstWeekday: model.firstWeekday).reversed()
+        let review = self.review()
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 28) {
                 if let review, let facts = review.facts, WeekReview.isReviewDay(model.today.text),

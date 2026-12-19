@@ -290,7 +290,8 @@ struct JournalListView: View {
         case .calendar:
             if let calendar = model.calendar {
                 CalendarView(
-                    model: calendar, review: model.weekReview, open: open, showDaysToFill: { path.append(.daysToFill) }
+                    model: calendar, review: { model.weekReview }, open: open,
+                    showDaysToFill: { path.append(.daysToFill) }
                 )
                 .onAppear { model.refreshWeekReview() }
             }
