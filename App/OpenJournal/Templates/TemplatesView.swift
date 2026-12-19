@@ -50,10 +50,17 @@ struct TemplatesView: View {
     }
 
     private func delete(_ offsets: IndexSet) {
-        let ids = offsets.map { model.templates[$0].id }
+        let ids = Self.ids(at: offsets, in: model.templates)
+        guard !ids.isEmpty else { return }
         run {
             for id in ids { try await model.delete(id) }
         }
+    }
+
+    /// The ids of the templates at `offsets` (a swipe's rows). An offset that is no longer in the list (the list
+    /// changed since the swipe, for example at the lock) is left out.
+    static func ids(at offsets: IndexSet, in templates: [JournalTemplate]) -> [UUID] {
+        offsets.compactMap { templates.indices.contains($0) ? templates[$0].id : nil }
     }
 
     private func restore() {

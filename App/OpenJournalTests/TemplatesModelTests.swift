@@ -123,6 +123,14 @@ struct TemplatesModelTests {
         #expect(empty.defaultTemplate == nil)
     }
 
+    /// Settings' swipe to delete: its rows become ids. A row that is no longer in the list (the list changed since the
+    /// swipe, for example at the lock) is left out, never read.
+    @Test func deleteRowsOutsideTheListAreLeftOut() {
+        #expect(TemplatesView.ids(at: IndexSet([0, 2]), in: builtIns) == [builtIns[0].id, builtIns[2].id])
+        #expect(TemplatesView.ids(at: IndexSet([1, 3, 7]), in: builtIns) == [builtIns[1].id])
+        #expect(TemplatesView.ids(at: IndexSet([0]), in: []).isEmpty)
+    }
+
     /// A name is one line of up to 60 characters; an empty name keeps the one before ("New template" for a new one).
     @Test func nameIsOneLine() async throws {
         let rig = Rig()
