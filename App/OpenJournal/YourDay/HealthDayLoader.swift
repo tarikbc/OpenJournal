@@ -50,8 +50,9 @@ enum HealthDayLoader {
     /// The night that ends on `day` compared with the nights of the 30 days before, and the day's stress estimate
     /// against the same 30 days. Each input is read once for all 31 days, at the same time: the sleep samples, the
     /// resting heart rate by calendar day, and the HRV, wrist temperature and breathing rate samples over [the night
-    /// window of the first day, the end of the journal day). A read that fails leaves its input empty: without sleep,
-    /// HRV counts over the journal day; without HRV there is no level.
+    /// window of the first day, the end of the journal day). HRV comes from one mode for all 31 days
+    /// (`StressModel.hrvPerDay`): the nights while asleep, or the journal days while awake. A read that fails leaves
+    /// its input empty: without sleep, HRV counts over the journal day; without HRV there is no level.
     private static func sleepAndStress(day: String, reader: any HealthReading, timeZone: TimeZone) async
         -> (sleep: SleepFact?, stress: StressEstimate?)
     {
@@ -73,7 +74,7 @@ enum HealthDayLoader {
         let days = [day] + history
         let nights = await sleepRead.map { SleepNights.nights(endingOn: days, samples: $0, timeZone: timeZone) } ?? [:]
         let inputs = await StressInputs(
-            hrv: StressModel.hrvPerDay(samples: hrv, nights: nights, days: days, timeZone: timeZone),
+            hrv: StressModel.hrvPerDay(samples: hrv, nights: nights, day: day, timeZone: timeZone),
             resting: resting ?? [:], asleep: nights.mapValues(\.asleep),
             wristTemperature: StressModel.nightMeans(samples: temperature, days: days, timeZone: timeZone),
             breathing: StressModel.nightMeans(samples: breathing, days: days, timeZone: timeZone))

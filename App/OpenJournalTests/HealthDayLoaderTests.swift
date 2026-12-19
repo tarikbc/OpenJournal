@@ -124,12 +124,14 @@ struct HealthDayLoaderTests {
         return date
     }
 
-    /// The stress samples of `loaderBuildsStressInputs`. HRV: 50 ms at 15:00 on the 20 days before (29 November to
-    /// 18 December); on the day 40 and 44 ms during its night's sleep (03:00, 04:00) and 80 ms at 15:00. Wrist
-    /// temperature and breathing rate: 35.0 °C and 14 per minute at 02:00 on 9 to 18 December, 35.5 °C and 16 per
-    /// minute at 02:00 on the day.
+    /// The stress samples of `loaderBuildsStressInputs`. HRV on the 20 days before (29 November to 18 December): 50
+    /// ms at 03:00, during each night's sleep, and 30 ms at 15:00; on the day 40 and 44 ms during its night's sleep
+    /// (03:00, 04:00) and 80 ms at 15:00. Wrist temperature and breathing rate: 35.0 °C and 14 per minute at 02:00 on
+    /// 9 to 18 December, 35.5 °C and 16 per minute at 02:00 on the day.
     private static var stressSamples: [SampleMetric: [(date: Date, value: Double)]] {
-        let hrvHistory = (1...20).map { (date: at(12, 19, plus: -$0, 15), value: 50.0) }
+        let hrvHistory = (1...20).flatMap {
+            [(date: at(12, 19, plus: -$0, 3), value: 50.0), (date: at(12, 19, plus: -$0, 15), value: 30.0)]
+        }
         let hrvDay = [
             (date: at(12, 19, 3), value: 40.0), (date: at(12, 19, 4), value: 44.0), (date: at(12, 19, 15), value: 80.0),
         ]
@@ -142,9 +144,10 @@ struct HealthDayLoaderTests {
         ]
     }
 
-    /// Ten nights of 8 h (23:00 to 07:00) that end on 9 to 18 December, and the day's night: 6 h 5 min from 23:55.
+    /// Twenty nights of 8 h (23:00 to 07:00) that end on 29 November to 18 December, and the day's night: 6 h 5 min
+    /// from 23:55.
     private static var nights: [SleepSample] {
-        (9...18).map { SleepSample(stage: .core, start: at(12, $0 - 1, 23), end: at(12, $0, 7)) }
+        (1...20).map { SleepSample(stage: .core, start: at(12, 19, plus: -$0 - 1, 23), end: at(12, 19, plus: -$0, 7)) }
             + [SleepSample(stage: .core, start: at(12, 18, 23, 55), end: at(12, 19, 6))]
     }
 
@@ -318,9 +321,9 @@ struct HealthDayLoaderTests {
 
     /// The loader reads each stress input once for the day and the 30 days before: HRV, wrist temperature and
     /// breathing rate over [the night window of 30 days before, the journal day's end), and the resting heart rate
-    /// and the nights it reads anyway. The estimate has each per-day value: HRV during the night's sleep (else over the
-    /// journal day), the resting heart rate of the calendar day, the night's sleep, and the night means of wrist
-    /// temperature and breathing rate.
+    /// and the nights it reads anyway. The estimate has each per-day value: HRV during the night's sleep (the day and
+    /// 20 nights before have it: sleep mode, so no daytime sample counts), the resting heart rate of the calendar day,
+    /// the night's sleep, and the night means of wrist temperature and breathing rate.
     @Test func loaderBuildsStressInputs() async throws {
         let health = FakeHealth(
             sleep: Self.nights, averages: [.resting: Self.averages(usual: 60, day: 58)], samples: Self.stressSamples)
@@ -340,7 +343,8 @@ struct HealthDayLoaderTests {
             return
         }
         #expect(factors.map(\.kind) == [.hrv, .resting, .sleep, .wristTemperature, .breathing])
-        // HRV: the mean of the night's samples (40 and 44); the 80 ms of the afternoon does not count.
+        // HRV: the mean of the night's samples (40 and 44) against the nights before (50); the afternoons' 80 and
+        // 30 ms do not count.
         #expect(factors.map(\.value) == [42, 58, 21_900, 35.5, 16])
         #expect(factors.map(\.usual) == [50, 60, 28_800, 35, 14])
         #expect(

@@ -23,6 +23,14 @@ public enum StressFactorKind: String, Sendable {
     case hrv, resting, sleep, wristTemperature, breathing
 }
 
+/// Where the HRV of one estimate comes from: one mode for the day and its 30 days before, never a mix.
+enum HRVMode: Sendable, Equatable {
+    /// Each day's HRV is the mean of its night's samples while asleep.
+    case sleep
+    /// Each day's HRV is the mean of its journal day's samples while awake.
+    case day
+}
+
 /// How one input of the day compares with the person's usual value.
 public struct StressFactor: Sendable, Equatable {
     public let kind: StressFactorKind
@@ -276,26 +284,46 @@ public enum StressModel {
 
     // MARK: Per-day values
 
-    /// HRV per day of `days`: the mean of the samples inside the asleep span (bedtime...wake, both included) of the
-    /// night that ends on the day, when there are any; else the mean of the journal day's samples ([day 05:00,
-    /// day+1 05:00) in `timeZone`). Samples that are not finite are dropped; a day without samples has no key.
+    /// HRV per day of `day` and the 30 days before, all from one mode (`hrvMode`), so the baseline compares like
+    /// with like: in sleep mode the mean of the samples inside the asleep span (bedtime...wake, both included) of the
+    /// night that ends on the day; in day mode the mean of the journal day's samples ([day 05:00, day+1 05:00) in
+    /// `timeZone`) taken while awake, outside every night of `nights` (all of them without sleep data). Samples that
+    /// are not finite are dropped; a day without a value in the mode has no key. Empty when `day` is not a day.
     public static func hrvPerDay(
-        samples: [(Date, Double)], nights: [String: SleepNight], days: [String], timeZone: TimeZone
+        samples: [(Date, Double)], nights: [String: SleepNight], day: String, timeZone: TimeZone
     ) -> [String: Double] {
+        guard CalendarDay(day) != nil else { return [:] }
+        let days = [day] + DayBaseline.days(before: day, count: DayBaseline.days)
         let finiteSamples = samples.filter { $0.1.isFinite }
-        var result: [String: Double] = [:]
+        var asleep: [String: Double] = [:]
         for day in days {
-            if let night = nights[day],
-                let asleep = mean(finiteSamples, where: { night.bedtime <= $0 && $0 <= night.wake })
-            {
-                result[day] = asleep
-            } else if let window = DayWindows.journalDay(day, timeZone: timeZone),
-                let journalDay = mean(finiteSamples, where: { window.start <= $0 && $0 < window.end })
-            {
-                result[day] = journalDay
-            }
+            guard let night = nights[day] else { continue }
+            asleep[day] = mean(finiteSamples, where: { night.bedtime <= $0 && $0 <= night.wake })
         }
-        return result
+        let nightSpans = nights.values.map { (start: $0.bedtime, end: $0.wake) }
+        let awakeSamples = finiteSamples.filter { sample in
+            !nightSpans.contains { $0.start <= sample.0 && sample.0 <= $0.end }
+        }
+        var awake: [String: Double] = [:]
+        for day in days {
+            guard let window = DayWindows.journalDay(day, timeZone: timeZone) else { continue }
+            awake[day] = mean(awakeSamples, where: { window.start <= $0 && $0 < window.end })
+        }
+        return hrvMode(asleep: asleep, awake: awake, day: day) == .sleep ? asleep : awake
+    }
+
+    /// The one mode of an estimate, from how many of the 30 days before `day` have a value in each: sleep when the day
+    /// has HRV in its night and at least `minimumHRVDays` nights before do too; else day when at least
+    /// `minimumHRVDays` days before have HRV while awake; else sleep when that many nights do (the day then has no
+    /// HRV); else the mode with more days, day on a tie.
+    static func hrvMode(asleep: [String: Double], awake: [String: Double], day: String) -> HRVMode {
+        let before = DayBaseline.days(before: day, count: DayBaseline.days)
+        let nights = before.filter { asleep[$0] != nil }.count
+        let days = before.filter { awake[$0] != nil }.count
+        if asleep[day] != nil, nights >= minimumHRVDays { return .sleep }
+        if days >= minimumHRVDays { return .day }
+        if nights >= minimumHRVDays { return .sleep }
+        return nights > days ? .sleep : .day
     }
 
     /// The mean per day of `days` of the samples inside the night window that ends on the day ([day-1 18:00,

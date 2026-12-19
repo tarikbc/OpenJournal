@@ -378,33 +378,135 @@ import Testing
 
     // MARK: Per-day values
 
-    @Test func hrvPrefersSleepSamples() {
-        let nights = [
-            "2026-12-19": SleepNight(asleep: 7 * hour, bedtime: at("2026-12-18 23:00"), wake: at("2026-12-19 07:00")),
-            // A night with no HRV sample while asleep.
-            "2026-12-20": SleepNight(asleep: 6 * hour, bedtime: at("2026-12-19 23:30"), wake: at("2026-12-20 05:30")),
-        ]
-        let samples: [(Date, Double)] = [
-            (at("2026-12-18 22:00"), 90),
-            (at("2026-12-18 23:00"), 38),  // at bedtime
-            (at("2026-12-19 03:00"), 44),
-            (at("2026-12-19 04:00"), .nan),
-            (at("2026-12-19 07:00"), 44),  // at wake
-            (at("2026-12-19 14:00"), 60),
-            (at("2026-12-20 10:00"), 50),
-            (at("2026-12-20 20:00"), 54),
-        ]
-        let days = ["2026-12-18", "2026-12-19", "2026-12-20", "2026-12-21", "2026-02-30"]
-        let hrv = StressModel.hrvPerDay(samples: samples, nights: nights, days: days, timeZone: tz)
-        // While asleep (bedtime and wake included), not the day's 60.
-        #expect(hrv["2026-12-19"].map { abs($0 - (38 + 44 + 44) / 3.0) < 1e-12 } == true)
-        // No sample while asleep: the journal day's samples [day 05:00, day+1 05:00).
-        #expect(hrv["2026-12-20"] == 52)
-        // No night: the journal day, which holds the evening and the early hours of the next morning.
-        #expect(hrv["2026-12-18"].map { abs($0 - (90 + 38 + 44) / 3.0) < 1e-12 } == true)
-        #expect(hrv["2026-12-21"] == nil)
-        #expect(hrv["2026-02-30"] == nil)
-        #expect(hrv.count == 3)
+    /// The day and the 30 days before, newest first.
+    private var allDays: [String] { [day] + before }
+
+    /// The night that ends on `day`: 23:00 the evening before to 07:00, all asleep.
+    private func night(endingOn day: String) -> SleepNight {
+        let evening = d(day).adding(days: -1).text
+        return SleepNight(asleep: 8 * hour, bedtime: at("\(evening) 23:00"), wake: at("\(day) 07:00"))
+    }
+
+    /// One sample of `value` at `time` ("HH:mm") on each of `days`.
+    private func daily(_ days: some Sequence<String>, at time: String, _ value: Double) -> [(Date, Double)] {
+        days.map { (at("\($0) \(time)"), value) }
+    }
+
+    private func hrv(_ samples: [(Date, Double)], nights: [String: SleepNight]) -> [String: Double] {
+        StressModel.hrvPerDay(samples: samples, nights: nights, day: day, timeZone: tz)
+    }
+
+    /// Sleep mode: the day has HRV while asleep and so do at least 14 of the 30 days before. Every day's HRV then comes
+    /// from its night only (bedtime and wake included): the daytime samples never count, and a day without HRV in its
+    /// night has none.
+    @Test func hrvSleepModeUsesOnlyNights() {
+        var nights: [String: SleepNight] = [:]
+        for day in allDays { nights[day] = night(endingOn: day) }
+        let history = Array(before.prefix(20))
+        let samples =
+            daily(history, at: "03:00", 60) + daily(allDays, at: "14:00", 30)
+            + [
+                (at("2026-12-18 23:00"), 38),  // the day's bedtime
+                (at("2026-12-19 04:00"), .nan),
+                (at("2026-12-19 07:00"), 44),  // the day's wake
+            ]
+        let values = hrv(samples, nights: nights)
+        #expect(values[day] == 41)
+        #expect(history.allSatisfy { values[$0] == 60 })
+        #expect(values.count == 21)
+    }
+
+    /// A night without the Watch: the day has only daytime samples, lower than the night's. Against a history of
+    /// nights that read "below your normal" before. Now the day is in day mode when at least 14 of the 30 days before
+    /// have HRV while awake (every day from its waking hours, like with like); else it has no HRV.
+    @Test func nightWithoutTheWatchIsNotBelowNormal() {
+        var nights: [String: SleepNight] = [:]
+        for day in before { nights[day] = night(endingOn: day) }
+        let nightly = daily(before, at: "03:00", 60)
+        let today = daily([day], at: "14:00", 40) + daily([day], at: "18:00", 40)
+
+        // The Watch is worn day and night on the days before: day mode, every day from its waking hours.
+        let worn = nightly + daily(before, at: "14:00", 40) + today
+        let dayMode = hrv(worn, nights: nights)
+        #expect(dayMode.count == 31)
+        #expect(dayMode.values.allSatisfy { $0 == 40 })
+        let estimate = StressModel.estimate(day: day, inputs: StressInputs(hrv: dayMode))
+        guard case .level(.normal, let factors, _, _) = estimate else {
+            Issue.record("not Normal: \(estimate)")
+            return
+        }
+        #expect(factors.first?.text == "HRV as usual")
+
+        // The iPhone records the night without HRV: the same.
+        nights[day] = night(endingOn: day)
+        #expect(hrv(worn, nights: nights) == dayMode)
+
+        // HRV only while asleep on the days before: sleep mode, and the day has no HRV.
+        let sleepOnly = hrv(nightly + today, nights: nights)
+        #expect(sleepOnly[day] == nil)
+        #expect(sleepOnly.count == 30)
+        #expect(StressModel.estimate(day: day, inputs: StressInputs(hrv: sleepOnly)) == .noHRVForDay)
+    }
+
+    /// The mode depends only on how many days have a value: sleep with HRV in the day's night and in at least 14 of
+    /// the 30 nights before; else day mode with at least 14 days of waking HRV before; else sleep with at least 14
+    /// nights (the day then has none); else the mode with more days, day mode on a tie. Days outside the 30 days before
+    /// never count, and the order of the samples changes nothing.
+    @Test func hrvModeSwitchIsDeterministic() {
+        func values(_ days: some Sequence<String>, today: Double? = nil) -> [String: Double] {
+            var result = Dictionary(uniqueKeysWithValues: days.map { ($0, 50.0) })
+            if let today { result[day] = today }
+            return result
+        }
+        func mode(asleep: [String: Double], awake: [String: Double]) -> HRVMode {
+            StressModel.hrvMode(asleep: asleep, awake: awake, day: day)
+        }
+        let all = values(before)
+        #expect(mode(asleep: values(before.prefix(14), today: 40), awake: all) == .sleep)
+        #expect(mode(asleep: values(before.prefix(13), today: 40), awake: all) == .day)
+        #expect(mode(asleep: values(before.prefix(13), today: 40), awake: values(before.prefix(14))) == .day)
+        #expect(mode(asleep: all, awake: values(before.prefix(14), today: 40)) == .day)
+        #expect(mode(asleep: all, awake: values(before.prefix(13), today: 40)) == .sleep)
+        #expect(mode(asleep: values(before.prefix(12), today: 40), awake: values(before.prefix(10))) == .sleep)
+        #expect(mode(asleep: values(before.prefix(10), today: 40), awake: values(before.prefix(12))) == .day)
+        #expect(mode(asleep: values(before.prefix(5), today: 40), awake: values(before.prefix(5))) == .day)
+        let outside = [-31, -40, 1, 2].map { d(day).adding(days: $0).text }
+        #expect(mode(asleep: values(before.prefix(13) + outside, today: 40), awake: all) == .day)
+
+        // Through the samples: the day's night and 14 nights before give sleep mode, 13 give day mode.
+        var nights: [String: SleepNight] = [:]
+        for day in allDays { nights[day] = night(endingOn: day) }
+        let daytime = daily(allDays, at: "14:00", 40)
+        let fourteen = daily([day] + before.prefix(14), at: "03:00", 60) + daytime
+        #expect(hrv(fourteen, nights: nights)[day] == 60)
+        #expect(hrv(fourteen, nights: nights).count == 15)
+        #expect(hrv(fourteen.reversed(), nights: nights) == hrv(fourteen, nights: nights))
+        let thirteen = daily([day] + before.prefix(13), at: "03:00", 60) + daytime
+        #expect(hrv(thirteen, nights: nights)[day] == 40)
+        #expect(hrv(thirteen, nights: nights).count == 31)
+        #expect(hrv(thirteen.reversed(), nights: nights) == hrv(thirteen, nights: nights))
+
+        // Too few days either way: the estimate counts the days of the mode with more.
+        let few = daily([day] + before.prefix(10), at: "03:00", 60) + daily(before.prefix(12), at: "14:00", 40)
+        #expect(
+            StressModel.estimate(day: day, inputs: StressInputs(hrv: hrv(few, nights: nights)))
+                == .notEnoughData(hrvDays: 12))
+    }
+
+    /// Without sleep data every day is in day mode, from all of its journal day's samples [day 05:00, day+1 05:00):
+    /// the evening and the early hours of the next morning count. Samples that are not finite are dropped.
+    @Test func hrvWithoutSleepUsesTheJournalDay() {
+        let samples =
+            daily(before, at: "14:00", 50)
+            + [
+                (at("2026-12-19 05:00"), 30), (at("2026-12-19 12:00"), .nan), (at("2026-12-19 22:00"), 40),
+                (at("2026-12-20 04:59"), 50), (at("2026-12-20 05:00"), 90),
+            ]
+        let values = hrv(samples, nights: [:])
+        #expect(values[day] == 40)
+        #expect(values.count == 31)
+        #expect(before.allSatisfy { values[$0] == 50 })
+        #expect(StressModel.hrvPerDay(samples: samples, nights: [:], day: "2026-02-30", timeZone: tz).isEmpty)
     }
 
     @Test func nightMeansUseTheNightWindow() {
