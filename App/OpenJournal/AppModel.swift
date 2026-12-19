@@ -700,25 +700,26 @@ final class AppModel {
     }
 
     /// Settings' switch. On asks Health to allow writing State of Mind (`requestWrite`: the system sheet shows only the
-    /// first time) and stays on only when Health allows it; it returns Health's answer. Off stops the writes; nil.
+    /// first time) and turns on only after Health allows it (never while it asks); it returns Health's answer. Off
+    /// stops the writes; nil.
     @discardableResult
     func setMoodToHealth(_ on: Bool) async -> MoodWriteStatus? {
         guard on, let moodWriter else {
             moodToHealth = false
             return nil
         }
-        moodToHealth = true
         let status = await moodWriter.requestWrite()
-        if status != .allowed { moodToHealth = false }
+        moodToHealth = status == .allowed
         return status
     }
 
     /// The editor's write of a check-in for journal day `day`, at `moodSampleDate`. Errors are ignored: the mood is in
-    /// the entry anyway. Nil while the switch is off or without Health.
+    /// the entry anyway. Nil while the switch is off or without Health; the switch is read again when it writes, so
+    /// turned off after the editor opened, nothing is written.
     private func makeSaveMood() -> ((MoodCheckIn, String) async -> Void)? {
         guard config.moodToHealth, let moodWriter else { return nil }
         return { [weak self] checkIn, day in
-            guard let self else { return }
+            guard let self, self.config.moodToHealth else { return }
             try? await moodWriter.save(checkIn, at: self.moodSampleDate(forDay: day))
         }
     }

@@ -4,13 +4,15 @@ import SwiftUI
 /// next card reads its day at once (its first load asks for Health and calendar access); off, the editor shows no card.
 /// Before the user picks ("Show my day" or "Not now" in the card), the card shows its intro and the switch is on.
 ///
-/// "Save moods to Apple Health" (only where Health is): on asks Health to allow writing State of Mind, and the mood
-/// check-ins saved with Done then go to Health too. When Health does not allow it, the switch goes back off and the
-/// footer says so.
+/// "Save moods to Apple Health" (only where Health is): on asks Health to allow writing State of Mind (the switch shows
+/// on, dimmed, while Health asks), and the mood check-ins saved with Done then go to Health too. When Health does not
+/// allow it, the switch goes back off and the footer says so.
 struct YourDaySettingsView: View {
     let model: AppModel
     /// Health did not allow writing moods the last time the switch was turned on.
     @State private var healthDenied = false
+    /// The switch was turned on and Health is asking: it shows on until the answer.
+    @State private var askingHealth = false
 
     var body: some View {
         Form {
@@ -19,6 +21,7 @@ struct YourDaySettingsView: View {
                     .accessibilityIdentifier("yourDayToggle")
                 if model.canSaveMoodsToHealth {
                     Toggle("Save moods to Apple Health", isOn: moodBinding)
+                        .disabled(askingHealth)
                         .accessibilityIdentifier("moodToHealthToggle")
                 }
             } footer: {
@@ -49,10 +52,15 @@ struct YourDaySettingsView: View {
 
     private var moodBinding: Binding<Bool> {
         Binding(
-            get: { model.moodToHealth },
+            get: { model.moodToHealth || askingHealth },
             set: { on in
                 healthDenied = false
-                Task { healthDenied = await model.setMoodToHealth(on) == .denied }
+                askingHealth = on
+                Task {
+                    let status = await model.setMoodToHealth(on)
+                    askingHealth = false
+                    healthDenied = status == .denied
+                }
             })
     }
 }

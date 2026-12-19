@@ -773,27 +773,37 @@ struct AppModelTests {
 
     // MARK: Mood check-in
 
-    /// A fake Apple Health writer: it answers `status` and records each save in memory.
+    /// A fake Apple Health writer: it answers `status` and records each save in memory. `whileAsking` reads the app's
+    /// state inside each request, before the answer (`seenWhileAsking`).
     private final class FakeMoodWriter: MoodHealthWriting {
         private struct State {
             var status: MoodWriteStatus
             var requests = 0
             var saves: [(checkIn: MoodCheckIn, date: Date)] = []
+            var seenWhileAsking: [Bool] = []
         }
 
         private let state: Mutex<State>
+        private let whileAsking: (@Sendable () -> Bool)?
 
-        init(status: MoodWriteStatus = .allowed) {
+        init(status: MoodWriteStatus = .allowed, whileAsking: (@Sendable () -> Bool)? = nil) {
             state = Mutex(State(status: status))
+            self.whileAsking = whileAsking
         }
 
         var requests: Int { state.withLock { $0.requests } }
         var saves: [(checkIn: MoodCheckIn, date: Date)] { state.withLock { $0.saves } }
+        var seenWhileAsking: [Bool] { state.withLock { $0.seenWhileAsking } }
+
+        /// Health changes its answer (the user changed it in the Health app).
+        func set(_ status: MoodWriteStatus) { state.withLock { $0.status = status } }
 
         func writeStatus() -> MoodWriteStatus { state.withLock { $0.status } }
 
         func requestWrite() async -> MoodWriteStatus {
-            state.withLock {
+            let seen = whileAsking?()
+            return state.withLock {
+                if let seen { $0.seenWhileAsking.append(seen) }
                 $0.requests += 1
                 return $0.status
             }
@@ -932,6 +942,46 @@ struct AppModelTests {
 
         // No Health on this iPhone: no switch.
         #expect(!rig.model().canSaveMoodsToHealth)
+    }
+
+    /// Health says no: the stored flag never turns on, not even while Health asks. Health says yes: the flag turns on
+    /// only after the answer.
+    @Test func deniedLeavesTheStoredFlagOff() async throws {
+        let rig = try Rig()
+        // UserDefaults is thread-safe; the fake reads it inside the request.
+        nonisolated(unsafe) let defaults = rig.defaults
+        let denied = FakeMoodWriter(status: .denied) { defaults.bool(forKey: "oj.moodToHealth") }
+        let model = rig.model(moodWriter: denied)
+        #expect(await model.setMoodToHealth(true) == .denied)
+        #expect(denied.seenWhileAsking == [false])
+        #expect(!model.moodToHealth)
+        #expect(!rig.config.moodToHealth)
+        #expect(defaults.object(forKey: "oj.moodToHealth") as? Bool != true)
+
+        let allowed = FakeMoodWriter(status: .allowed) { defaults.bool(forKey: "oj.moodToHealth") }
+        let other = rig.model(moodWriter: allowed)
+        #expect(await other.setMoodToHealth(true) == .allowed)
+        #expect(allowed.seenWhileAsking == [false])
+        #expect(other.moodToHealth)
+        #expect(rig.config.moodToHealth)
+    }
+
+    /// The editor's write reads the switch when it writes: turned off after the editor opened, Done writes nothing.
+    @Test func switchTurnedOffAfterOpenNeverWrites() async throws {
+        var rig = try Rig()
+        rig.config.moodToHealth = true
+        let writer = FakeMoodWriter()
+        let model = rig.model(moodWriter: writer)
+        await model.unlock()
+        await model.syncTask?.value
+        let draft = try #require(model.openEditor(entry: nil))
+        let services = model.editorServices()
+        #expect(services.saveMood != nil)
+
+        draft.setMood(Self.happy)
+        #expect(await model.setMoodToHealth(false) == nil)
+        #expect(await services.finish(draft) == .saved)
+        #expect(writer.saves.isEmpty)
     }
 
     /// A new Immich key: the store read with the old key is emptied, and a new one reads with the new key.
