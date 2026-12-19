@@ -53,7 +53,8 @@ final class WeekReviewModel {
     }
 
     /// On a Sunday: sets the facts (and follows the entries from now on), then reads Health when it may. Each read's
-    /// values replace the last ones when it ends. Nothing on other days and after `clear()`.
+    /// values replace the last ones when it ends, unless its task was cancelled. Nothing on other days and after
+    /// `clear()`.
     func load() async {
         guard repository != nil, WeekReview.isReviewDay(today) else { return }
         followEntries()
@@ -64,8 +65,9 @@ final class WeekReviewModel {
         async let sleep = Self.sleepAverage(endingOn: today, reader: health, timeZone: timeZone)
         async let workouts = Self.workoutCount(endingOn: today, reader: health, timeZone: timeZone)
         let (average, count) = await (sleep, workouts)
-        // The lock, or a newer read, came in while this one ran: its values never show.
-        guard mine == generation else { return }
+        // The lock, or a newer read, came in while this one ran: its values never show. A cancelled read (the page went
+        // away) stores nothing either: its reads failed for that, so the last values stay.
+        guard mine == generation, !Task.isCancelled else { return }
         sleepAverage = average
         healthWorkouts = count
     }

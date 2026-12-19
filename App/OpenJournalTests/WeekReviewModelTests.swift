@@ -74,7 +74,8 @@ struct WeekReviewModelTests {
 
         var recorded: Calls { calls.withLock { $0 } }
 
-        /// The next sleep read opens `arrived` when it starts, then waits for `release`.
+        /// The next sleep read opens `arrived` when it starts, then waits for `release`. A read whose task was
+        /// cancelled meanwhile then throws `CancellationError`, as HealthKit's does.
         func holdNextSleepRead() -> (arrived: TestGate, release: TestGate) {
             let gates = (arrived: TestGate(), release: TestGate())
             hold.withLock { $0 = gates }
@@ -97,6 +98,7 @@ struct WeekReviewModelTests {
             if let held {
                 held.arrived.open()
                 await held.release.wait()
+                try Task.checkCancellation()
             }
             guard let sleep else { throw Failure() }
             return sleep.filter { $0.end > interval.start && $0.start < interval.end }
@@ -471,6 +473,30 @@ struct WeekReviewModelTests {
         #expect(next !== review)
         await next.load()
         #expect(next.facts?.daysWritten == 1)
+    }
+
+    /// The calendar page goes away while Health is read (its `.task` is cancelled): the cancelled read stores nothing,
+    /// so the last values stay for the next time the page shows.
+    @Test func cancelledLoadKeepsTheLastValues() async throws {
+        let journal = try await journal()
+        defer { journal.cleanUp() }
+        let nights = (14...20).map { Self.night(endingOn: $0, hours: 8) }
+        let health = FakeHealth(sleep: nights, workouts: [Self.run("monday", 14, 7)])
+        let review = WeekReviewModel(
+            repository: journal.repository, health: health, choiceOn: true, today: Self.sunday, timeZone: Self.zone)
+        await review.load()
+        #expect(review.sleepAverage == TimeInterval(8 * 3600) && review.healthWorkouts == 1)
+
+        let gates = health.holdNextSleepRead()
+        let page = Task { await review.load() }
+        await gates.arrived.wait()
+        page.cancel()
+        gates.release.open()
+        await page.value
+        #expect(health.recorded.sleep.count == 2)
+        #expect(review.sleepAverage == TimeInterval(8 * 3600))
+        #expect(review.healthWorkouts == 1)
+        #expect(review.facts != nil)
     }
 
     /// The "Your day" choice changed while the journal is open: the calendar's refresh makes the model again, so Health
