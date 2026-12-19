@@ -175,5 +175,17 @@ struct VideoModelTests {
         model.networkChanged()
         #expect(model.state == .unplayable)
         #expect(model.building == nil)
+
+        // The key was revoked while the video played: Immich refuses the lookup, and the page says so.
+        let (refusedStatuses, refusedStatus) = AsyncStream<AVPlayerItem.Status>.makeStream()
+        let revoked = VideoModel(
+            assetId: UUID().uuidString,
+            media: FakeMedia(
+                picture: .failure(URLError(.notConnectedToInternet)), existence: .failure(ImmichError.unauthorized),
+                video: URL(string: "https://example.test/v")!),
+            statuses: { _ in refusedStatuses })
+        await revoked.load()
+        refusedStatus.yield(.failed)
+        #expect(await eventually { revoked.state == .keyRefused })
     }
 }

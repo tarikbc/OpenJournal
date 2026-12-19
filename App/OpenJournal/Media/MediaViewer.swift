@@ -311,7 +311,10 @@ final class VideoModel {
         do {
             failure = try await media.exists(id: assetId) ? .processing : .missing
         } catch {
-            failure = .offline
+            guard generation == self.generation, !Task.isCancelled else { return }
+            // The key was revoked while the video played.
+            state = MediaImageModel.isKeyRefusal(error) ? .keyRefused : .offline
+            return
         }
         guard generation == self.generation, !Task.isCancelled else { return }
         switch failure {
@@ -401,17 +404,9 @@ private struct VideoPage: View {
             case .unplayable:
                 MediaPlaceholder(systemImage: "video.slash", text: VideoModel.unplayableText)
             case .keyRefused:
-                ZStack {
-                    MediaImageView(
-                        ref: MediaRef(link: .immich(assetId: assetId), type: .video), size: .preview, contentMode: .fit)
-                    Label(
-                        "\(MediaImageModel.keyRefusedText). \(MediaImageModel.keyRefusedHint)", systemImage: "key.slash"
-                    )
-                    .font(.footnote)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .glassEffect()
-                }
+                // The poster would need the same key: the words alone, once.
+                MediaPlaceholder(
+                    systemImage: "key.slash", text: MediaImageView.keyRefusedPlaceholderText(size: .preview))
             case .offline:
                 ZStack {
                     MediaImageView(

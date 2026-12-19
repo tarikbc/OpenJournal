@@ -324,8 +324,14 @@ struct MediaImageView: View {
                     .padding(.bottom, 12)
                 }
         case .keyRefused(.none):
-            MediaPlaceholder(systemImage: "key.slash", text: MediaImageModel.keyRefusedText)
+            MediaPlaceholder(systemImage: "key.slash", text: Self.keyRefusedPlaceholderText(size: size))
         }
+    }
+
+    /// The words of the refused-key placeholder: full screen also says where to change the key.
+    static func keyRefusedPlaceholderText(size: ImmichMediaSize) -> String {
+        size == .preview
+            ? "\(MediaImageModel.keyRefusedText). \(MediaImageModel.keyRefusedHint)" : MediaImageModel.keyRefusedText
     }
 
     static func accessibilityLabel(ref: MediaRef, state: MediaImageModel.State) -> String {

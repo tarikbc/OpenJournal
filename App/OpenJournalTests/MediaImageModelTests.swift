@@ -182,6 +182,11 @@ struct MediaImageModelTests {
         }
         #expect(MediaImageModel.keyRefusedText == "Immich refused the key")
         #expect(MediaImageModel.keyRefusedHint == "Change it in Settings.")
+        // The placeholder's words: full screen also says where to change the key.
+        #expect(MediaImageView.keyRefusedPlaceholderText(size: .thumbnail) == "Immich refused the key")
+        #expect(
+            MediaImageView.keyRefusedPlaceholderText(size: .preview)
+                == "Immich refused the key. Change it in Settings.")
 
         let thumbnail = TestPictures.image(width: 4, height: 3)
         let full = MediaImageModel(
