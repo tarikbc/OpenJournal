@@ -180,7 +180,7 @@ final class AppModel {
     /// The last "Your day" card made, while an editor holds it: its editor's closing and the lock clear it.
     @ObservationIgnored private weak var yourDay: YourDayModel?
     /// Speech to text for the editor's voice panel: one for the life of the app (one run at a time). Nil: no
-    /// microphone button.
+    /// microphone button (by default where `SpeechTranscriber` does not run on this iPhone).
     @ObservationIgnored private let transcriber: (any VoiceTranscribing)?
     /// The voice panel's language menu, and its permission prompt (asked at the first tap on the microphone button).
     @ObservationIgnored private let voiceLanguages: VoiceLanguages
@@ -226,7 +226,7 @@ final class AppModel {
         calendarEvents: (any CalendarReading)? = EventKitReader(),
         dayPlaces: (any DayPlaceFinding)? = nil,
         moodWriter: (any MoodHealthWriting)? = nil,
-        transcriber: (any VoiceTranscribing)? = SpeechAnalyzerTranscriber(),
+        transcriber: (any VoiceTranscribing)? = SpeechAnalyzerTranscriber.available(),
         voiceLanguages: VoiceLanguages = .speech,
         voicePermissions: @escaping @Sendable () async -> Bool = { await VoicePermissions.request() }
     ) {

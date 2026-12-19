@@ -186,6 +186,18 @@ struct VoiceTranscriberTests {
         #expect(heard.events.isEmpty)
     }
 
+    /// Where `SpeechTranscriber` does not run, the app has no transcriber: no microphone button and no permission
+    /// prompt. Making one asks nothing and starts nothing.
+    @Test func noTranscriberWhereSpeechTranscriberIsNotAvailable() {
+        let setUps = Counter()
+        var steps = Self.steps(setUps: setUps)
+        steps.isAvailable = { false }
+        #expect(SpeechAnalyzerTranscriber.available(steps: steps) == nil)
+        steps.isAvailable = { true }
+        #expect(SpeechAnalyzerTranscriber.available(steps: steps) != nil)
+        #expect(setUps.value == 0)
+    }
+
     @Test func startAfterStopStillListens() async throws {
         // A stop before a start does not block it: the run goes on to its setup.
         let setUps = Counter()

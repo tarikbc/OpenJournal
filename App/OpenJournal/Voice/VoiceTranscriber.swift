@@ -47,6 +47,12 @@ struct SpeechAnalyzerTranscriber: VoiceTranscribing {
         listening = SpeechListening(steps: steps)
     }
 
+    /// The transcriber for this iPhone; nil where `SpeechTranscriber` does not run: the editor then has no microphone
+    /// button, so nothing is ever asked there. It asks and starts nothing.
+    static func available(steps: SpeechSteps = .system) -> SpeechAnalyzerTranscriber? {
+        steps.isAvailable() ? SpeechAnalyzerTranscriber(steps: steps) : nil
+    }
+
     func start(locale: Locale) async throws -> AsyncThrowingStream<VoiceEvent, Error> {
         try await listening.start(locale: locale)
     }
