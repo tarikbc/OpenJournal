@@ -224,6 +224,13 @@ Other commands, run the same way:
 | `openjournal revoke <id>` | Revokes a device: its token stops working at once |
 | `openjournal keyring-reset` | Deletes the stored key copy, only while the server holds no entries and no attachments (for a new journal whose recovery key was never saved) |
 
+**Pair again.** A pairing that stops before its end (Cancel, or the app leaves) can leave a device
+on the server that no app uses. `openjournal devices` shows it: its last-seen time does not move.
+Remove it with `openjournal revoke <id>`. If Pair again says "This server holds another journal"
+for your own server, the iPhone keeps an old copy of the journal key. Delete the app, install it
+again and set it up with your recovery key. A new install starts empty, so first use Export as
+Markdown (Settings) to keep the entries that this iPhone has not sent.
+
 **Backups.** Every day at `OPENJOURNAL_SNAPSHOT_HOUR` (default 3, in the `TZ` zone) the server
 writes a snapshot of its database to `data/snapshots` and keeps the last 7. Back up the `data`
 folder. The journal in it is encrypted, so the backup can go to another disk or service.
@@ -281,12 +288,14 @@ Its [README](Tools/openjournal-migrate/README.md) has the full procedure and its
   the names of the paired devices, and hashes of their tokens and of invite codes. The server can
   see how many entries there are, their sizes and when they change, but not what they say.
 - **On your iPhone:** the journal key in the Keychain (Face ID, this device only), the encrypted
-  entries, and a cache of Immich thumbnails. Decrypted entries, the search index and map pictures
-  are kept in memory only, and the lock drops them.
+  entries, a cache of Immich thumbnails, and a small file for the bedtime check that says which of
+  yesterday, today and tomorrow have an entry (no text, no times). Decrypted entries, the search
+  index and map pictures are kept in memory only, and the lock drops them.
 - **To Immich:** day searches, checksum searches for photos still on the iPhone, and requests for
   thumbnails, previews and photo locations. All of them only read.
 - **To Apple Maps:** the words of a place search, the points that need a place name or a map
-  picture, and the map tiles of the maps on screen.
+  picture, and the map tiles of the maps on screen. These include the maps around the places where
+  your photos were taken. Apple says that Maps does not link these requests to your Apple Account.
 - **Nothing else:** no account, no analytics, no crash reporting and no third-party code in the
   app. Search runs on the iPhone, and nothing goes to Spotlight. A Markdown export is plain text:
   the app deletes its own copy when the share sheet closes, so keep yours somewhere safe.
