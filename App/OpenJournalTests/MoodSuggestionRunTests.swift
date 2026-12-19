@@ -4,8 +4,9 @@ import Synchronization
 import Testing
 @testable import OpenJournal
 
-/// "Suggest moods": one run over the past entries that have no mood. Sure answers are saved over the entry as listed,
-/// the others go to the review list (Accept, Change, Skip). An entry changed since the list, deleted or open in the
+/// "Suggest moods": one run over the past entries that have no mood. Sure answers are saved over the entry as listed
+/// and go to the "Saved automatically" list (Keep, Change, Undo), the others go to the review list (Accept, Change,
+/// Skip); the reading sheet answers through the same calls. An entry changed since the list, deleted or open in the
 /// editor is skipped, never overwritten; a model error skips one entry; Stop and the lock stop the run at once; the
 /// screen stays awake only while a run is active; nothing goes to disk, UserDefaults or Apple Health. Every test uses
 /// a fake model, never Apple Intelligence.
@@ -154,6 +155,27 @@ struct MoodSuggestionRunTests {
     /// Too little text: never read.
     private var short: Entry {
         entry("2026-12-14", title: nil, body: "Gym.")
+    }
+
+    /// "gym" with photos, a place and Apple Journal extras: saved at once. Undo and Change must keep all of them.
+    private var richGym: Entry {
+        var rich = entry(
+            "2026-12-13", title: "Pool and gym", body: "The pool, then the gym, and a long nap in the sun after it.",
+            extras: [Extra(kind: "music", text: "Clair de Lune · Debussy"), Extra(kind: "weather", text: "Sunny · 28 °C")])
+        rich.media = [MediaRef(link: .immich(assetId: "6f1c2a50-0001-4a8e-9c1d-000000000001"), type: .photo)]
+        rich.places = [Place(name: "Clube", address: "São Paulo", latitude: -23.56, longitude: -46.65, source: .search)]
+        rich.source = "apple-journal:pool-and-gym"
+        return rich
+    }
+
+    /// Another "gym": saved at once.
+    private var eveningGym: Entry {
+        entry("2026-12-12", title: "Evening", body: "Back to the gym after work, short and good, then dinner at home.")
+    }
+
+    /// Neither: to check.
+    private var dinnerOut: Entry {
+        entry("2026-12-10", title: "Dinner out", body: "Dinner out with old friends, loud and warm, and far too much bread.")
     }
 
     /// The model fails on it.
@@ -660,6 +682,288 @@ struct MoodSuggestionRunTests {
         #expect(inferrer.texts.count == 4)
     }
 
+    // MARK: The reading sheet
+
+    /// The reading sheet shows the entry as the journal holds it now, and offers Accept, Change and Skip while it is
+    /// still as listed; each answer is the review list's. An entry edited while the sheet shows gets no buttons: its
+    /// row says so ("Changed since. Skipped."), counts as skipped, then goes, and nothing is written.
+    @Test func readingSheetAnswers() async throws {
+        let walk = entry("2026-12-11", title: "Walk", body: "A long walk by the sea in the late afternoon with nobody else.")
+        let (journal, saved) = try await journal([tired, calm, walk, dinnerOut])
+        defer { journal.cleanUp() }
+        let syncs = Syncs()
+        let run = make(journal, inferrer: TestInferrer(), syncs: syncs)
+        run.start()
+        await run.runTask?.value
+        #expect(run.state == .finished(saved: 0, review: 4, skipped: 0))
+        #expect(run.autoSaved.isEmpty)
+        for item in run.review {
+            #expect(run.entry(item.id) == item.shown)
+            #expect(run.isUnchanged(item))
+        }
+        let rows = run.review
+
+        // Accept.
+        await run.accept(rows[0])
+        #expect(stored(saved[0].id, in: journal)?.extras == [Self.drained.extra])
+        #expect(!run.isUnchanged(rows[0]))
+        // Change: the mood sheet's check-in.
+        await run.change(rows[1], to: Self.happy)
+        #expect(stored(saved[1].id, in: journal)?.extras == [Self.happy.extra])
+        // Skip: nothing written.
+        run.skip(rows[2])
+        #expect(stored(saved[2].id, in: journal) == saved[2])
+        #expect(run.review.map(\.id) == [saved[3].id])
+        #expect(run.state == .finished(saved: 2, review: 1, skipped: 1))
+        #expect(syncs.count == 2)
+
+        // A row whose entry is as listed is not marked.
+        let last = rows[3]
+        run.noteChanged(last)
+        #expect(run.changedSince.isEmpty)
+        // An edit while the sheet shows: the sheet reads the new version and offers no buttons.
+        var edited = last.shown
+        edited.title = "Dinner out, again"
+        let editStored = try await journal.repository.save(edited, original: last.shown)
+        #expect(run.entry(last.id) == editStored)
+        #expect(!run.isUnchanged(last))
+        run.noteChanged(last)
+        #expect(run.changedSince == [last.id])
+        #expect(run.state == .finished(saved: 2, review: 0, skipped: 2))
+        // The row's own Accept does nothing now.
+        await run.accept(last)
+        #expect(stored(last.id, in: journal) == editStored)
+        #expect(run.state == .finished(saved: 2, review: 0, skipped: 2))
+        #expect(await eventually { run.review.isEmpty })
+        #expect(run.changedSince.isEmpty)
+        #expect(syncs.count == 2)
+    }
+
+    // MARK: Saved automatically
+
+    /// The saved list holds exactly the entries this run saved without review, each as the run saved it: not the rows to
+    /// check, not an entry skipped (a model error, changed while the model read it), not one with a mood already. Stop
+    /// and Start keep it; a new run starts a new one.
+    @Test(.timeLimit(.minutes(1))) func savedListHoldsTheRunsDirectSaves() async throws {
+        let (journal, saved) = try await journal([failing, gym, tired, calm, withMood, eveningGym])
+        defer { journal.cleanUp() }
+        let inferrer = TestInferrer()
+        let run = make(journal, inferrer: inferrer)
+        let stop = inferrer.hold("tired")
+        run.start()
+        await stop.arrived.wait()
+        #expect(run.autoSaved.map(\.id) == [saved[1].id])
+        run.cancel()
+        stop.release.open()
+        #expect(run.autoSaved.map(\.id) == [saved[1].id])
+
+        // Start goes on. The evening gym entry changes while the model reads it: skipped, not listed.
+        let held = inferrer.hold("Back to the gym")
+        run.start()
+        await held.arrived.wait()
+        var edited = saved[5]
+        edited.body += " And a swim."
+        let editStored = try await journal.repository.save(edited, original: saved[5])
+        held.release.open()
+        await run.runTask?.value
+        #expect(run.state == .finished(saved: 1, review: 2, skipped: 2))
+        #expect(stored(saved[5].id, in: journal) == editStored)
+
+        let item = try #require(run.autoSaved.first)
+        #expect(run.autoSaved.count == 1)
+        #expect(item.id == saved[1].id)
+        #expect(item.day == "2026-12-18")
+        #expect(item.title == "Morning")
+        #expect(item.checkIn == Self.happy)
+        #expect(item.saved == stored(saved[1].id, in: journal))
+        var expected = try #require(
+            MoodBackfill.applying(MoodSuggestion(checkIn: Self.happy, confidence: .high), to: saved[1]))
+        expected.updatedAt = item.saved.updatedAt
+        #expect(item.saved == expected)
+        #expect(run.isUnchanged(item))
+        #expect(run.entry(item.id) == item.saved)
+        #expect(Set(run.review.map(\.id)).isDisjoint(with: run.autoSaved.map(\.id)))
+
+        // A new run: only its own saves (the edited evening gym entry, read again).
+        run.start()
+        await run.runTask?.value
+        #expect(run.autoSaved.map(\.id) == [saved[5].id])
+        #expect(run.autoSaved.first?.saved.body == editStored.body)
+    }
+
+    /// Undo takes away the mood extra the run added and nothing else: every other extra, the photos, the place, the
+    /// text and every other field stay as they were before the run. The entry counts as skipped, a sync starts, the row
+    /// goes, and a second Undo does nothing. A rerun reads the entry again.
+    @Test func undoRemovesOnlyTheRunsMood() async throws {
+        let (journal, saved) = try await journal([richGym, dinnerOut])
+        defer { journal.cleanUp() }
+        let syncs = Syncs()
+        let run = make(journal, inferrer: TestInferrer(), syncs: syncs)
+        run.start()
+        await run.runTask?.value
+        #expect(run.state == .finished(saved: 1, review: 1, skipped: 0))
+        let item = try #require(run.autoSaved.first)
+        #expect(item.saved.extras == saved[0].extras + [Self.happy.extra])
+        let syncsBefore = syncs.count
+
+        await run.undo(item)
+        let undone = try #require(stored(saved[0].id, in: journal))
+        var expected = saved[0]
+        expected.updatedAt = undone.updatedAt
+        #expect(undone == expected)
+        #expect(undone.extras == saved[0].extras)
+        #expect(undone.media == saved[0].media)
+        #expect(undone.places == saved[0].places)
+        #expect(run.autoSaved.isEmpty)
+        #expect(run.changedSince.isEmpty)
+        #expect(run.state == .finished(saved: 0, review: 1, skipped: 1))
+        #expect(syncs.count == syncsBefore + 1)
+        // The other entry stays as it is.
+        #expect(stored(saved[1].id, in: journal) == saved[1])
+
+        await run.undo(item)
+        #expect(stored(saved[0].id, in: journal) == undone)
+        #expect(syncs.count == syncsBefore + 1)
+        #expect(MoodSuggestionRun.removingMood(Self.happy, from: saved[0]) == nil)
+
+        // The entry has no mood again: a new run reads it.
+        run.start()
+        await run.runTask?.value
+        #expect(run.autoSaved.map(\.id) == [saved[0].id])
+    }
+
+    /// Change puts the mood sheet's check-in in place of the run's mood extra (nothing else changes; the row goes; it
+    /// still counts as saved). Keep takes the row away and writes nothing.
+    @Test func changeAndKeepTheRunsMood() async throws {
+        let (journal, saved) = try await journal([richGym, eveningGym])
+        defer { journal.cleanUp() }
+        let syncs = Syncs()
+        let run = make(journal, inferrer: TestInferrer(), syncs: syncs)
+        run.start()
+        await run.runTask?.value
+        #expect(run.state == .finished(saved: 2, review: 0, skipped: 0))
+        #expect(run.autoSaved.map(\.id) == [saved[0].id, saved[1].id])
+        let syncsBefore = syncs.count
+
+        await run.change(run.autoSaved[0], to: Self.calm)
+        let changed = try #require(stored(saved[0].id, in: journal))
+        var expected = saved[0]
+        expected.extras.append(Self.calm.extra)
+        expected.updatedAt = changed.updatedAt
+        #expect(changed == expected)
+        #expect(run.autoSaved.map(\.id) == [saved[1].id])
+        #expect(run.state == .finished(saved: 2, review: 0, skipped: 0))
+        #expect(syncs.count == syncsBefore + 1)
+
+        let other = run.autoSaved[0]
+        run.keep(other)
+        #expect(run.autoSaved.isEmpty)
+        #expect(stored(other.id, in: journal) == other.saved)
+        #expect(syncs.count == syncsBefore + 1)
+        #expect(run.state == .finished(saved: 2, review: 0, skipped: 0))
+    }
+
+    /// Undo and Change on an entry changed since the run saved it (edited, deleted, or open in the editor) write
+    /// nothing: the row says so, then goes. The reading sheet offers no buttons for it, and marks it itself.
+    @Test func undoOrChangeOnAChangedEntryWritesNothing() async throws {
+        let (journal, saved) = try await journal([gym, richGym, eveningGym, short])
+        defer { journal.cleanUp() }
+        let open = OpenEntries()
+        let syncs = Syncs()
+        let run = make(journal, inferrer: TestInferrer(), open: open, syncs: syncs)
+        run.start()
+        await run.runTask?.value
+        #expect(run.autoSaved.map(\.id) == [saved[0].id, saved[1].id, saved[2].id])
+        let (first, second, third) = (run.autoSaved[0], run.autoSaved[1], run.autoSaved[2])
+        let syncsBefore = syncs.count
+
+        // Edited after the run saved the mood (here, or on another device and pulled by a sync).
+        var edited = first.saved
+        edited.body += "\nAnd a long lunch."
+        let editStored = try await journal.repository.save(edited, original: first.saved)
+        #expect(!run.isUnchanged(first))
+        #expect(run.entry(first.id) == editStored)
+        await run.undo(first)
+        #expect(stored(first.id, in: journal) == editStored)
+        #expect(run.changedSince == [first.id])
+        await run.change(first, to: Self.calm)
+        #expect(stored(first.id, in: journal) == editStored)
+
+        // Deleted.
+        try await journal.repository.delete(second.saved)
+        #expect(!run.isUnchanged(second))
+        await run.change(second, to: Self.calm)
+        #expect(stored(second.id, in: journal) == nil)
+        #expect(run.changedSince == [first.id, second.id])
+
+        // Open in the editor.
+        open.ids.insert(third.id)
+        await run.undo(third)
+        #expect(stored(third.id, in: journal) == third.saved)
+        #expect(run.changedSince == [first.id, second.id, third.id])
+
+        #expect(syncs.count == syncsBefore)
+        #expect(run.state == .finished(saved: 3, review: 0, skipped: 0))
+        #expect(await eventually { run.autoSaved.isEmpty })
+        #expect(run.changedSince.isEmpty)
+
+        // The reading sheet finds a saved row's entry changed: the row says so, then goes; nothing written.
+        let (other, otherSaved) = try await self.journal([gym])
+        defer { other.cleanUp() }
+        let otherRun = make(other, inferrer: TestInferrer())
+        otherRun.start()
+        await otherRun.runTask?.value
+        let item = try #require(otherRun.autoSaved.first)
+        otherRun.noteChanged(item)
+        #expect(otherRun.changedSince.isEmpty)
+        var changed = item.saved
+        changed.title = "Morning, later"
+        let changedStored = try await other.repository.save(changed, original: item.saved)
+        otherRun.noteChanged(item)
+        #expect(otherRun.changedSince == [otherSaved[0].id])
+        #expect(stored(item.id, in: other) == changedStored)
+        #expect(await eventually { otherRun.autoSaved.isEmpty })
+    }
+
+    /// The lock (`clear()`) empties both lists (also for a page and a sheet that still hold the run): nothing is shown,
+    /// and no Accept, Undo, Change or Keep from a row still on screen writes anything.
+    @Test func clearEmptiesBothLists() async throws {
+        let (journal, saved) = try await journal([gym, tired])
+        defer { journal.cleanUp() }
+        let syncs = Syncs()
+        let run = make(journal, inferrer: TestInferrer(), syncs: syncs)
+        run.start()
+        await run.runTask?.value
+        let savedItem = try #require(run.autoSaved.first)
+        let reviewItem = try #require(run.review.first)
+        #expect(savedItem.id == saved[0].id)
+        #expect(reviewItem.id == saved[1].id)
+        #expect(!run.isCleared)
+        let syncsBefore = syncs.count
+
+        run.clear()
+        #expect(run.isCleared)
+        #expect(run.review.isEmpty)
+        #expect(run.autoSaved.isEmpty)
+        #expect(run.changedSince.isEmpty)
+        #expect(run.repository == nil)
+        #expect(run.entry(savedItem.id) == nil)
+        #expect(!run.isUnchanged(savedItem))
+        #expect(!run.isUnchanged(reviewItem))
+
+        await run.undo(savedItem)
+        await run.change(savedItem, to: Self.calm)
+        run.keep(savedItem)
+        await run.accept(reviewItem)
+        await run.change(reviewItem, to: Self.calm)
+        run.noteChanged(savedItem)
+        #expect(stored(savedItem.id, in: journal) == savedItem.saved)
+        #expect(stored(reviewItem.id, in: journal) == reviewItem.shown)
+        #expect(run.autoSaved.isEmpty)
+        #expect(run.review.isEmpty)
+        #expect(syncs.count == syncsBefore)
+    }
+
     // MARK: Privacy and the lock
 
     /// Review focus 2: the lock during a run stops it at once. No more model calls, no more saves, the review list is
@@ -687,6 +991,7 @@ struct MoodSuggestionRunTests {
         await held.arrived.wait()
         #expect(awake.isOn)
         #expect(run.review.map(\.id) == [tiredSaved.id])
+        #expect(run.autoSaved.map(\.id) == [gymSaved.id])
         #expect(repository.entries.first { $0.id == gymSaved.id }?.extras == [Self.happy.extra])
         let task = run.runTask
 
@@ -694,6 +999,8 @@ struct MoodSuggestionRunTests {
         #expect(model.moodSuggestions == nil)
         #expect(run.queue.isEmpty)
         #expect(run.review.isEmpty)
+        #expect(run.autoSaved.isEmpty)
+        #expect(run.isCleared)
         #expect(run.state == .idle)
         #expect(!awake.isOn)
         held.release.open()
@@ -789,6 +1096,7 @@ struct MoodSuggestionRunTests {
         run.start()
         await run.runTask?.value
         #expect(run.state == .finished(saved: 1, review: 2, skipped: 1))
+        await run.undo(try #require(run.autoSaved.first))
         let tiredItem = try #require(run.review.first { $0.id == saved[1].id })
         await run.change(tiredItem, to: Self.calm)
         let calmItem = try #require(run.review.first { $0.id == saved[2].id })
@@ -802,6 +1110,9 @@ struct MoodSuggestionRunTests {
         await run.runTask?.value
         let item = try #require(run.review.first)
         await run.accept(item)
+        // The rerun saved the gym entry again: Change it.
+        await run.change(try #require(run.autoSaved.first), to: Self.calm)
+        #expect(stored(saved[0].id, in: journal)?.extras == [Self.calm.extra])
         run.clear()
         try? await Task.sleep(for: .milliseconds(100))
 
@@ -851,6 +1162,13 @@ struct MoodSuggestionRunTests {
                 == "Stopped · 2 saved · 1 to check · 5 not read")
         #expect(MoodSuggestionsCopy.nothingToRead == "Every entry has a mood.")
         #expect(MoodSuggestionsCopy.changedSince == "Changed since. Skipped.")
+        #expect(MoodSuggestionsCopy.changedAfter == "This entry changed after the suggestion.")
+        #expect(MoodSuggestionsCopy.read == "Read")
+        #expect(MoodSuggestionsCopy.toCheck == "To check")
+        #expect(MoodSuggestionsCopy.savedAutomatically == "Saved automatically")
+        #expect(MoodSuggestionsCopy.suggestedMood == "Suggested mood")
+        #expect(MoodSuggestionsCopy.keep == "Keep")
+        #expect(MoodSuggestionsCopy.undo == "Undo")
     }
 
     // MARK: Helpers

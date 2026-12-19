@@ -15,15 +15,23 @@ import OpenJournalCore
 /// can hold the entry's text. The progress counts every candidate. After every wait the run checks that it is still the
 /// current one (a Stop, the lock or a new Start ends it): nothing more is asked, listed or saved after that.
 ///
-/// Stop keeps the run: the review list, the counts and the ids of the entries it is done with (`done`: read, listed or
-/// skipped). Start after Stop goes on with the candidates not in `done`; Start after a run that ended is a new run. The
+/// The sure answers the run saved go to the "Saved automatically" list (`autoSaved`): each holds the entry as the run
+/// saved it. Keep takes the row away; Change stores the mood sheet's check-in in place of the run's mood extra; Undo
+/// takes away that mood extra and nothing else. Both build on the entry as the run saved it, through
+/// `JournalRepository.replace(_:with:)`: an entry changed since, deleted or open in the editor is never written, and its
+/// row says so, then goes. The reading sheet reads the entry as the journal holds it now (`entry(_:)`) and offers its
+/// buttons only while it is still as listed (`isUnchanged`).
+///
+/// Stop keeps the run: the review list, the saved list, the counts and the ids of the entries it is done with (`done`:
+/// read, listed or skipped). Start after Stop goes on with the candidates not in `done`; Start after a run that ended is a new run. The
 /// candidates still to read (`queue`) go at Stop, at the end and at the lock.
 ///
 /// While a run is active and its page shows (`pageAppeared()`, `pageDisappeared()`), the screen does not lock by itself
 /// (`keepAwake`), so the journal stays open; that ends when the page goes (the run goes on), with the run, at Stop and
-/// at the lock, and comes back when the page shows again while the run still runs. The review list, the counts and every answer live in memory only: nothing here writes
-/// to disk or UserDefaults, logs, or writes to Apple Health. The app makes this model at unlock; the lock calls `clear()`
-/// and drops it, so a page that still holds it shows nothing, and nothing more is read, asked or saved.
+/// at the lock, and comes back when the page shows again while the run still runs. The review list, the saved list, the
+/// counts and every answer live in memory only: nothing here writes to disk or UserDefaults, logs, or writes to Apple
+/// Health. The app makes this model at unlock; the lock calls `clear()` and drops it, so a page that still holds it
+/// shows nothing (`isCleared` closes its sheets), and nothing more is read, asked or saved.
 @MainActor @Observable
 final class MoodSuggestionRun {
     enum State: Equatable {
@@ -56,14 +64,31 @@ final class MoodSuggestionRun {
         let shown: Entry
     }
 
+    /// A sure answer the run saved: the entry as the run saved it (Undo and Change build on exactly this), its day and
+    /// title for the row, and the mood the run added (the last extra of `saved`).
+    struct SavedItem: Identifiable {
+        /// The entry's id.
+        let id: UUID
+        /// The entry's journal day ("yyyy-MM-dd").
+        let day: String
+        /// The entry's title; nil when it has none or it is the day's default title.
+        let title: String?
+        let checkIn: MoodCheckIn
+        let saved: Entry
+    }
+
     private(set) var state: State = .idle
     private(set) var review: [ReviewItem] = []
+    /// "Saved automatically": the entries this run saved without review, in the order saved.
+    private(set) var autoSaved: [SavedItem] = []
     /// Rows whose save was refused (the entry changed since the list, was deleted, or is open in the editor): the row
-    /// says "Changed since. Skipped." for `noteTime`, then goes.
+    /// says so ("Changed since. Skipped." on the review list) for `noteTime`, then goes. On both lists.
     private(set) var changedSince: Set<UUID> = []
+    /// The lock cleared the run: the page closes its sheets and shows nothing more.
+    private(set) var isCleared = false
 
     /// The open journal; nil after `clear()`.
-    @ObservationIgnored private var repository: JournalRepository?
+    @ObservationIgnored private(set) var repository: JournalRepository?
     @ObservationIgnored private let inferrer: any MoodInferring
     @ObservationIgnored private let isOpenInEditor: @MainActor (UUID) -> Bool
     @ObservationIgnored private let hasDefaultTitle: (Entry) -> Bool
@@ -156,6 +181,7 @@ final class MoodSuggestionRun {
         if !goesOn {
             listGeneration += 1
             review = []
+            autoSaved = []
             changedSince = []
             saving = []
             savedCount = 0
@@ -209,15 +235,17 @@ final class MoodSuggestionRun {
         updateResult()
     }
 
-    /// The journal locked: the run stops at once, the review list and the counts go, the screen may lock again, and
-    /// nothing is read, asked or saved from now on.
+    /// The journal locked: the run stops at once, the review list, the saved list and the counts go, the screen may lock
+    /// again, and nothing is read, asked or saved from now on.
     func clear() {
         generation += 1
         listGeneration += 1
         runTask?.cancel()
         runTask = nil
         repository = nil
+        isCleared = true
         review = []
+        autoSaved = []
         changedSince = []
         saving = []
         savedCount = 0
@@ -284,21 +312,29 @@ final class MoodSuggestionRun {
             return
         }
         let list = listGeneration
-        var stored = true
+        var stored: Entry?
         do {
-            try await repository.replace(entry, with: updated)
+            stored = try await repository.replace(entry, with: updated)
         } catch {
             // Changed since the list, deleted, unreadable, or the journal locked.
-            stored = false
+            stored = nil
         }
         // The lock came in meanwhile: nothing more.
         guard self.repository != nil else { return }
         // A save that ended after Stop still counts for this run's result (not after a new run).
         if list == listGeneration {
-            if stored { savedCount += 1 } else { skippedCount += 1 }
+            if let stored {
+                savedCount += 1
+                autoSaved.append(
+                    SavedItem(
+                        id: entry.id, day: entry.day, title: title(of: entry), checkIn: suggestion.checkIn,
+                        saved: stored))
+            } else {
+                skippedCount += 1
+            }
             updateResult()
         }
-        guard stored else { return }
+        guard stored != nil else { return }
         unsynced = true
         // Stopped meanwhile: Stop's sync came before this save, so it starts its own.
         if !isCurrent(mine) { syncSaves() }
@@ -351,7 +387,7 @@ final class MoodSuggestionRun {
         !changedSince.contains(item.id) && review.contains { $0.id == item.id && $0.shown == item.shown }
     }
 
-    /// A refused row goes after `noteTime`. The wait holds only the row's id, never the entry.
+    /// A refused row goes after `noteTime`, from either list. The wait holds only the row's id, never the entry.
     private func removeLater(_ id: UUID, list: Int) {
         let noteTime = noteTime
         Task { [weak self] in
@@ -359,7 +395,121 @@ final class MoodSuggestionRun {
             guard let self, self.listGeneration == list, self.changedSince.contains(id) else { return }
             self.changedSince.remove(id)
             self.review.removeAll { $0.id == id }
+            self.autoSaved.removeAll { $0.id == id }
         }
+    }
+
+    // MARK: The reading sheet
+
+    /// The entry as the journal holds it now: what the reading sheet shows. Nil when it was deleted, and after the lock.
+    func entry(_ id: UUID) -> Entry? {
+        repository?.entries.first { $0.id == id }
+    }
+
+    /// The row is still listed, no save of it runs, and its entry is still exactly as listed: the reading sheet offers
+    /// Accept, Change and Skip. False when the entry changed since the list (here or on another device) or was deleted:
+    /// a save would be refused.
+    func isUnchanged(_ item: ReviewItem) -> Bool {
+        isListed(item) && !saving.contains(item.id) && entry(item.id) == item.shown
+    }
+
+    /// The row is still listed, no write of it runs, and its entry is still exactly as the run saved it: the reading
+    /// sheet offers Keep, Change and Undo.
+    func isUnchanged(_ item: SavedItem) -> Bool {
+        isListed(item) && !saving.contains(item.id) && entry(item.id) == item.saved
+    }
+
+    /// The reading sheet found the entry changed since the list (or deleted): the row is refused as its save would be.
+    /// It says so, then goes, and counts as skipped; the entry stays as it is. Nothing for a row that is not listed, or
+    /// whose entry is still as listed.
+    func noteChanged(_ item: ReviewItem) {
+        guard isListed(item), !saving.contains(item.id), entry(item.id) != item.shown else { return }
+        changedSince.insert(item.id)
+        skippedCount += 1
+        removeLater(item.id, list: listGeneration)
+        updateResult()
+    }
+
+    /// The reading sheet found the entry changed since the run saved it (or deleted): the row says so, then goes. Nothing
+    /// is written.
+    func noteChanged(_ item: SavedItem) {
+        guard isListed(item), !saving.contains(item.id), entry(item.id) != item.saved else { return }
+        changedSince.insert(item.id)
+        removeLater(item.id, list: listGeneration)
+    }
+
+    // MARK: Saved automatically
+
+    /// Keep: the row goes, and the entry keeps the run's mood.
+    func keep(_ item: SavedItem) {
+        guard isListed(item), !saving.contains(item.id) else { return }
+        autoSaved.removeAll { $0.id == item.id }
+    }
+
+    /// Undo: the mood extra this run added goes, and nothing else changes. The entry counts as skipped, not saved.
+    func undo(_ item: SavedItem) async {
+        guard await rewrite(item, with: Self.removingMood(item.checkIn, from: item.saved)) else { return }
+        savedCount = max(savedCount - 1, 0)
+        skippedCount += 1
+        updateResult()
+    }
+
+    /// Change: the check-in from the mood sheet takes the place of the run's mood extra.
+    func change(_ item: SavedItem, to checkIn: MoodCheckIn) async {
+        _ = await rewrite(item, with: Self.replacingMood(item.checkIn, with: checkIn, in: item.saved))
+    }
+
+    /// In the saved list as the run saved it, and not refused already.
+    private func isListed(_ item: SavedItem) -> Bool {
+        !changedSince.contains(item.id) && autoSaved.contains { $0.id == item.id && $0.saved == item.saved }
+    }
+
+    /// Stores `updated` over the entry as the run saved it; true when stored (the row goes, and a sync starts). A write
+    /// that is refused (the entry changed since, was deleted or is open in the editor, or `updated` is nil) changes
+    /// nothing: the row says so, then goes. False also after the lock or a new run.
+    private func rewrite(_ item: SavedItem, with updated: Entry?) async -> Bool {
+        guard let repository, isListed(item), !saving.contains(item.id) else { return false }
+        saving.insert(item.id)
+        let list = listGeneration
+        var refused = isOpenInEditor(item.id)
+        if !refused, let updated {
+            do {
+                try await repository.replace(item.saved, with: updated)
+            } catch {
+                refused = true
+            }
+        } else {
+            refused = true
+        }
+        // The lock or a new Start came in meanwhile: this list is gone.
+        guard self.repository != nil, list == listGeneration else { return false }
+        saving.remove(item.id)
+        if refused {
+            changedSince.insert(item.id)
+            removeLater(item.id, list: list)
+            return false
+        }
+        autoSaved.removeAll { $0.id == item.id }
+        saved()
+        return true
+    }
+
+    /// `entry` without the mood extra the run added (its last extra); every other extra and field stays. Nil when its
+    /// last extra is not that mood.
+    nonisolated static func removingMood(_ added: MoodCheckIn, from entry: Entry) -> Entry? {
+        guard entry.extras.last == added.extra else { return nil }
+        var result = entry
+        result.extras.removeLast()
+        return result
+    }
+
+    /// `entry` with `checkIn`'s mood extra in place of the one the run added (its last extra); every other extra and
+    /// field stays. Nil when its last extra is not that mood.
+    nonisolated static func replacingMood(_ added: MoodCheckIn, with checkIn: MoodCheckIn, in entry: Entry) -> Entry? {
+        guard entry.extras.last == added.extra else { return nil }
+        var result = entry
+        result.extras[result.extras.count - 1] = checkIn.extra
+        return result
     }
 
     // MARK: Helpers
@@ -411,6 +561,16 @@ enum MoodSuggestionsCopy {
     static let intro =
         "OpenJournal reads entries with no mood on this iPhone and suggests one. Sure ones are saved; you check the others. Nothing leaves this iPhone."
     static let changedSince = "Changed since. Skipped."
+    /// The reading sheet (and a row of the saved list) when the entry changed after the suggestion.
+    static let changedAfter = "This entry changed after the suggestion."
+    /// The review row's button that opens the reading sheet.
+    static let read = "Read"
+    static let toCheck = "To check"
+    static let savedAutomatically = "Saved automatically"
+    /// The reading sheet's caption of a review row's mood.
+    static let suggestedMood = "Suggested mood"
+    static let keep = "Keep"
+    static let undo = "Undo"
     /// The mood sheet while the model reads the entry.
     static let suggesting = "Suggesting a mood…"
 

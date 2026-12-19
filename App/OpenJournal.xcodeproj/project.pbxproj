@@ -129,6 +129,7 @@
 		93F83671E5A2FC19780428D6 /* VoicePanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = E77A30D7E6DE8EED07DBA095 /* VoicePanel.swift */; };
 		94ECAD2ABA31AEA7BF918DCB /* StatsModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 74DADED290DEDADA5E9D6E9C /* StatsModel.swift */; };
 		966C65CC0B6552E922795407 /* PhotoPlaces.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6EB55AD58A9782106627A76A /* PhotoPlaces.swift */; };
+		96C2A5DB0136282CE37D31D8 /* MoodReadingSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0BC44EF5A7618AA4A5977184 /* MoodReadingSheet.swift */; };
 		9A912B4AC4B49BC7F7A0D5AC /* SetupViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 07952C757B0E23038DA870A7 /* SetupViews.swift */; };
 		9CBBAFE0705276F3E4EA6667 /* StressDetailTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C87500963E822CA913F4BCCC /* StressDetailTests.swift */; };
 		9DB65D8EA0C6FB4055A41BD2 /* WeekReviewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8AEFF441C61D5CDF3C550EDB /* WeekReviewModel.swift */; };
@@ -247,6 +248,7 @@
 		07952C757B0E23038DA870A7 /* SetupViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SetupViews.swift; sourceTree = "<group>"; };
 		08C46B23A950D3E933CE0018 /* FakeTranscriber.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FakeTranscriber.swift; sourceTree = "<group>"; };
 		09CC20BA70EFC131A8F3B5C7 /* VoiceUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceUITests.swift; sourceTree = "<group>"; };
+		0BC44EF5A7618AA4A5977184 /* MoodReadingSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MoodReadingSheet.swift; sourceTree = "<group>"; };
 		0CE259BB7226AFA9FB7CB873 /* YourDayModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = YourDayModel.swift; sourceTree = "<group>"; };
 		0D2A07938DB292623CCA2C7E /* AddressesUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AddressesUITests.swift; sourceTree = "<group>"; };
 		0D2ECDC9EA6A1C0F452A9601 /* StatsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatsView.swift; sourceTree = "<group>"; };
@@ -846,6 +848,7 @@
 			children = (
 				69B3E138E4DB8288D42D9020 /* MoodDoneLine.swift */,
 				815A2D71B45C152700A612E5 /* MoodInference.swift */,
+				0BC44EF5A7618AA4A5977184 /* MoodReadingSheet.swift */,
 				DB47521FCA6A95E3E2901C44 /* MoodSheet.swift */,
 				5C44CDEFDFED76DAA07FB7E6 /* MoodSheetModel.swift */,
 				415B068AF9554478BB8025CE /* MoodSuggestionRun.swift */,
@@ -1118,6 +1121,7 @@
 				00AEF068D91ED2D0E50727B7 /* MediaViewer.swift in Sources */,
 				FFE20A794A50C6BEA989787F /* MoodDoneLine.swift in Sources */,
 				BBAD4AA0726C0F95CA45C1BC /* MoodInference.swift in Sources */,
+				96C2A5DB0136282CE37D31D8 /* MoodReadingSheet.swift in Sources */,
 				643FC821CD6FAA2129251E5E /* MoodSheet.swift in Sources */,
 				6CD1311F36BA41F51C81DC67 /* MoodSheetModel.swift in Sources */,
 				0634BA8F68B8548BD55C5B12 /* MoodSuggestionRun.swift in Sources */,

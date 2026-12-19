@@ -15,6 +15,7 @@ final class MoodSuggestionsUITests: XCTestCase {
     private static let marketDay = "D0000000-0000-4000-8000-000000000001"
     private static let lateSwim = "D0000000-0000-4000-8000-000000000002"
     private static let longWeek = "D0000000-0000-4000-8000-00000000000A"
+    private static let morningGym = "D0000000-0000-4000-8000-000000000009"
 
     @MainActor
     private func launch(_ model: String = "-uitest-mood-ai") -> XCUIApplication {
@@ -144,6 +145,105 @@ final class MoodSuggestionsUITests: XCTestCase {
         // Settings › Journal opens the same run.
         openFromSettings(app)
         waitForSummary(app, "3 saved · 4 to check · 1 skipped")
+    }
+
+    /// Read before the answer. A tap on a review row opens the entry as the reading view shows it, with the suggested
+    /// mood and Accept, Change, Skip at the bottom; Accept closes it and the row goes. "Read" opens another row (with its
+    /// photos and places); Change there opens the mood sheet over it with the suggestion picked, and Save closes both.
+    /// "Saved automatically" lists the sure one; a tap opens it with Keep, Change and Undo, and Undo takes its mood away.
+    @MainActor
+    func testReadAndUndo() {
+        let app = launch()
+        openFromStats(app)
+        app.buttons["suggestMoodsStart"].tap()
+        waitForSummary(app, "1 saved · 7 to check · 0 skipped")
+        XCTAssertTrue(app.staticTexts["suggestMoodsToCheck"].exists)
+
+        // A tap on the row itself (not on its buttons).
+        let row = app.descendants(matching: .any)["reviewRow-\(Self.longWeek)"]
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        row.staticTexts["Long week"].tap()
+        let body = app.staticTexts["entryBody"]
+        XCTAssertTrue(body.waitForExistence(timeout: 5))
+        XCTAssertTrue(body.label.hasPrefix("So tired after the long week at the office."), body.label)
+        XCTAssertEqual(app.staticTexts["entryTitle"].label, "Long week")
+        let mood = app.descendants(matching: .any)["moodReadingMood"]
+        XCTAssertTrue(mood.label.contains("Suggested mood"), mood.label)
+        XCTAssertTrue(mood.label.contains("Mood: Drained · Work"), mood.label)
+        let accept = app.buttons["moodReadingAccept"]
+        XCTAssertEqual(accept.label, "Accept")
+        XCTAssertEqual(app.buttons["moodReadingChange"].label, "Change")
+        XCTAssertEqual(app.buttons["moodReadingSkip"].label, "Skip")
+        XCTAssertFalse(app.descendants(matching: .any)["moodReadingChanged"].exists)
+        attach(app, "moodreview-reading")
+        accept.tap()
+        XCTAssertTrue(body.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(row.waitForNonExistence(timeout: 5))
+        waitForSummary(app, "2 saved · 6 to check · 0 skipped")
+
+        // "Read" (the button VoiceOver finds): Change opens the mood sheet over the entry; Save closes both.
+        let read = app.buttons["reviewRead-\(Self.marketDay)"]
+        XCTAssertEqual(read.label, "Read")
+        read.tap()
+        let title = app.staticTexts["entryTitle"]
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        XCTAssertEqual(title.label, "Market day")
+        XCTAssertTrue(app.staticTexts["entryBody"].label.contains("Slow walk through the Saturday market."))
+        attach(app, "moodreview-reading-photos")
+        app.buttons["moodReadingChange"].tap()
+        XCTAssertTrue(app.sliders["moodValenceSlider"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["moodLabel-calm"].isSelected)
+        XCTAssertFalse(app.buttons["moodRemoveButton"].exists)
+        app.buttons["moodSaveButton"].tap()
+        XCTAssertTrue(app.sliders["moodValenceSlider"].waitForNonExistence(timeout: 5))
+        XCTAssertTrue(title.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.descendants(matching: .any)["reviewRow-\(Self.marketDay)"].waitForNonExistence(timeout: 5))
+        waitForSummary(app, "3 saved · 5 to check · 0 skipped")
+
+        // Saved automatically: the sure one, read, then Undo.
+        let saved = app.buttons["savedRow-\(Self.morningGym)"]
+        for _ in 0..<10 where !(saved.exists && saved.isHittable) { app.swipeUp() }
+        XCTAssertTrue(saved.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["suggestMoodsSavedHeader"].exists)
+        XCTAssertTrue(saved.label.contains("Morning gym"), saved.label)
+        XCTAssertTrue(saved.label.contains("Mood: Happy · Fitness"), saved.label)
+        attach(app, "moodreview-saved")
+        saved.tap()
+        XCTAssertTrue(body.waitForExistence(timeout: 5))
+        XCTAssertTrue(body.label.hasPrefix("Early session at the gym before work."), body.label)
+        XCTAssertTrue(mood.label.contains("Saved automatically"), mood.label)
+        XCTAssertEqual(app.buttons["moodReadingKeep"].label, "Keep")
+        XCTAssertEqual(app.buttons["moodReadingChange"].label, "Change")
+        let undo = app.buttons["moodReadingUndo"]
+        XCTAssertEqual(undo.label, "Undo")
+        attach(app, "moodreview-reading-saved")
+        undo.tap()
+        XCTAssertTrue(body.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(saved.waitForNonExistence(timeout: 5))
+        let summary = app.staticTexts["suggestMoodsSummary"]
+        for _ in 0..<10 where !(summary.exists && summary.isHittable) { app.swipeDown() }
+        waitForSummary(app, "2 saved · 5 to check · 1 skipped")
+
+        // The timeline: the gym entry has no mood again; the read ones have theirs.
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(app.navigationBars["Stats"].waitForExistence(timeout: 10))
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(app.buttons["statsButton"].waitForExistence(timeout: 10))
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(app.buttons["calendarButton"].waitForExistence(timeout: 10))
+        let gym = card(app, "Morning gym")
+        XCTAssertFalse(gym.label.contains("Mood:"), gym.label)
+        XCTAssertTrue(card(app, "Long week").label.contains("Mood: Drained"))
+        XCTAssertTrue(card(app, "Market day").label.contains("Mood: Calm"))
+    }
+
+    /// A screenshot of the app, kept with the test result.
+    @MainActor
+    private func attach(_ app: XCUIApplication, _ name: String) {
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = name
+        shot.lifetime = .keepAlways
+        add(shot)
     }
 
     /// A slow model: the page shows the progress and Stop; Stop ends the run at once and shows what it did so far and
