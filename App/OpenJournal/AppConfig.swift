@@ -16,6 +16,12 @@ enum Appearance: String, CaseIterable, Sendable {
     }
 }
 
+/// Settings › Journal › Your day: the editor's "Your day" card. Not asked until the user taps "Show my day" or "Not
+/// now" on the card, or sets the switch in Settings.
+enum YourDayChoice: String, Sendable {
+    case notAsked, on, off
+}
+
 /// Non-secret settings in UserDefaults. Secrets live in the Keychain only.
 struct AppConfig {
     private let defaults: UserDefaults
@@ -60,6 +66,19 @@ struct AppConfig {
     var appearance: Appearance {
         get { defaults.string(forKey: "oj.appearance").flatMap(Appearance.init(rawValue:)) ?? .system }
         set { defaults.set(newValue.rawValue, forKey: "oj.appearance") }
+    }
+
+    /// The "Your day" card: not asked (the default), on or off. A stored value that is not a choice reads as the
+    /// default. One of the card's two plain flags: nothing the card reads is ever stored.
+    var yourDay: YourDayChoice {
+        get { defaults.string(forKey: "oj.yourDay").flatMap(YourDayChoice.init(rawValue:)) ?? .notAsked }
+        set { defaults.set(newValue.rawValue, forKey: "oj.yourDay") }
+    }
+
+    /// The "Your day" card is expanded (the default) or collapsed, for every entry. The card's other flag.
+    var yourDayExpanded: Bool {
+        get { defaults.object(forKey: "oj.yourDayExpanded") as? Bool ?? true }
+        set { defaults.set(newValue, forKey: "oj.yourDayExpanded") }
     }
 
     /// The chosen first day of the journaling habit ("yyyy-MM-dd"); nil = automatic (`HabitStats.automaticStart`).

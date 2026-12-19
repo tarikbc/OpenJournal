@@ -150,7 +150,7 @@ final class TodayPhotosModel {
             guard ImmichMedia.isAssetId(asset.id) else { return nil }
             let type: MediaType = asset.type == .video ? .video : (asset.livePhotoVideoId == nil ? .photo : .livePhoto)
             return Cell(
-                item: item, time: wallTime(asset.localDateTime) ?? asset.fileCreatedAt, type: type,
+                item: item, time: Self.wallTime(asset.localDateTime, timeZone: timeZone) ?? asset.fileCreatedAt, type: type,
                 duration: asset.type == .video ? asset.duration.map { Double($0) / 1000 } : nil,
                 point: GeoPoint(latitude: asset.latitude, longitude: asset.longitude))
         case .onIPhone(let asset):
@@ -162,7 +162,7 @@ final class TodayPhotosModel {
 
     /// Immich's local wall time ("2026-12-16T10:54:22.000Z": the `Z` is not UTC) on this iPhone's clock, so it shows
     /// as the time where the photo was taken.
-    private func wallTime(_ localDateTime: String) -> Date? {
+    nonisolated static func wallTime(_ localDateTime: String, timeZone: TimeZone) -> Date? {
         let digits = localDateTime.split(whereSeparator: { !$0.isNumber }).prefix(6).compactMap { Int($0) }
         guard digits.count == 6 else { return nil }
         var calendar = Calendar(identifier: .gregorian)

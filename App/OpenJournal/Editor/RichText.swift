@@ -1,4 +1,5 @@
 import Foundation
+import OpenJournalCore
 
 /// Bold and italic of a part of a line in the editor.
 struct RichStyle: OptionSet, Hashable, Sendable {
@@ -235,5 +236,29 @@ enum RichMarkdown {
             lines.removeLast()
         }
         return lines.joined(separator: "\n")
+    }
+
+    // MARK: Text from the "Your day" card
+
+    /// `prompt` on one line, as a plain line at the end, and an empty line under it for the answer. The blank lines at
+    /// the end (only spaces, empty lines, empty bullets) go first.
+    static func appendingPrompt(_ prompt: String, to markdown: String) -> String {
+        appending(DayText.oneLine(prompt) + "\n", to: markdown)
+    }
+
+    /// `text` on one line, as a bullet at the end, and a new empty bullet under it. The blank lines at the end go
+    /// first.
+    static func appendingBullet(_ text: String, to markdown: String) -> String {
+        appending(bulletMarker + DayText.oneLine(text) + "\n" + bulletMarker, to: markdown)
+    }
+
+    /// `tail` on a new line after the text without its blank lines at the end; `tail` alone when nothing is left.
+    private static func appending(_ tail: String, to markdown: String) -> String {
+        var lines = splitLines(markdown)
+        while let last = lines.last, line(last).text.allSatisfy(\.isWhitespace) {
+            lines.removeLast()
+        }
+        let rest = lines.joined(separator: "\n")
+        return rest.isEmpty ? tail : rest + "\n" + tail
     }
 }

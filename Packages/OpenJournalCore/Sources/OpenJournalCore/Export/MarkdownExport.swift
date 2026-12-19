@@ -4,8 +4,9 @@ import Foundation
 ///
 /// Each file starts with a front matter (id, day, time zone, written and changed times in UTC, then the conflict and
 /// the source when set), then the title as a heading, the text as written, and the sections Media, Places,
-/// Attachments and From Apple Journal, each only when the entry has one. Media link to Immich (`immichURL`, the away
-/// address); nothing is downloaded. Attachments stay encrypted on the server and are only named.
+/// Attachments and extras, each only when the entry has one. The extras section is headed "From Apple Journal" for an
+/// imported entry (`source` is set) and "Details" for the app's own extras (the Your day card). Media link to Immich
+/// (`immichURL`, the away address); nothing is downloaded. Attachments stay encrypted on the server and are only named.
 public enum MarkdownExport {
     public struct File: Equatable, Sendable {
         public let name: String
@@ -58,7 +59,8 @@ public enum MarkdownExport {
                 "- \(oneLine($0.fileName)) (\(oneLine($0.kind)), kept encrypted on the server; not exported)"
             }, to: &blocks)
         appendSection(
-            "From Apple Journal", entry.extras.map { "- \(oneLine($0.kind)): \(oneLine($0.text))" }, to: &blocks)
+            entry.source == nil ? "Details" : "From Apple Journal",
+            entry.extras.map { "- \(oneLine($0.kind)): \(oneLine($0.text))" }, to: &blocks)
         return blocks.joined(separator: "\n\n") + "\n"
     }
 

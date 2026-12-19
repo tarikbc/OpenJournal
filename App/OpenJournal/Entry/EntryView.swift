@@ -340,7 +340,8 @@ private struct MapCardView: View {
     }
 }
 
-/// One Apple Journal extra (a workout, activity, music, a contact): one short line in a small card.
+/// One extra of the entry: from Apple Journal (a workout, activity, music, a contact) or from the "Your day" card
+/// (sleep, heart, movement, a workout, an event). A short text of up to three lines in a small card.
 struct ExtraRow: View {
     let extra: Extra
 
@@ -351,7 +352,7 @@ struct ExtraRow: View {
                 .frame(width: 24)
             Text(extra.text)
                 .font(.subheadline)
-                .lineLimit(2)
+                .lineLimit(3)
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 12)
@@ -364,6 +365,10 @@ struct ExtraRow: View {
 
     static func systemImage(_ kind: String) -> String {
         switch kind {
+        case "sleep": "bed.double"
+        case "heart": "heart"
+        case "steps": "figure.walk"
+        case "event": "calendar"
         case "workout": "figure.run"
         case "activity": "figure.walk"
         case "music": "music.note"
@@ -376,6 +381,10 @@ struct ExtraRow: View {
 
     static func title(_ kind: String) -> String {
         switch kind {
+        case "sleep": "Sleep"
+        case "heart": "Heart"
+        case "steps": "Movement"
+        case "event": "Event"
         case "workout": "Workout"
         case "activity": "Activity"
         case "music": "Music"

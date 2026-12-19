@@ -37,10 +37,12 @@ struct AppModelTests {
 
         /// Each model gets its own notification center unless one is given, so a test that posts never
         /// reaches another test's model.
+        /// The "Your day" sources are nil unless a test gives fakes: never the iPhone's Health or calendars.
         @MainActor func model(
             directory: URL? = nil, notificationCenter: NotificationCenter = NotificationCenter(),
             backgroundTime: (any BackgroundTime)? = nil, mediaSession: URLSession? = nil,
-            currentDate: @escaping () -> Date = Date.init
+            currentDate: @escaping () -> Date = Date.init, health: (any HealthReading)? = nil,
+            calendarEvents: (any CalendarReading)? = nil, dayPlaces: (any DayPlaceFinding)? = nil
         ) -> AppModel {
             let api = api
             let clock = clock
@@ -49,7 +51,8 @@ struct AppModelTests {
                 makeAPI: { _, _ in api }, makeKeyringServer: { _, _ in api }, backgroundTime: backgroundTime,
                 mediaSession: mediaSession, now: { clock.instant },
                 biometryLockedOut: { false }, currentDate: currentDate, notificationCenter: notificationCenter,
-                notifications: notifications, marker: marker)
+                notifications: notifications, marker: marker, health: health, calendarEvents: calendarEvents,
+                dayPlaces: dayPlaces)
         }
     }
 
@@ -690,6 +693,76 @@ struct AppModelTests {
         #expect(stats.entry(saved.id) == nil)
         await stats.refresh()
         #expect(stats.state == .idle)
+    }
+
+    /// The "Your day" card lives while the journal is open: the lock clears the last card made, also for an editor
+    /// that still holds it, and no card is made while the journal is locked.
+    @Test func lockClearsYourDay() async throws {
+        var rig = try Rig()
+        rig.config.yourDay = .on
+        let model = rig.model(health: DemoHealth(), calendarEvents: DemoCalendar(), dayPlaces: DemoDayPlaces())
+        #expect(model.makeYourDay(day: "2026-12-19") == nil)
+        await model.unlock()
+        await model.syncTask?.value
+        let card = try #require(model.makeYourDay(day: model.journalDay()))
+        await card.load()
+        #expect(card.phase == .ready)
+        #expect(!card.items.isEmpty && !card.places.isEmpty && !card.prompts.isEmpty)
+
+        model.lockNow()
+        #expect(card.phase == .cleared)
+        #expect(card.items.isEmpty && card.places.isEmpty && card.prompts.isEmpty && card.notes.isEmpty)
+        #expect(model.makeYourDay(day: "2026-12-19") == nil)
+    }
+
+    /// The editor's sheet closes: its card is cleared at once (a load that still runs stores nothing), not only at the
+    /// lock. A late dismissal of another editor leaves the open editor's card alone.
+    @Test func editorCloseClearsItsYourDay() async throws {
+        var rig = try Rig()
+        rig.config.yourDay = .on
+        let model = rig.model(health: DemoHealth(), calendarEvents: DemoCalendar(), dayPlaces: DemoDayPlaces())
+        await model.unlock()
+        await model.syncTask?.value
+        let repository = try #require(model.repository)
+        let editor = try #require(model.openEditor(entry: nil))
+        let card = try #require(model.makeYourDay(day: model.journalDay()))
+        await card.load()
+        #expect(card.phase == .ready)
+        #expect(!card.items.isEmpty)
+
+        model.editorClosed(EditorDraft(repository: repository, entry: nil))
+        #expect(card.phase == .ready)
+        #expect(!card.items.isEmpty)
+
+        model.editorClosed(editor)
+        #expect(card.phase == .cleared)
+        #expect(card.items.isEmpty && card.places.isEmpty && card.prompts.isEmpty && card.notes.isEmpty)
+
+        // The next editor's card: its load runs when the sheet closes, and ends with nothing stored.
+        let next = try #require(model.openEditor(entry: nil))
+        let running = try #require(model.makeYourDay(day: model.journalDay()))
+        let load = Task { await running.load() }
+        await Task.yield()
+        model.editorClosed(next)
+        await load.value
+        #expect(running.phase == .cleared)
+        #expect(running.items.isEmpty && running.places.isEmpty && running.prompts.isEmpty)
+    }
+
+    /// Settings' switch: off makes no card.
+    @Test func offChoiceMakesNoCard() async throws {
+        let rig = try Rig()
+        let model = rig.model()
+        await model.unlock()
+        await model.syncTask?.value
+        #expect(model.yourDayChoice == .notAsked)
+        #expect(model.makeYourDay(day: model.journalDay())?.phase == .intro)
+
+        model.yourDayChoice = .off
+        #expect(rig.config.yourDay == .off)
+        #expect(model.makeYourDay(day: model.journalDay()) == nil)
+        model.yourDayChoice = .on
+        #expect(model.makeYourDay(day: model.journalDay())?.phase == .loading)
     }
 
     /// A new Immich key: the store read with the old key is emptied, and a new one reads with the new key.

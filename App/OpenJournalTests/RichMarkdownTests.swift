@@ -203,6 +203,26 @@ struct RichMarkdownTests {
         #expect(RichMarkdown.droppingTrailingEmptyBullets("- \n- Gym") == "- \n- Gym")
         #expect(RichMarkdown.droppingTrailingEmptyBullets("* x\n* ") == "* x")
     }
+
+    /// A prompt from the "Your day" card goes at the end as a plain line, with an empty line under it for the answer.
+    /// Blank lines at the end (spaces, empty lines, empty bullets) go first.
+    @Test func appendingPrompt() {
+        #expect(RichMarkdown.appendingPrompt("How?", to: "- ") == "How?\n")
+        #expect(RichMarkdown.appendingPrompt("How?", to: "- Gym\n- ") == "- Gym\nHow?\n")
+        #expect(RichMarkdown.appendingPrompt("How?", to: "Text\n\n") == "Text\nHow?\n")
+        #expect(RichMarkdown.appendingPrompt("A\nB", to: "") == "A B\n")
+        #expect(RichMarkdown.appendingPrompt("How?", to: "Text\n  \n* \n-  ") == "Text\nHow?\n")
+        // A line that only looks empty stays.
+        #expect(RichMarkdown.appendingPrompt("How?", to: "Text\n• ") == "Text\n• \nHow?\n")
+    }
+
+    /// A workout or an event from the card goes at the end as a bullet, with a new empty bullet under it.
+    @Test func appendingBullet() {
+        #expect(RichMarkdown.appendingBullet("Running 5.2 km", to: "- ") == "- Running 5.2 km\n- ")
+        #expect(RichMarkdown.appendingBullet("Dentist", to: "- Gym\n- ") == "- Gym\n- Dentist\n- ")
+        #expect(RichMarkdown.appendingBullet("Dentist", to: "How?\n") == "How?\n- Dentist\n- ")
+        #expect(RichMarkdown.appendingBullet("Lunch\nwith  Ana", to: "") == "- Lunch with Ana\n- ")
+    }
 }
 
 /// A seeded random generator, so a failing sample can be found again.

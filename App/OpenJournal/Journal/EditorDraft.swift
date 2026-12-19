@@ -45,7 +45,8 @@ struct LibraryAddResult: Equatable, Sendable {
 ///
 /// The day is a journal day (`EntryDay`), from any past day up to `latestDay`: never a day in the future. Media are
 /// kept in order, and the editor removes and moves them by position: an entry can hold the same link twice (from an
-/// older version or another device), and each stays its own item. A photo-only or place-only entry is valid.
+/// older version or another device), and each stays its own item. A photo-only, place-only or extras-only entry is
+/// valid.
 @MainActor @Observable
 final class EditorDraft: OpenEditorDraft {
     var day: Date
@@ -56,6 +57,9 @@ final class EditorDraft: OpenEditorDraft {
     var media: [MediaRef]
     /// The places of the entry, in order. Their coordinates live only inside the sealed entry.
     var places: [Place]
+    /// The details of the entry, in order: Apple Journal's from the import, and the "Your day" items the user tapped.
+    /// Saved inside the sealed entry.
+    var extras: [Extra]
     private(set) var isFinishing = false
     /// Discard ran: nothing saves this draft any more.
     private(set) var isDiscarded = false
@@ -84,7 +88,7 @@ final class EditorDraft: OpenEditorDraft {
 
     /// `entry` nil starts a new entry on `day` (the journal day of `now` when nil or not a day), titled with that day
     /// (`EntryDay.defaultTitle`), with one empty bullet as its text, and with `media` and `places` (for example the picks
-    /// of Today's photos). An open entry keeps its own day, title, text, media and places.
+    /// of Today's photos). An open entry keeps its own day, title, text, media, places and extras.
     init(
         repository: JournalRepository, entry: Entry?, now: Date = Date(), day: String? = nil,
         media: [MediaRef] = [], places: [Place] = [], locale: Locale = .current
@@ -103,6 +107,7 @@ final class EditorDraft: OpenEditorDraft {
         text = entry?.body ?? RichMarkdown.emptyBullet
         self.media = entry?.media ?? []
         self.places = entry?.places ?? []
+        extras = entry?.extras ?? []
         if entry == nil { add(media: media, places: places) }
     }
 
@@ -243,6 +248,44 @@ final class EditorDraft: OpenEditorDraft {
         places.removeAll { $0 == place }
     }
 
+    // MARK: Your day
+
+    /// The "Your day" card's tap on an item: adds it to the extras, or removes it when it is there
+    /// (`DayItems.toggled`).
+    func toggle(_ item: DayItem) {
+        extras = DayItems.toggled(item, in: extras)
+    }
+
+    func isAdded(_ item: DayItem) -> Bool {
+        DayItems.isAdded(item, in: extras)
+    }
+
+    /// The card's tap on a place of the day's photos: adds it (as `addPlace`), or, when the entry has a place with the
+    /// same name, removes every place with that name.
+    func togglePlace(_ place: PhotoPlace) {
+        if hasPlace(place) {
+            places.removeAll { PhotoPlaces.nameKey($0.name) == place.id }
+        } else {
+            addPlace(place.place)
+        }
+    }
+
+    /// The entry has a place with the same name (case, accents and outer spaces ignored).
+    func hasPlace(_ place: PhotoPlace) -> Bool {
+        places.contains { PhotoPlaces.nameKey($0.name) == place.id }
+    }
+
+    /// The card's prompt as a plain line at the end of the text (`RichMarkdown.appendingPrompt`). The editor reloads
+    /// its text view from `text`, with the cursor at the end.
+    func insertPrompt(_ prompt: String) {
+        text = RichMarkdown.appendingPrompt(prompt, to: text)
+    }
+
+    /// A workout or an event as a bullet at the end of the text (`RichMarkdown.appendingBullet`).
+    func insertBullet(_ bullet: String) {
+        text = RichMarkdown.appendingBullet(bullet, to: text)
+    }
+
     // MARK: Saving
 
     private var normalizedTitle: String? {
@@ -252,12 +295,12 @@ final class EditorDraft: OpenEditorDraft {
 
     /// Nothing the user wrote or added: a title that is still the day's default and empty bullets do not count.
     private var isBlank: Bool {
-        RichMarkdown.isBlank(text) && media.isEmpty && places.isEmpty
+        RichMarkdown.isBlank(text) && media.isEmpty && places.isEmpty && extras.isEmpty
             && EntryDay.isDefaultTitle(title, of: EntryDay.string(from: day), locale: locale)
     }
 
-    /// Done is allowed: there is text, a typed title, a photo or a place (or photos are being added), and no save is
-    /// finishing.
+    /// Done is allowed: there is text, a typed title, a photo, a place or an extra (or photos are being added), and no
+    /// save is finishing.
     var canFinish: Bool { !isFinishing && (!isBlank || addingFromLibrary > 0) }
 
     /// Done was tapped and waits for photos that are still being added.
@@ -271,6 +314,7 @@ final class EditorDraft: OpenEditorDraft {
         entry.body = bodyToStore
         entry.media = media
         entry.places = places
+        entry.extras = extras
         return entry
     }
 
@@ -281,13 +325,13 @@ final class EditorDraft: OpenEditorDraft {
         return RichMarkdown.droppingTrailingEmptyBullets(text)
     }
 
-    /// Something is not saved yet: a new entry with text, photos or places, or an open entry that differs from what is
-    /// stored. The sheet blocks the swipe down while this is true.
+    /// Something is not saved yet: a new entry with text, photos, places or extras, or an open entry that differs from
+    /// what is stored. The sheet blocks the swipe down while this is true.
     var hasUnsavedChanges: Bool {
         guard let original else { return !isBlank }
         let now = current()
         return now.day != original.day || now.title != original.title || now.body != original.body
-            || now.media != original.media || now.places != original.places
+            || now.media != original.media || now.places != original.places || now.extras != original.extras
     }
 
     /// Saves when there is something new to keep. Waits for a save that is already running. A discarded draft never

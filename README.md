@@ -58,6 +58,10 @@ copy of every photo inside the journal. OpenJournal does neither.
 - A new entry starts with a bullet, so a quick list of the day's topics is ready to type
 - Add photos and videos from Immich or from the iPhone, drag them into order, and add places
 - Each entry belongs to a journal day: until 5 a.m., a new entry still counts for the evening before
+- A **Your day** card in the editor shows the entry's day: sleep, heart, movement and workouts (with
+  their distance) from Apple Health, the day's calendar events, and the places of the day's photos,
+  with up to three questions to start from. Tap an item to add it to the entry, or a question to put
+  it in the text. Nothing is added by itself, and Settings can turn the card off
 - Edits are saved and encrypted on the iPhone first, and sync when the server can be reached
 
 **Photos from Immich**
@@ -252,7 +256,8 @@ OJ_BUNDLE_ID = org.example.openjournal
 
 `Local.xcconfig` is git-ignored. Use your own team id and a bundle id that your team can sign.
 The app and its widgets share the App Group `group.<your bundle id>`; Xcode registers it for your
-team when it signs the app (automatic signing).
+team when it signs the app (automatic signing). Automatic signing also registers the HealthKit
+capability for your team, which the "Your day" card needs to read Apple Health.
 
 **2. Generate the project and run.**
 
@@ -299,6 +304,12 @@ Its [README](Tools/openjournal-migrate/README.md) has the full procedure and its
   thumbnails, previews and photo locations. All of them only read.
 - **To Apple Maps:** the words of a place search, the points that need a place name or a map
   picture, and the map tiles of the maps on screen.
+- **Your day:** the editor's card reads Apple Health (sleep, heart rate variability, resting heart
+  rate, steps, exercise minutes, workouts, distance and time in daylight) and your calendars. It
+  asks for access only from the card, after you tap "Show my day" or turn the card on in Settings,
+  and it never writes to Health or the calendars. What it reads stays on the iPhone, in memory only:
+  it is not sent, stored or logged. Only what you tap goes into an entry, which is end-to-end
+  encrypted like every entry.
 - **Nothing else:** no account, no analytics, no crash reporting and no third-party code in the
   app. Search runs on the iPhone, and nothing goes to Spotlight. A Markdown export is plain text:
   the app deletes its own copy when the share sheet closes, so keep yours somewhere safe.
