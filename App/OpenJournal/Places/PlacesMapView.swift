@@ -27,6 +27,21 @@ struct PlacesMapView: UIViewRepresentable {
     let focus: GeoPoint?
     let select: ([UUID]) -> Void
 
+    /// VoiceOver's hints: what a tap on a pin or a group does.
+    static let pinHint = "Shows its entries."
+    static let groupHint = "Shows their entries."
+
+    /// VoiceOver's name for a group of pins: "3 places", "2 photo locations", "2 places and 1 photo location".
+    static func groupLabel(_ kinds: [MapPinKind]) -> String {
+        let places = kinds.count { $0 == .place }
+        let photos = kinds.count { $0 == .photo }
+        let parts = [
+            places > 0 ? (places == 1 ? "1 place" : "\(places) places") : nil,
+            photos > 0 ? (photos == 1 ? "1 photo location" : "\(photos) photo locations") : nil,
+        ]
+        return parts.compactMap { $0 }.joined(separator: " and ")
+    }
+
     static let pinReuseIdentifier = "placePin"
     static let clusteringIdentifier = "entry"
 
@@ -168,7 +183,9 @@ struct PlacesMapView: UIViewRepresentable {
                     marker.glyphText = String(count)
                     marker.clusteringIdentifier = nil
                     marker.accessibilityIdentifier = "placeCluster"
-                    marker.accessibilityLabel = count == 1 ? "1 place" : "\(count) places"
+                    marker.accessibilityLabel = PlacesMapView.groupLabel(
+                        cluster.memberAnnotations.compactMap { ($0 as? EntryPinAnnotation)?.pin.kind })
+                    marker.accessibilityHint = PlacesMapView.groupHint
                 }
                 return view
             }
@@ -182,6 +199,7 @@ struct PlacesMapView: UIViewRepresentable {
                 marker.glyphImage = UIImage(systemName: pin.pin.kind == .place ? "mappin" : "photo")
                 marker.accessibilityIdentifier = "placePin"
                 marker.accessibilityLabel = pin.title
+                marker.accessibilityHint = PlacesMapView.pinHint
             }
             return view
         }

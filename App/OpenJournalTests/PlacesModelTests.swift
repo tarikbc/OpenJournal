@@ -235,6 +235,19 @@ struct PlacesModelTests {
         #expect(ids == [e1, e2])
     }
 
+    /// VoiceOver: a group of pins says how many places and photo locations it holds, and pins and groups say what a
+    /// tap does.
+    @Test func groupLabels() {
+        #expect(PlacesMapView.groupLabel([.place]) == "1 place")
+        #expect(PlacesMapView.groupLabel([.place, .place, .place]) == "3 places")
+        #expect(PlacesMapView.groupLabel([.photo, .photo]) == "2 photo locations")
+        #expect(PlacesMapView.groupLabel([.photo]) == "1 photo location")
+        #expect(PlacesMapView.groupLabel([.place, .photo, .place]) == "2 places and 1 photo location")
+        #expect(PlacesMapView.groupLabel([.place, .photo, .photo]) == "1 place and 2 photo locations")
+        #expect(PlacesMapView.pinHint == "Shows its entries.")
+        #expect(PlacesMapView.groupHint == "Shows their entries.")
+    }
+
     /// The lock: the store is cleared and the repository closed. The page that still holds them shows no photo pin,
     /// no place, and starts no read.
     @Test func lockDropsPhotoPins() async throws {
