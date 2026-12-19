@@ -40,7 +40,7 @@ public enum DayBaseline {
     }
 
     public static func hrvTrend(_ value: Double, history: [Double]) -> Trend? {
-        guard value.isFinite, let usual = median(history) else { return nil }
+        guard value.isFinite, let usual = median(history), usual > 0 else { return nil }
         if value <= usual * (1 - hrvRatio) + tolerance { return .lower }
         if value >= usual * (1 + hrvRatio) - tolerance { return .higher }
         return nil

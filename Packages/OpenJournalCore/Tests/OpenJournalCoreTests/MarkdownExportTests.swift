@@ -149,6 +149,18 @@ struct MarkdownExportTests {
                 """)
     }
 
+    @Test func exportHeadingFollowsSource() {
+        let extras = [Extra(kind: "sleep", text: "7 h asleep")]
+        let app = MarkdownExport.markdown(
+            for: entry("1A2B3C4D-0000-0000-0000-000000000006", extras: extras), immichURL: nil)
+        #expect(app.contains("\n## Details\n\n- sleep: 7 h asleep\n"))
+        #expect(!app.contains("From Apple Journal"))
+        let imported = MarkdownExport.markdown(
+            for: entry("1A2B3C4D-0000-0000-0000-000000000007", extras: extras, source: "apple-journal"), immichURL: nil)
+        #expect(imported.contains("\n## From Apple Journal\n"))
+        #expect(!imported.contains("## Details"))
+    }
+
     @Test func filesAreUniqueAndOrdered() {
         // Two entries on one day whose ids start the same, and one on the day before, out of order.
         let later = entry("1A2B3C4D-0000-0000-0000-000000000011", day: "2026-12-18", createdAt: 1_797_620_000)

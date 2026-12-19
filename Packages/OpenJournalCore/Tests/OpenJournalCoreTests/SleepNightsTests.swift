@@ -120,6 +120,11 @@ import Testing
         #expect(DayBaseline.restingTrend(90, history: Array(repeating: 60, count: 6)) == nil)
     }
 
+    @Test func noHRVTrendWithoutAPositiveUsual() {
+        #expect(DayBaseline.hrvTrend(10, history: Array(repeating: 0, count: 10)) == nil)
+        #expect(DayBaseline.hrvTrend(10, history: Array(repeating: -5, count: 10)) == nil)
+    }
+
     @Test func trendRules() {
         let hour: TimeInterval = 3_600
         let sleep = Array(repeating: 8 * hour, count: 10)
