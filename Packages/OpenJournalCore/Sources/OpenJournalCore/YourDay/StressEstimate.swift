@@ -96,7 +96,9 @@ public enum StressModel {
 
     /// 1.4826 x MAD estimates the standard deviation of normal data, and one odd day does not move it.
     static let madScale = 1.4826
-    /// z is clamped to -maxZ...maxZ, so one factor cannot decide the level alone.
+    /// z is clamped to -maxZ...maxZ, so one far-off value moves the score only so far. HRV at the clamp can still give
+    /// High by itself (0.5 x 3 = 1.5 with the other factors as usual), and HRV alone decides the level when it is the
+    /// only factor.
     static let maxZ = 3.0
 
     // MARK: Estimate
