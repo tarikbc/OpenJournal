@@ -31,9 +31,10 @@ private enum DemoClock {
 }
 
 /// Health: a short night against 30 nights of 7 h 30 min, lower HRV, steps and one run. The asked day is the last day
-/// of each read (the loader reads the 30 days before it with it).
+/// of each read (the loader reads the 30 days before it with it). `-uitest-no-health` makes it hold no data at all.
 struct DemoHealth: HealthReading {
     private let asked = DemoAsked()
+    private static var isEmpty: Bool { CommandLine.arguments.contains("-uitest-no-health") }
 
     var isAvailable: Bool { true }
 
@@ -42,6 +43,7 @@ struct DemoHealth: HealthReading {
     func requestAccess() async { asked.set() }
 
     func sleepSamples(in interval: DateInterval) async throws -> [SleepSample] {
+        if Self.isEmpty { return [] }
         // The night of the last day ends on the morning of the day the interval ends on (it ends at noon).
         let lastMorning = interval.end
         var samples: [SleepSample] = []
@@ -73,6 +75,7 @@ struct DemoHealth: HealthReading {
     func dailyAverages(_ metric: HeartMetric, from start: Date, days: Int, timeZone: TimeZone) async throws
         -> [String: Double]
     {
+        if Self.isEmpty { return [:] }
         let calendar = DemoClock.calendar
         let parts = calendar.dateComponents([.year, .month, .day], from: start)
         guard let year = parts.year, let month = parts.month, let day = parts.day,
@@ -92,7 +95,8 @@ struct DemoHealth: HealthReading {
     }
 
     func total(_ metric: MovementMetric, in interval: DateInterval) async throws -> Double? {
-        switch metric {
+        if Self.isEmpty { return nil }
+        return switch metric {
         case .steps: 9_120
         case .exerciseMinutes: 41
         case .daylightMinutes: 64
@@ -100,6 +104,7 @@ struct DemoHealth: HealthReading {
     }
 
     func workouts(in interval: DateInterval) async throws -> [WorkoutFact] {
+        if Self.isEmpty { return [] }
         // The interval ends at 05:00 after the day: the day's 07:10 is 21 h 50 min before.
         let run = interval.end.addingTimeInterval(-(21 * 3600 + 50 * 60))
         let earlier = [

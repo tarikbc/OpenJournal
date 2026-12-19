@@ -3,7 +3,7 @@ import XCTest
 /// The editor's "Your day" card on the demo Health, calendar and photo places (`-uitest-your-day`: not asked yet), with
 /// a fixed clock and British English: "Show my day" shows the day's tiles, a tap adds a tile or a place to the entry, a
 /// prompt and a workout's bullet go into the text, "Not now" hides the card until Settings turns it on, the collapsed
-/// state is remembered, and a denied calendar shows its note.
+/// state is remembered, and a denied calendar and a day without Health data show their notes.
 final class YourDayUITests: XCTestCase {
     /// 22:30 on 19 December 2026 on this iPhone's clock: the journal day is Saturday, 19 December 2026.
     private static var evening: Date {
@@ -212,5 +212,24 @@ final class YourDayUITests: XCTestCase {
         XCTAssertTrue(item(app, "workout-demo-run").exists)
         XCTAssertFalse(item(app, "event-demo-lunch").exists)
         XCTAssertFalse(item(app, "event-demo-dentist").exists)
+    }
+
+    /// No Health data for the day (or no Health access: Health hides it): one note with "Open Settings"; the events
+    /// still show.
+    @MainActor
+    func testNoHealthShowsNote() {
+        let app = launch(["-uitest-no-health"])
+        newEntry(app)
+        let show = app.buttons["yourDayShowButton"]
+        XCTAssertTrue(show.waitForExistence(timeout: 10))
+        show.tap()
+        let note = app.staticTexts["yourDayNoHealth"]
+        XCTAssertTrue(note.waitForExistence(timeout: 10))
+        XCTAssertEqual(note.label, "No Health data for this day.")
+        let settings = app.buttons["yourDayHealthSettings"]
+        XCTAssertTrue(settings.exists)
+        XCTAssertEqual(settings.label, "Open Settings")
+        XCTAssertTrue(item(app, "event-demo-lunch").exists)
+        XCTAssertFalse(item(app, "sleep").exists)
     }
 }

@@ -244,27 +244,29 @@ struct YourDayCard: View {
 
     // MARK: Notes
 
+    /// A note line for each part the card cannot read, each with "Open Settings" (Health hides a read denial, so a
+    /// day with no Health data also offers the way to its access).
     @ViewBuilder private var notes: some View {
         if model.notes.contains(.calendarOff) {
-            HStack(spacing: 8) {
-                Text("Calendar access is off.")
-                    .foregroundStyle(.secondary)
-                    .accessibilityIdentifier("yourDayCalendarOff")
-                Button("Open Settings") {
-                    if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
-                }
-                .accessibilityIdentifier("yourDayOpenSettings")
-            }
-            .font(.footnote)
-            .padding(.horizontal, 16)
+            noteLine("Calendar access is off.", id: "yourDayCalendarOff", settingsID: "yourDayOpenSettings")
         }
         if model.notes.contains(.noHealthData) {
-            Text("No Health data for this day.")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 16)
-                .accessibilityIdentifier("yourDayNoHealth")
+            noteLine("No Health data for this day.", id: "yourDayNoHealth", settingsID: "yourDayHealthSettings")
         }
+    }
+
+    private func noteLine(_ text: String, id: String, settingsID: String) -> some View {
+        HStack(spacing: 8) {
+            Text(text)
+                .foregroundStyle(.secondary)
+                .accessibilityIdentifier(id)
+            Button("Open Settings") {
+                if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+            }
+            .accessibilityIdentifier(settingsID)
+        }
+        .font(.footnote)
+        .padding(.horizontal, 16)
     }
 }
 
