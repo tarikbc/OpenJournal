@@ -3,8 +3,8 @@ import SwiftUI
 
 /// Settings (screen 8): a sheet over the timeline (More › Settings) with the sync status and notices, Pair again, the
 /// addresses and the Immich key, the lock and the recovery key check, and the journal's appearance, habit start, the
-/// editor's "Your day" card, reminders and Markdown export. The journal's lock closes it with the timeline, and every
-/// sheet and page on it.
+/// editor's "Your day" card, reminders, the templates for new entries and Markdown export. The journal's lock closes it
+/// with the timeline, and every sheet and page on it.
 struct SettingsView: View {
     let model: AppModel
 
@@ -183,6 +183,10 @@ struct SettingsView: View {
             if let reminders = model.reminders {
                 NavigationLink("Reminders") { RemindersView(model: reminders) }
                     .accessibilityIdentifier("remindersRow")
+            }
+            if let templates = model.templates {
+                NavigationLink("Templates") { TemplatesView(model: templates) }
+                    .accessibilityIdentifier("templatesRow")
             }
             exportRow
         } header: {

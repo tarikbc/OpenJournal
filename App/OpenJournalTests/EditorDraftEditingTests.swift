@@ -757,4 +757,93 @@ struct EditorDraftEditingTests {
         new.text = ""
         #expect(new.canFinish)
     }
+
+    // MARK: Templates
+
+    /// The editor's Template menu works only while the entry is new and blank: a template replaces the starting text
+    /// and nothing else (the title stays the day's), and its text alone is nothing to keep. Typed text, a typed title,
+    /// a photo or an opened entry: no template.
+    @Test func templateOnlyWhileBlank() async throws {
+        let journal = try TestJournal()
+        defer { journal.cleanUp() }
+        let repository = journal.repository
+        try await repository.load()
+        let evening = try Self.local("2026-12-18", 21)
+        let topics = JournalTemplate.builtIns[0]
+        let gratitude = JournalTemplate.builtIns[1]
+        let morning = JournalTemplate.builtIns[2]
+
+        let draft = EditorDraft(repository: repository, entry: nil, now: evening, locale: Self.british)
+        #expect(draft.canApplyTemplate)
+        draft.applyTemplate(gratitude)
+        #expect(draft.text == gratitude.body)
+        #expect(draft.title == "Friday, 18 Dec 2026")
+        // The template's text alone is nothing to keep, and another template can replace it.
+        #expect(!draft.hasUnsavedChanges && !draft.canFinish && !draft.hasChangesToKeep)
+        #expect(draft.cancel() == .close)
+        #expect(draft.isTextBlank)
+        #expect(draft.canApplyTemplate)
+        draft.applyTemplate(morning)
+        #expect(draft.text == "")
+        draft.applyTemplate(gratitude)
+        #expect(draft.text == gratitude.body)
+        // The rich editor gives the same text back for every built-in, so an untouched template stays blank.
+        for template in JournalTemplate.builtIns {
+            #expect(RichMarkdown.markdown(from: RichMarkdown.lines(from: template.body)) == template.body)
+        }
+
+        // Typed text: no template, and the menu's call changes nothing.
+        let typed = "- Gym\n\n**Highlight**\n\n\n**Grateful for**\n- "
+        draft.text = typed
+        #expect(!draft.canApplyTemplate)
+        #expect(!draft.isTextBlank)
+        draft.applyTemplate(topics)
+        #expect(draft.text == typed)
+        #expect(draft.canFinish && draft.cancel() == .askToDiscard)
+        // Back to the template's text: blank again.
+        draft.text = gratitude.body
+        #expect(draft.canApplyTemplate)
+        // A typed title, a photo: not blank.
+        draft.title = "Market"
+        #expect(!draft.canApplyTemplate)
+        draft.applyTemplate(morning)
+        #expect(draft.text == gratitude.body)
+        draft.title = "Friday, 18 Dec 2026"
+        draft.add(media: [Self.immich(1)], places: [])
+        #expect(!draft.canApplyTemplate)
+        draft.removeMedia(at: 0)
+        #expect(draft.canApplyTemplate)
+        // Saved with typed text: the open list at the end goes, as for Topics.
+        draft.text = "- Gym\n\n**Highlight**\n- Lunch\n\n**Grateful for**\n- "
+        #expect(await draft.finish() == .saved)
+        #expect(repository.entries.map(\.body) == ["- Gym\n\n**Highlight**\n- Lunch\n\n**Grateful for**"])
+
+        // An opened entry: never, even emptied.
+        let saved = try #require(repository.entries.first)
+        let edit = EditorDraft(repository: repository, entry: saved, now: evening, locale: Self.british)
+        #expect(!edit.canApplyTemplate)
+        edit.text = "- "
+        edit.title = ""
+        #expect(!edit.canApplyTemplate)
+        edit.applyTemplate(gratitude)
+        #expect(edit.text == "- ")
+
+        // A starting body (the default template) is blank too; a starting title is a title.
+        let started = EditorDraft(
+            repository: repository, entry: nil, now: evening, locale: Self.british, body: "**Wins**\n- ")
+        #expect(started.text == "**Wins**\n- ")
+        #expect(started.title == "Friday, 18 Dec 2026")
+        #expect(started.canApplyTemplate && !started.canFinish && !started.hasChangesToKeep)
+        let titled = EditorDraft(
+            repository: repository, entry: nil, now: evening, locale: Self.british, body: "- Facts\n- ",
+            title: "Week in review")
+        #expect(titled.title == "Week in review")
+        #expect(titled.text == "- Facts\n- ")
+        #expect(!titled.canApplyTemplate)
+        #expect(titled.canFinish)
+        // An opened entry ignores a starting body and title.
+        let opened = EditorDraft(
+            repository: repository, entry: saved, now: evening, locale: Self.british, body: "x", title: "y")
+        #expect(opened.text == saved.body && opened.title == (saved.title ?? ""))
+    }
 }

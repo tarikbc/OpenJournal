@@ -143,6 +143,15 @@ final class RichTextController: NSObject, UITextViewDelegate {
     private(set) var isEditing = false
     /// The Text style choices that are on at the selection.
     private(set) var activeStyles: Set<TextStyle> = []
+    /// The text view's accessibility identifier and label: an entry's text, or a template's (Settings).
+    @ObservationIgnored private let identifier: String
+    @ObservationIgnored private let label: String
+
+    init(identifier: String = "entryBodyEditor", label: String = "Entry text") {
+        self.identifier = identifier
+        self.label = label
+        super.init()
+    }
 
     private func makeTextView() -> RichTextView {
         let view = RichTextView(usingTextLayoutManager: true)
@@ -151,8 +160,8 @@ final class RichTextController: NSObject, UITextViewDelegate {
         view.backgroundColor = .clear
         view.keyboardDismissMode = .interactive
         view.adjustsFontForContentSizeCategory = false
-        view.accessibilityIdentifier = "entryBodyEditor"
-        view.accessibilityLabel = "Entry text"
+        view.accessibilityIdentifier = identifier
+        view.accessibilityLabel = label
         view.insertNewlineHandler = { [weak self] in self?.insertNewline() ?? false }
         view.deleteBackwardHandler = { [weak self] in self?.removeBulletAtLineStart() ?? false }
         view.registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { [weak self] (_: RichTextView, _) in

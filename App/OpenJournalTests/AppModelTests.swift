@@ -701,6 +701,86 @@ struct AppModelTests {
         #expect(stats.state == .idle)
     }
 
+    /// The templates are read from `templates.oj` in the store folder at unlock; the lock empties the model, also for a
+    /// Settings page that still holds it, and drops it. The next unlock reads the file again.
+    @Test func lockDropsTemplates() async throws {
+        let rig = try Rig()
+        let model = rig.model()
+        #expect(model.templates == nil)
+        await model.unlock()
+        let templates = try #require(model.templates)
+        #expect(templates.templates == JournalTemplate.builtIns)
+        let evening = JournalTemplate(id: UUID(), name: "Evening", body: "**Wins**\n- ")
+        try await templates.save(evening)
+        #expect(FileManager.default.fileExists(atPath: rig.directory.appendingPathComponent("templates.oj").path))
+
+        model.lockNow()
+        #expect(model.templates == nil)
+        #expect(templates.templates.isEmpty)
+        // The page that still holds the model reads and writes nothing more.
+        await templates.load()
+        #expect(templates.templates.isEmpty)
+        await #expect(throws: TemplatesError.locked) { try await templates.save(evening) }
+
+        await model.unlock()
+        let next = try #require(model.templates)
+        #expect(next !== templates)
+        #expect(next.templates == JournalTemplate.builtIns + [evening])
+    }
+
+    /// A new entry starts with the default template's body (Topics, one empty bullet, unless Settings chose another);
+    /// the title stays the day's default, and the starting body alone is nothing to keep. An opened entry keeps its own
+    /// text. An unknown default is Topics.
+    @Test func defaultTemplateStartsNewEntry() async throws {
+        let rig = try Rig()
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .current
+        let now = calendar.date(from: DateComponents(year: 2026, month: 12, day: 18, hour: 21)) ?? Date()
+        let model = rig.model(currentDate: { now })
+        await model.unlock()
+        await model.syncTask?.value
+        let repository = try #require(model.repository)
+        let templates = try #require(model.templates)
+        #expect(model.editorServices().templates === templates)
+
+        let topics = try #require(model.openEditor(entry: nil))
+        #expect(topics.text == "- ")
+        #expect(topics.canApplyTemplate)
+        model.editorClosed(topics)
+
+        let evening = JournalTemplate(id: UUID(), name: "Evening", body: "**Wins**\n- ")
+        try await templates.save(evening)
+        templates.defaultID = evening.id
+        let draft = try #require(model.openEditor(entry: nil))
+        #expect(draft.text == "**Wins**\n- ")
+        #expect(EntryDay.isDefaultTitle(draft.title, of: "2026-12-18"))
+        #expect(draft.canApplyTemplate)
+        #expect(!draft.canFinish)
+        #expect(!draft.hasChangesToKeep)
+        #expect(draft.cancel() == .close)
+        // With Today's photos' picks too.
+        let start = TodaySelection(day: "2026-12-17", media: [], places: [])
+        let picked = try #require(model.openEditor(entry: nil, start: start))
+        #expect(picked.text == "**Wins**\n- ")
+        model.editorClosed(picked)
+
+        // An opened entry keeps its own text, and offers no template.
+        let saved = try await repository.save(self.draft("Snow"), original: nil)
+        let edit = try #require(model.openEditor(entry: saved))
+        #expect(edit.text == "Snow")
+        #expect(!edit.canApplyTemplate)
+        model.editorClosed(edit)
+
+        // A default that is not a template (deleted, or from another journal's file): Topics.
+        try await templates.delete(evening.id)
+        #expect(try #require(model.openEditor(entry: nil)).text == "- ")
+        templates.defaultID = UUID()
+        #expect(try #require(model.openEditor(entry: nil)).text == "- ")
+        // Topics deleted too: still one empty bullet, as before templates.
+        try await templates.delete(JournalTemplate.topicsID)
+        #expect(try #require(model.openEditor(entry: nil)).text == "- ")
+    }
+
     /// The "Your day" card lives while the journal is open: the lock clears the last card made, also for an editor
     /// that still holds it, and no card is made while the journal is locked.
     @Test func lockClearsYourDay() async throws {

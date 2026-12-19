@@ -88,6 +88,14 @@ struct AppConfig {
         set { defaults.set(newValue, forKey: "oj.moodToHealth") }
     }
 
+    /// Settings › Journal › Templates: the id of the template a new entry starts with; nil = Topics. Only the id,
+    /// never a template's name or text (those live in the sealed templates file, `TemplatesModel`). A stored value that
+    /// is not an id reads as nil.
+    var defaultTemplateID: UUID? {
+        get { defaults.string(forKey: "oj.defaultTemplate").flatMap(UUID.init(uuidString:)) }
+        set { defaults.set(newValue?.uuidString, forKey: "oj.defaultTemplate") }
+    }
+
     /// The chosen first day of the journaling habit ("yyyy-MM-dd"); nil = automatic (`HabitStats.automaticStart`).
     /// A stored value that is not a day reads as nil, and setting one stores nothing.
     var habitStart: String? {

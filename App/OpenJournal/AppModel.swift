@@ -128,6 +128,9 @@ final class AppModel {
     private(set) var photoPositions: PhotoPositions?
     /// The Stats page's numbers, in memory only. Made at unlock; the lock clears it and drops it.
     private(set) var stats: StatsModel?
+    /// The templates for new entries, read from `templates.oj` in the store folder (sealed with the journal key). Made
+    /// and read at unlock; the lock clears it (also for a Settings page that still holds it) and drops it.
+    private(set) var templates: TemplatesModel?
     /// The iPhone's local notifications (a fake in tests).
     @ObservationIgnored let notifications: any NotificationScheduling
     /// The plain day marker that the bedtime check and the widgets read (journal days and the streak, no entry
@@ -377,10 +380,14 @@ final class AppModel {
             guard let store else { return }
             let repository = JournalRepository(store: store, engine: engine, key: key)
             try await repository.load()
+            // The templates are read before the journal shows, so a new entry opened at once starts with the default.
+            let templates = TemplatesModel(directory: storeDirectory, key: key, config: config)
+            await templates.load()
             if let openPause { await openPause() }
             // A lock during the load wins.
             guard lock.state == .unlocked, self.repository == nil else {
                 repository.close()
+                templates.clear()
                 return
             }
             self.repository = repository
@@ -391,6 +398,7 @@ final class AppModel {
             search = SearchModel(repository: repository)
             stats = StatsModel(
                 repository: repository, habitStart: { [weak self] in self?.calendar?.habitStart }, now: currentDate)
+            self.templates = templates
             photoPositions = PhotoPositions(source: media?.endpoint)
             screen = .journal
             observeEntries(of: repository)
@@ -460,6 +468,9 @@ final class AppModel {
         // The stats go too, also from a page that still holds the model.
         stats?.clear()
         stats = nil
+        // The templates and the key in their model go too, also from a Settings page that still holds it.
+        templates?.clear()
+        templates = nil
         // The photo points go too, also from a page that still holds the store.
         photoPositions?.clear()
         photoPositions = nil
@@ -616,14 +627,15 @@ final class AppModel {
 
     // MARK: Editor
 
-    /// Makes the editor's draft (`entry` nil: a new entry, with the picks of Today's photos in `start`) and registers it
-    /// as the open editor. Nil while the journal is locked.
+    /// Makes the editor's draft (`entry` nil: a new entry, with the picks of Today's photos in `start` and the default
+    /// template's body) and registers it as the open editor. Nil while the journal is locked.
     func openEditor(entry: Entry?, start: TodaySelection? = nil, now: Date? = nil) -> EditorDraft? {
         guard let repository, lock.state == .unlocked else { return nil }
         let draft = EditorDraft(
             repository: repository, entry: entry, now: now ?? currentDate(), day: start?.day,
             media: start?.media ?? [],
-            places: start?.places ?? [])
+            places: start?.places ?? [],
+            body: entry == nil ? templates?.defaultTemplate?.body : nil)
         editorOpened(draft)
         return draft
     }
@@ -673,14 +685,15 @@ final class AppModel {
     }
 
     /// What the editor uses: the library, Immich through the media layer, places, the location, Today's photos, the
-    /// "Your day" card, and the mood check-in's write to Apple Health (nil while "Save moods to Apple Health" is off).
+    /// "Your day" card, the mood check-in's write to Apple Health (nil while "Save moods to Apple Health" is off), and
+    /// the templates for the Template menu.
     func editorServices() -> EditorServices {
         EditorServices(
             library: library, immichSearch: media?.endpoint, immichLookup: media?.endpoint, placeNames: placeNames,
             placeSearch: placeSearch, location: location,
             makeTodayPhotos: { [unowned self] day in self.makeTodayPhotosModel(day: day, purpose: .addToEntry) },
             makeYourDay: { [unowned self] day in self.makeYourDay(day: day) },
-            saveMood: makeSaveMood())
+            saveMood: makeSaveMood(), templates: templates)
     }
 
     // MARK: Mood check-in

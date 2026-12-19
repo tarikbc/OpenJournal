@@ -38,10 +38,12 @@ struct LibraryAddResult: Equatable, Sendable {
 /// A new entry starts with its day as its title (`EntryDay.defaultTitle`): it follows the day picker until the user
 /// types another title, and alone it is nothing to keep (Done is off, Cancel closes, nothing saves it).
 ///
-/// The text is the entry's Markdown (`RichMarkdown`). A new entry's text starts as one empty bullet, and text of only
-/// empty bullets is nothing to keep either. The editor writes the text only after an edit by the user, so an opened
-/// entry that is closed without an edit is never saved again. Empty bullets at the end of the text (a list left open)
-/// are not saved.
+/// The text is the entry's Markdown (`RichMarkdown`). A new entry's text starts as its starting body: the default
+/// template's (Topics: one empty bullet), or one empty bullet. Text of only empty bullets is nothing to keep, and
+/// neither is the starting body while it is unchanged. While a new entry is blank, a template from the editor's
+/// Template menu replaces the starting body (`applyTemplate`). The editor writes the text only after an edit by the
+/// user, so an opened entry that is closed without an edit is never saved again. Empty bullets at the end of the text
+/// (a list left open) are not saved.
 ///
 /// The day is a journal day (`EntryDay`), from any past day up to `latestDay`: never a day in the future. Media are
 /// kept in order, and the editor removes and moves them by position: an entry can hold the same link twice (from an
@@ -80,18 +82,24 @@ final class EditorDraft: OpenEditorDraft {
     @ObservationIgnored private let opened: Entry?
     /// Fixed fields of a new entry, made once.
     @ObservationIgnored private let template: Entry
+    /// A new entry's starting body (a template's, or one empty bullet): unchanged, it is nothing to keep. Nil for an
+    /// opened entry.
+    private var startingBody: String?
     @ObservationIgnored private var inFlight: Task<Void, Error>?
     /// Done, waiting for `addingFromLibrary` to reach 0.
     @ObservationIgnored private var addWaiters: [CheckedContinuation<Void, Never>] = []
     /// The start of this editor's drag payloads for the media row: random, so a payload means nothing elsewhere.
     @ObservationIgnored private let dragPrefix = "openjournal-media-\(UUID().uuidString)-"
 
-    /// `entry` nil starts a new entry on `day` (the journal day of `now` when nil or not a day), titled with that day
-    /// (`EntryDay.defaultTitle`), with one empty bullet as its text, and with `media` and `places` (for example the picks
-    /// of Today's photos). An open entry keeps its own day, title, text, media, places and extras.
+    /// `entry` nil starts a new entry on `day` (the journal day of `now` when nil or not a day), titled `title` or
+    /// else with that day (`EntryDay.defaultTitle`), with `body` (the default template's) or else one empty bullet as
+    /// its text, and with `media` and `places` (for example the picks of Today's photos). The starting body alone is
+    /// still blank; a starting title is a title like a typed one. An open entry keeps its own day, title, text, media,
+    /// places and extras (`body` and `title` are not used).
     init(
         repository: JournalRepository, entry: Entry?, now: Date = Date(), day: String? = nil,
-        media: [MediaRef] = [], places: [Place] = [], locale: Locale = .current
+        media: [MediaRef] = [], places: [Place] = [], locale: Locale = .current, body: String? = nil,
+        title: String? = nil
     ) {
         self.repository = repository
         self.locale = locale
@@ -103,8 +111,11 @@ final class EditorDraft: OpenEditorDraft {
             createdAt: now, updatedAt: now, body: "")
         self.day = EntryDay.date(from: template.day) ?? now
         latestDay = max(EntryDay.journalDay(for: now), template.day)
-        title = entry.map { $0.title ?? "" } ?? EntryDay.defaultTitle(for: template.day, locale: locale) ?? ""
-        text = entry?.body ?? RichMarkdown.emptyBullet
+        self.title =
+            entry.map { $0.title ?? "" } ?? title ?? EntryDay.defaultTitle(for: template.day, locale: locale) ?? ""
+        let starting = entry == nil ? body ?? RichMarkdown.emptyBullet : nil
+        startingBody = starting
+        text = entry?.body ?? starting ?? RichMarkdown.emptyBullet
         self.media = entry?.media ?? []
         self.places = entry?.places ?? []
         extras = entry?.extras ?? []
@@ -330,6 +341,20 @@ final class EditorDraft: OpenEditorDraft {
 
     private static let moodKind = "mood"
 
+    // MARK: Templates
+
+    /// The editor's Template menu shows: the entry is new and blank (`isBlank`).
+    var canApplyTemplate: Bool { opened == nil && isBlank }
+
+    /// The Template menu's choice: `template`'s body becomes the text and the starting body (so it alone is still
+    /// nothing to keep). The title keeps the day's default. Only while `canApplyTemplate`; else nothing changes. The
+    /// editor reloads its text view from `text`.
+    func applyTemplate(_ template: JournalTemplate) {
+        guard canApplyTemplate else { return }
+        startingBody = template.body
+        text = template.body
+    }
+
     // MARK: Saving
 
     private var normalizedTitle: String? {
@@ -337,10 +362,16 @@ final class EditorDraft: OpenEditorDraft {
         return trimmed.isEmpty ? nil : trimmed
     }
 
-    /// Nothing the user wrote or added: a title that is still the day's default and empty bullets do not count.
+    /// Nothing the user wrote or added: a title that is still the day's default, empty bullets and an unchanged
+    /// starting body do not count.
     private var isBlank: Bool {
-        RichMarkdown.isBlank(text) && media.isEmpty && places.isEmpty && extras.isEmpty
+        isTextBlank && media.isEmpty && places.isEmpty && extras.isEmpty
             && EntryDay.isDefaultTitle(title, of: EntryDay.string(from: day), locale: locale)
+    }
+
+    /// The text holds nothing written: only empty bullets, or a new entry's starting body as it was.
+    var isTextBlank: Bool {
+        RichMarkdown.isBlank(text) || text == startingBody
     }
 
     /// Done is allowed: there is text, a typed title, a photo, a place or an extra (or photos are being added), and no

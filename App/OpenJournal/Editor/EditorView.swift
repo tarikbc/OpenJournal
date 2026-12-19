@@ -23,6 +23,8 @@ struct EditorServices {
     /// Writes a mood check-in for a journal day to Apple Health (check-in, "yyyy-MM-dd"); nil while Settings › Your
     /// day › "Save moods to Apple Health" is off.
     var saveMood: ((MoodCheckIn, String) async -> Void)?
+    /// The templates of the Template menu (the open journal's; the lock empties it). Nil or empty: no menu.
+    var templates: TemplatesModel?
 
     /// Done: saves the draft (`EditorDraft.finish`). Once it is saved, the mood sheet's check-in of this editor
     /// (`moodToWrite`) goes to Apple Health when the user allows it, once. Only Done writes: the saves when the app
@@ -43,7 +45,8 @@ struct EditorServices {
 /// The editor (screen 3): Cancel, the journal day, Done; the photos and videos in a row (tap to view, drag or the
 /// context menu to reorder, remove); the title; the places; the "Your day" card (`YourDayCard`); the text as rich text
 /// (bullets, bold and italic, stored as Markdown: `RichTextController`); the note "Encrypted on this iPhone"; and a
-/// floating glass toolbar: Today's photos, the photo library, Place, Mood (`MoodSheet`), and Text style.
+/// floating glass toolbar: Today's photos, the photo library, Place, Mood (`MoodSheet`), Text style, and Template (only
+/// while the entry is new and blank: `EditorDraft.canApplyTemplate`).
 ///
 /// It edits a draft that the app made and registered (`AppModel.openEditor`). The app saves that draft when it leaves
 /// the foreground and before the device lock, and unregisters it when the editor's sheet is dismissed, never when a
@@ -526,6 +529,7 @@ struct EditorView: View {
                 .menuOrder(.fixed)
                 .accessibilityLabel("Text style")
                 .accessibilityIdentifier("editorTextStyleButton")
+                templateMenu
             }
             .buttonStyle(.plain)
             .foregroundStyle(.primary)
@@ -546,6 +550,25 @@ struct EditorView: View {
         .accessibilityLabel("Mood")
         .accessibilityValue(mood?.extra.text ?? "")
         .accessibilityIdentifier("editorMoodButton")
+    }
+
+    // MARK: Template
+
+    /// The templates by name, while the entry is new and blank: a choice replaces the starting text (the title stays
+    /// the day's). Typed text, a typed title, a photo, a place or an extra hides it.
+    @ViewBuilder private var templateMenu: some View {
+        if draft.canApplyTemplate, let templates = services.templates?.templates, !templates.isEmpty {
+            Menu {
+                ForEach(templates) { template in
+                    Button(template.name) { draft.applyTemplate(template) }
+                }
+            } label: {
+                ToolIcon(systemImage: "doc.text")
+            }
+            .menuOrder(.fixed)
+            .accessibilityLabel("Template")
+            .accessibilityIdentifier("editorTemplateButton")
+        }
     }
 
     // MARK: Text style
@@ -600,10 +623,10 @@ struct EditorView: View {
         return "They could not be read on this iPhone. Try again."
     }
 
-    /// A new entry opens ready for the first topic: the cursor after its empty bullet, the keyboard up. An entry that
-    /// is opened to read or edit does not take the focus.
+    /// A new entry opens ready for the first topic: the cursor at the end of its starting text (after Topics' empty
+    /// bullet), the keyboard up. An entry that is opened to read or edit does not take the focus.
     private func focusNewEntry() async {
-        guard isNew, !focusedOnOpen, RichMarkdown.isBlank(draft.text) else { return }
+        guard isNew, !focusedOnOpen, draft.isTextBlank else { return }
         focusedOnOpen = true
         await editor.focusWhenShown()
     }
