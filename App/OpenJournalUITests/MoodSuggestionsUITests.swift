@@ -146,7 +146,9 @@ final class MoodSuggestionsUITests: XCTestCase {
         waitForSummary(app, "3 saved · 4 to check · 1 skipped")
     }
 
-    /// A slow model: the page shows the progress and Stop; Stop ends the run at once and shows what it did so far.
+    /// A slow model: the page shows the progress and Stop; Stop ends the run at once and shows what it did so far and
+    /// what it did not read. Start then goes on with the entries not read, and the run ends with the same result as a
+    /// run with no Stop.
     @MainActor
     func testStopARun() {
         let app = launch("-uitest-mood-ai-slow")
@@ -161,9 +163,19 @@ final class MoodSuggestionsUITests: XCTestCase {
         stop.tap()
         let summary = app.staticTexts["suggestMoodsSummary"]
         XCTAssertTrue(summary.waitForExistence(timeout: 5))
-        XCTAssertNotNil(summary.label.range(of: #"^\d saved · \d to check · 0 skipped$"#, options: .regularExpression))
+        XCTAssertNotNil(
+            summary.label.range(of: #"^Stopped · \d saved · \d to check · [1-8] not read$"#, options: .regularExpression),
+            summary.label)
         XCTAssertFalse(progress.exists)
-        XCTAssertTrue(app.buttons["suggestMoodsStart"].exists)
+
+        let start = app.buttons["suggestMoodsStart"]
+        XCTAssertTrue(start.exists)
+        start.tap()
+        XCTAssertTrue(progress.waitForExistence(timeout: 5))
+        XCTAssertTrue(progress.label.hasSuffix(" of 8…"), progress.label)
+        let ended = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "label == %@", "1 saved · 7 to check · 0 skipped"), object: summary)
+        XCTAssertEqual(XCTWaiter().wait(for: [ended], timeout: 30), .completed, summary.label)
     }
 
     /// While writing, on an empty journal with the slow fake model (each answer after 3 seconds). The mood sheet of an

@@ -324,7 +324,7 @@ struct MoodSuggestionRunTests {
         await held.arrived.wait()
         let task = run.runTask
         run.cancel()
-        #expect(run.state == .finished(saved: 0, review: 0, skipped: 0))
+        #expect(run.state == .stopped(saved: 0, review: 0, left: 2))
         #expect(awake.calls == [true, false])
         #expect(run.runTask == nil)
 
@@ -333,8 +333,73 @@ struct MoodSuggestionRunTests {
         #expect(inferrer.texts.count == 1)
         #expect(stored(saved[0].id, in: journal) == saved[0])
         #expect(run.review.isEmpty)
-        #expect(run.state == .finished(saved: 0, review: 0, skipped: 0))
+        #expect(run.state == .stopped(saved: 0, review: 0, left: 2))
         #expect(awake.calls == [true, false])
+    }
+
+    /// Start after Stop goes on: the review list and the counts stay, and the model reads only the entries not read
+    /// yet (the one it was reading at Stop again). Start after a run that ended is a new run: the counts start again and
+    /// every entry with no mood is read again.
+    @Test func startAfterStopContinues() async throws {
+        let reading = entry(
+            "2026-12-15", title: "Reading", body: "A quiet evening at home with a novel by the window until late.")
+        var first = tired
+        first.day = "2026-12-18"
+        var second = gym
+        second.day = "2026-12-17"
+        let (journal, saved) = try await journal([first, second, calm, reading])
+        defer { journal.cleanUp() }
+        let inferrer = TestInferrer()
+        let run = make(journal, inferrer: inferrer)
+        let held = inferrer.hold("river")
+        run.start()
+        await held.arrived.wait()
+        // Stop after 2 entries: tired is to check, gym is saved, the walk by the river is not read.
+        run.cancel()
+        #expect(run.state == .stopped(saved: 1, review: 1, left: 2))
+        held.release.open()
+        let row = try #require(run.review.first)
+        #expect(row.id == saved[0].id)
+
+        run.start()
+        #expect(run.state == .running(done: 2, total: 4))
+        await run.runTask?.value
+        #expect(inferrer.texts.count == 5)
+        #expect(inferrer.texts.suffix(2).map { $0.prefix(6) } == ["A slow", "Readin"])
+        #expect(run.review.map(\.id) == [saved[0].id, saved[2].id, saved[3].id])
+        #expect(run.review.first?.shown == row.shown)
+        #expect(run.state == .finished(saved: 1, review: 3, skipped: 0))
+        #expect(stored(saved[1].id, in: journal)?.extras == [Self.happy.extra])
+
+        // A run that ended: Start is a new run over the entries with no mood.
+        run.start()
+        await run.runTask?.value
+        #expect(inferrer.texts.count == 8)
+        #expect(run.review.map(\.id) == [saved[0].id, saved[2].id, saved[3].id])
+        #expect(run.state == .finished(saved: 0, review: 3, skipped: 0))
+    }
+
+    /// A Skip while stopped: Start goes on, and the skipped entry is not read again.
+    @Test func skipWhileStoppedIsNotReadAgain() async throws {
+        let (journal, saved) = try await journal([gym, tired, calm])
+        defer { journal.cleanUp() }
+        let inferrer = TestInferrer()
+        let run = make(journal, inferrer: inferrer)
+        let held = inferrer.hold("river")
+        run.start()
+        await held.arrived.wait()
+        run.cancel()
+        held.release.open()
+        #expect(run.state == .stopped(saved: 1, review: 1, left: 1))
+        run.skip(try #require(run.review.first))
+        #expect(run.state == .stopped(saved: 1, review: 0, left: 1))
+
+        run.start()
+        await run.runTask?.value
+        #expect(inferrer.texts.count == 4)
+        #expect(inferrer.texts.last?.hasPrefix("A slow walk") == true)
+        #expect(run.review.map(\.id) == [saved[2].id])
+        #expect(run.state == .finished(saved: 1, review: 1, skipped: 1))
     }
 
     /// The screen stays awake only while a run is active: on at Start; off at the end, at Stop and at the lock. With
@@ -427,7 +492,7 @@ struct MoodSuggestionRunTests {
 
         let calls = awake.calls
         run.start()
-        #expect(run.state == .finished(saved: 0, review: 0, skipped: 0))
+        #expect(run.state == .nothingToRead)
         #expect(awake.calls == calls)
         #expect(inferrer.texts.count == 4)
     }
@@ -566,6 +631,10 @@ struct MoodSuggestionRunTests {
         )
         #expect(MoodSuggestionsCopy.reading(done: 3, total: 10) == "Reading 3 of 10…")
         #expect(MoodSuggestionsCopy.summary(saved: 4, review: 2, skipped: 1) == "4 saved · 2 to check · 1 skipped")
+        #expect(
+            MoodSuggestionsCopy.stoppedSummary(saved: 2, review: 1, left: 5)
+                == "Stopped · 2 saved · 1 to check · 5 not read")
+        #expect(MoodSuggestionsCopy.nothingToRead == "Every entry has a mood.")
         #expect(MoodSuggestionsCopy.changedSince == "Changed since. Skipped.")
     }
 

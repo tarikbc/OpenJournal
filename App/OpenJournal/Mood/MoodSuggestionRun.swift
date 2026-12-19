@@ -5,15 +5,19 @@ import OpenJournalCore
 /// "Suggest moods" (Stats › Moods and Settings › Journal): a mood for each past entry that has none, from Apple's
 /// on-device model (`MoodInferring`), one entry at a time.
 ///
-/// A run reads the shown entries once, at `start()`: the candidates are the entries with no mood, not conflict copies,
-/// with text worth reading, newest journal day first (`MoodBackfill.candidates`). For each one: an entry open in the
-/// editor is skipped; the model reads its text (`MoodSuggestionText`); a sure answer (high confidence) is saved at once,
-/// the others go to the review list (Accept, Change, Skip). Every save is `JournalRepository.replace(_:with:)` over the
+/// A run reads the shown entries at `start()`: the candidates are the entries with no mood, not conflict copies, with
+/// text worth reading, newest journal day first (`MoodBackfill.candidates`). For each one: an entry open in the editor
+/// is skipped; the model reads its text (`MoodSuggestionText`); a sure answer (high confidence) is saved at once, the
+/// others go to the review list (Accept, Change, Skip). Every save is `JournalRepository.replace(_:with:)` over the
 /// entry as listed, with the mood extra and nothing else added: an entry changed since the list (here or on another
 /// device), deleted, unreadable or open in the editor is skipped, never overwritten. A model error (guardrail, language,
 /// context window, any other) skips its entry and the run goes on; the error is never kept, logged or shown, because it
 /// can hold the entry's text. The progress counts every candidate. After every wait the run checks that it is still the
 /// current one (a Stop, the lock or a new Start ends it): nothing more is asked, listed or saved after that.
+///
+/// Stop keeps the run: the review list, the counts and the ids of the entries it is done with (`done`: read, listed or
+/// skipped). Start after Stop goes on with the candidates not in `done`; Start after a run that ended is a new run. The
+/// candidates still to read (`queue`) go at Stop, at the end and at the lock.
 ///
 /// While a run is active the screen does not lock by itself (`keepAwake`), so the journal stays open; that ends with the
 /// run, at Stop and at the lock. The review list, the counts and every answer live in memory only: nothing here writes
@@ -26,11 +30,16 @@ final class MoodSuggestionRun {
         case idle
         /// Apple Intelligence cannot run now: how to make it possible (`MoodInferenceAvailability.message`).
         case unavailable(String)
-        /// `done` of `total` candidates read.
+        /// `done` of `total` candidates read (after Stop, Start goes on and counts the ones read before).
         case running(done: Int, total: Int)
-        /// The run ended or was stopped: entries saved, rows to check, entries skipped. The counts follow the review
-        /// list's Accept, Change and Skip.
+        /// Stop: entries saved, rows to check, candidates not read yet. Start goes on with those. The counts follow the
+        /// review list's Accept, Change and Skip.
+        case stopped(saved: Int, review: Int, left: Int)
+        /// The run ended: entries saved, rows to check, entries skipped. The counts follow the review list's Accept,
+        /// Change and Skip.
         case finished(saved: Int, review: Int, skipped: Int)
+        /// A new run found no candidate: every entry with text worth reading has a mood.
+        case nothingToRead
     }
 
     /// A suggestion to check: the entry as listed (its saves build on exactly this), its day and title for the row,
@@ -65,11 +74,19 @@ final class MoodSuggestionRun {
     @ObservationIgnored private(set) var runTask: Task<Void, Never>?
     /// Bumped by each Start, Stop and `clear()`: only the run of the current generation asks, lists or saves.
     @ObservationIgnored private var generation = 0
-    /// Bumped by each Start and `clear()`: the counts and the review list belong to one run.
+    /// Bumped by each new run (not by a Start that goes on after Stop) and `clear()`: the counts, `done` and the review
+    /// list belong to one run.
     @ObservationIgnored private var listGeneration = 0
     @ObservationIgnored private var isAwake = false
     @ObservationIgnored private var savedCount = 0
     @ObservationIgnored private var skippedCount = 0
+    /// The ids of the candidates this run is done with: read (saved, listed, skipped after the answer) or skipped before
+    /// the model. A Start after Stop leaves them out; the user's Skip is one of them (it was listed).
+    @ObservationIgnored private var done: Set<UUID> = []
+    /// All the candidates of this run, the ones done before a Stop included.
+    @ObservationIgnored private var total = 0
+    /// The candidates still to read, while the run is active: emptied at Stop, at the end and at the lock.
+    @ObservationIgnored private var queue: [Entry] = []
     /// Rows with a save running: a second tap does nothing.
     @ObservationIgnored private var saving: Set<UUID> = []
 
@@ -102,13 +119,14 @@ final class MoodSuggestionRun {
         switch state {
         case .idle, .unavailable:
             state = inferrer.availability().message.map { .unavailable($0) } ?? .idle
-        case .running, .finished:
+        case .running, .stopped, .finished, .nothingToRead:
             break
         }
     }
 
-    /// Starts a run over the entries as they are now; a new review list replaces the old one. With Apple Intelligence
-    /// unavailable it only says how to turn it on. Nothing while a run is active, and nothing after `clear()`.
+    /// After Stop: goes on with the candidates not done yet, with the same review list and counts. Otherwise a new run
+    /// over the entries as they are now: a new review list replaces the old one. With Apple Intelligence unavailable it
+    /// only says how to turn it on. Nothing while a run is active, and nothing after `clear()`.
     func start() {
         guard let repository, !repository.isClosed, !isRunning else { return }
         if let message = inferrer.availability().message {
@@ -116,33 +134,42 @@ final class MoodSuggestionRun {
             return
         }
         generation += 1
-        listGeneration += 1
-        review = []
-        changedSince = []
-        saving = []
-        savedCount = 0
-        skippedCount = 0
+        let goesOn = if case .stopped = state { true } else { false }
+        if !goesOn {
+            listGeneration += 1
+            review = []
+            changedSince = []
+            saving = []
+            savedCount = 0
+            skippedCount = 0
+            done = []
+        }
         let candidates = MoodBackfill.candidates(repository.entries, hasDefaultTitle: hasDefaultTitle)
+            .filter { !done.contains($0.id) }
         guard !candidates.isEmpty else {
-            showResult()
+            if goesOn { showFinished() } else { state = .nothingToRead }
             return
         }
-        state = .running(done: 0, total: candidates.count)
+        total = done.count + candidates.count
+        queue = candidates
+        state = .running(done: done.count, total: total)
         setAwake(true)
         let mine = generation
         runTask = Task { [weak self] in
-            await self?.run(candidates, in: repository, generation: mine)
+            await self?.run(in: repository, generation: mine)
         }
     }
 
-    /// Stop: the run ends at once and its result so far shows. The answer the model is working on is dropped.
+    /// Stop: the run ends at once and its result so far shows; Start goes on from there. The answer the model is
+    /// working on is dropped, and its entry counts as not read.
     func cancel() {
         guard isRunning else { return }
         generation += 1
         runTask?.cancel()
         runTask = nil
+        queue = []
         setAwake(false)
-        showResult()
+        showStopped()
     }
 
     /// Accept: the suggestion is saved over the entry as listed.
@@ -176,31 +203,39 @@ final class MoodSuggestionRun {
         saving = []
         savedCount = 0
         skippedCount = 0
+        done = []
+        total = 0
+        queue = []
         state = .idle
         setAwake(false)
     }
 
     // MARK: The run
 
-    private func run(_ candidates: [Entry], in repository: JournalRepository, generation mine: Int) async {
+    /// Reads `queue` one entry at a time while this run is the current one.
+    private func run(in repository: JournalRepository, generation mine: Int) async {
         var savedAny = false
-        for (index, entry) in candidates.enumerated() {
-            guard isCurrent(mine) else { return }
+        while isCurrent(mine), !queue.isEmpty {
+            let entry = queue.removeFirst()
             if await suggest(for: entry, in: repository, generation: mine) { savedAny = true }
             guard isCurrent(mine) else { return }
-            state = .running(done: index + 1, total: candidates.count)
+            state = .running(done: done.count, total: total)
         }
+        guard isCurrent(mine) else { return }
         runTask = nil
+        queue = []
         setAwake(false)
-        showResult()
+        showFinished()
         if savedAny { saved() }
     }
 
-    /// One candidate: skipped, listed, or saved (true).
+    /// One candidate: skipped, listed, or saved (true). It is done (`done`) once skipped or answered; an answer that
+    /// comes after Stop is dropped, and the entry stays not read.
     private func suggest(for entry: Entry, in repository: JournalRepository, generation mine: Int) async -> Bool {
         // An entry open in the editor is left alone: a save here would make the editor's next save a copy.
         guard !isOpenInEditor(entry.id), let text = MoodSuggestionText.text(of: entry, hasDefaultTitle: hasDefaultTitle)
         else {
+            done.insert(entry.id)
             skippedCount += 1
             return false
         }
@@ -209,10 +244,14 @@ final class MoodSuggestionRun {
             suggestion = try await inferrer.suggest(for: text)
         } catch {
             // The error itself is dropped: it can hold the entry's text.
-            if isCurrent(mine) { skippedCount += 1 }
+            if isCurrent(mine) {
+                done.insert(entry.id)
+                skippedCount += 1
+            }
             return false
         }
         guard isCurrent(mine) else { return false }
+        done.insert(entry.id)
         if MoodBackfill.needsReview(suggestion) {
             review.append(
                 ReviewItem(
@@ -303,13 +342,21 @@ final class MoodSuggestionRun {
         return title
     }
 
-    private func showResult() {
+    private func showFinished() {
         state = .finished(saved: savedCount, review: review.count - changedSince.count, skipped: skippedCount)
     }
 
-    /// A finished run's counts follow the review list.
+    private func showStopped() {
+        state = .stopped(saved: savedCount, review: review.count - changedSince.count, left: max(total - done.count, 0))
+    }
+
+    /// A stopped or finished run's counts follow the review list.
     private func updateResult() {
-        if case .finished = state { showResult() }
+        switch state {
+        case .stopped: showStopped()
+        case .finished: showFinished()
+        case .idle, .unavailable, .running, .nothingToRead: break
+        }
     }
 
     private func setAwake(_ on: Bool) {
@@ -342,4 +389,12 @@ enum MoodSuggestionsCopy {
     static func summary(saved: Int, review: Int, skipped: Int) -> String {
         "\(saved) saved · \(review) to check · \(skipped) skipped"
     }
+
+    /// After Stop: "Stopped · 2 saved · 1 to check · 5 not read".
+    static func stoppedSummary(saved: Int, review: Int, left: Int) -> String {
+        "Stopped · \(saved) saved · \(review) to check · \(left) not read"
+    }
+
+    /// A new run with no entry to read.
+    static let nothingToRead = "Every entry has a mood."
 }
