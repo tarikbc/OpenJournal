@@ -7,7 +7,8 @@ import OpenJournalCore
 ///
 /// The launch argument "-uitest-mood-ai" selects it; "-uitest-mood-ai-off" selects it with Apple Intelligence off
 /// (`.notEnabled`), and then it suggests nothing; "-uitest-mood-ai-slow" selects it with each answer after a second
-/// (to see a "Suggest moods" run in progress).
+/// (to see a "Suggest moods" run in progress), or after the number of seconds that follows it ("-uitest-mood-ai-slow 3",
+/// to see the mood sheet's "Suggesting a mood…").
 struct FakeMoodInferrer: MoodInferring {
     static let launchArgument = "-uitest-mood-ai"
     static let offArgument = "-uitest-mood-ai-off"
@@ -23,7 +24,10 @@ struct FakeMoodInferrer: MoodInferring {
     /// The fake for the launch arguments; nil without them (the real model).
     static func from(arguments: [String]) -> FakeMoodInferrer? {
         if arguments.contains(offArgument) { return FakeMoodInferrer(state: .notEnabled) }
-        if arguments.contains(slowArgument) { return FakeMoodInferrer(state: .available, delay: .seconds(1)) }
+        if let index = arguments.firstIndex(of: slowArgument) {
+            let seconds = arguments.indices.contains(index + 1) ? Double(arguments[index + 1]) : nil
+            return FakeMoodInferrer(state: .available, delay: .seconds(seconds ?? 1))
+        }
         if arguments.contains(launchArgument) { return FakeMoodInferrer(state: .available) }
         return nil
     }

@@ -6,7 +6,9 @@ import OpenJournalCore
 /// in the order picked. A new check-in starts at Neutral with nothing picked; an entry's mood (`EditorDraft.mood`)
 /// opens with its words picked, and its words that are not Apple's (an import's) are kept as text after them. A new
 /// check-in can be saved as it opens (Neutral with no words); for an entry's mood Save is on only after a change
-/// (`hasChanges`), so opening the sheet never changes the entry. Nothing here is stored or logged.
+/// (`hasChanges`), so opening the sheet never changes the entry. A new check-in can open with a suggestion from Apple's
+/// on-device model (`suggestion`): the sheet says "Suggesting a mood…" until the answer comes, then picks it; with no
+/// answer (an error, Apple Intelligence off) it stays as it is, with no message. Nothing here is stored or logged.
 @MainActor @Observable
 final class MoodSheetModel: Identifiable {
     var valence: MoodValence
@@ -22,8 +24,14 @@ final class MoodSheetModel: Identifiable {
     @ObservationIgnored private let start: MoodCheckIn
     /// The entry already has a mood: the sheet offers "Remove mood".
     let hasMood: Bool
+    /// The model reads the entry: the sheet says "Suggesting a mood…" (`MoodSuggestionsCopy.suggesting`).
+    private(set) var isSuggesting: Bool
+    /// Asks the model once (`suggest()`); nil after that, and for an entry's own mood.
+    @ObservationIgnored private var suggestion: (@Sendable () async -> MoodSuggestion?)?
 
-    init(current: MoodCheckIn?) {
+    /// `suggestion`: asks Apple's on-device model for the entry's mood (nil for no answer). Only a new check-in (no
+    /// `current`) asks.
+    init(current: MoodCheckIn?, suggestion: (@Sendable () async -> MoodSuggestion?)? = nil) {
         let start = current ?? MoodCheckIn(valence: .neutral)
         self.start = start
         hasMood = current != nil
@@ -32,6 +40,24 @@ final class MoodSheetModel: Identifiable {
         associations = start.associations
         otherLabels = start.otherLabels
         otherAssociations = start.otherAssociations
+        self.suggestion = current == nil ? suggestion : nil
+        isSuggesting = current == nil && suggestion != nil
+    }
+
+    /// The sheet shows: asks the model once and picks its mood (`preselect`), unless the user picked something
+    /// meanwhile. No answer leaves the sheet as it is; the answer is not kept anywhere else.
+    func suggest() async {
+        guard let suggestion else { return }
+        self.suggestion = nil
+        let answer = await suggestion()
+        isSuggesting = false
+        guard let answer, isUntouched else { return }
+        preselect(answer.checkIn)
+    }
+
+    /// Nothing picked yet: the slider where it opened and no words.
+    private var isUntouched: Bool {
+        valence == start.valence && labels.isEmpty && associations.isEmpty
     }
 
     /// Picks a suggested mood (its valence, words and impacts) in a new check-in, as if the user had picked it; the user

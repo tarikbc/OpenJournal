@@ -7,7 +7,8 @@ import SwiftUI
 /// Settings opens Settings (screen 8) as a sheet. A journal day asked for elsewhere (`AppModel.habitRoute`: a calendar
 /// tap on an empty day, a day to fill) opens here when no sheet is up: Today's photos on that day, then the editor. The
 /// search field sits next to "+" in the bottom bar; while the search is open, its results (screen 7) take the place of
-/// the cards.
+/// the cards. After the editor's Done saved an entry with no mood, the Done line (`MoodDoneLine`) can offer Apple's
+/// on-device model's mood for it at the bottom of the timeline, above "+".
 ///
 /// The timeline is lazy: only the cards on screen are drawn, with thumbnails. Entries come decrypted from the
 /// repository; nothing here decrypts or logs them.
@@ -236,6 +237,18 @@ struct JournalListView: View {
         }
         .refreshable { await model.refresh() }
         .accessibilityIdentifier("timeline")
+        // The Done line: after the editor closes, the model's mood for the entry it saved.
+        .overlay(alignment: .bottom) {
+            if let offer = model.moodDoneLine {
+                MoodDoneLine(
+                    offer: offer, add: { Task { await model.addDoneMood() } }, dismiss: { model.dismissDoneMood() }
+                )
+                .padding(.horizontal, 16)
+                .padding(.bottom, 12)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .animation(.snappy, value: model.moodDoneLine?.id)
         .safeAreaInset(edge: .top, spacing: 0) { accessibleHeader }
     }
 

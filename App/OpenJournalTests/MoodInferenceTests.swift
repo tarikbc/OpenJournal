@@ -116,5 +116,10 @@ struct MoodInferenceTests {
         let off = try #require(FakeMoodInferrer.from(arguments: ["app", "-uitest-mood-ai-off"]))
         #expect(off.availability() == .notEnabled)
         await #expect(throws: (any Error).self) { try await off.suggest(for: "Went to the gym") }
+
+        // "-uitest-mood-ai-slow": each answer after a second, or after the seconds that follow it.
+        #expect(FakeMoodInferrer.from(arguments: ["app", "-uitest-mood-ai-slow"])?.delay == .seconds(1))
+        #expect(FakeMoodInferrer.from(arguments: ["app", "-uitest-mood-ai-slow", "-uitest-memory"])?.delay == .seconds(1))
+        #expect(FakeMoodInferrer.from(arguments: ["app", "-uitest-mood-ai-slow", "3"])?.delay == .seconds(3))
     }
 }

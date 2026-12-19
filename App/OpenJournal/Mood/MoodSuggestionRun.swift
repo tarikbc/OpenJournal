@@ -319,12 +319,19 @@ final class MoodSuggestionRun {
     }
 }
 
-/// The words of the "Suggest moods" page.
+/// The words of the "Suggest moods" page, the mood sheet's suggestion and the Done line.
 enum MoodSuggestionsCopy {
     static let title = "Suggest moods"
     static let intro =
         "OpenJournal reads entries with no mood on this iPhone and suggests one. Sure ones are saved; you check the others. Nothing leaves this iPhone."
     static let changedSince = "Changed since. Skipped."
+    /// The mood sheet while the model reads the entry.
+    static let suggesting = "Suggesting a mood…"
+
+    /// The Done line: "Add mood: Happy · Fitness?".
+    static func addMood(_ checkIn: MoodCheckIn) -> String {
+        "Add mood: \(checkIn.extra.text)?"
+    }
 
     /// "Reading 3 of 10…".
     static func reading(done: Int, total: Int) -> String {

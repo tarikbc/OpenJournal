@@ -90,6 +90,7 @@
 		6BDC574367A543DCD8EF7ECE /* SearchModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = FDFAA1BB31DAB45A12F3300F /* SearchModel.swift */; };
 		6CD1311F36BA41F51C81DC67 /* MoodSheetModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C44CDEFDFED76DAA07FB7E6 /* MoodSheetModel.swift */; };
 		6EAEE79520CB6287BF7286DA /* ActivityView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 881E330DA147CAE9EA99F11A /* ActivityView.swift */; };
+		7003B6C457E21064EA86FD45 /* MoodLiveSuggestionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 258BE04E26A259344615D92B /* MoodLiveSuggestionTests.swift */; };
 		702F4566A811E2AD4FB26E51 /* WeekReviewCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = D43DA1129E299ED1D0F8789E /* WeekReviewCard.swift */; };
 		73F4D613EB887AAE809DB370 /* MoodUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FCB9B4223933FE03B18F90BB /* MoodUITests.swift */; };
 		7569974A907925A6308C251A /* DemoPairing.swift in Sources */ = {isa = PBXBuildFile; fileRef = EDEDCA9115B1E4B508EA90EC /* DemoPairing.swift */; };
@@ -194,6 +195,7 @@
 		FAE7E4F0B542A06C0A4E6A74 /* RichText.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9B75CDEF7212179AD6BD1BCE /* RichText.swift */; };
 		FDAD27789FD77784C0857EED /* BackgroundTime.swift in Sources */ = {isa = PBXBuildFile; fileRef = B78CA037F089ADCC32D7F664 /* BackgroundTime.swift */; };
 		FE8D7C519AF5F3C5A7978F38 /* TemplatesModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E9AF6470FCF8D5C27A9085EC /* TemplatesModelTests.swift */; };
+		FFE20A794A50C6BEA989787F /* MoodDoneLine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 69B3E138E4DB8288D42D9020 /* MoodDoneLine.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -266,6 +268,7 @@
 		235E4B0BC747252FCC8E2BB9 /* StatsSections.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatsSections.swift; sourceTree = "<group>"; };
 		238AD3F805DB2BBE2FD02CAD /* SettingsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsTests.swift; sourceTree = "<group>"; };
 		242A1996FF1769ABF95A496A /* ImmichMedia.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImmichMedia.swift; sourceTree = "<group>"; };
+		258BE04E26A259344615D92B /* MoodLiveSuggestionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MoodLiveSuggestionTests.swift; sourceTree = "<group>"; };
 		259BB5BED3E24785CA6FB1CA /* DemoKeyring.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DemoKeyring.swift; sourceTree = "<group>"; };
 		25CAE90CF180356D009177C6 /* MarkdownTextTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarkdownTextTests.swift; sourceTree = "<group>"; };
 		26539882323996BFC4CA90A7 /* EntryDay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EntryDay.swift; sourceTree = "<group>"; };
@@ -314,6 +317,7 @@
 		637587EA8C55E7D9B0713CAC /* AppLockTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppLockTests.swift; sourceTree = "<group>"; };
 		63C7BDB9D8521D98D62BC93E /* WeekReviewUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WeekReviewUITests.swift; sourceTree = "<group>"; };
 		64CB7F267F5EC9CF49491A87 /* TemplateEditorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TemplateEditorView.swift; sourceTree = "<group>"; };
+		69B3E138E4DB8288D42D9020 /* MoodDoneLine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MoodDoneLine.swift; sourceTree = "<group>"; };
 		6B2C5DD851D8E6E1C4DED2DD /* YourDayCardTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = YourDayCardTests.swift; sourceTree = "<group>"; };
 		6BED026C3DEE6A6FEE75FC43 /* OpenJournalTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = OpenJournalTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		6DF4D6B81DFB95F11E71C1FB /* DemoYourDay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DemoYourDay.swift; sourceTree = "<group>"; };
@@ -707,6 +711,7 @@
 				A6534FF51FA8C12B84366D75 /* MediaTestSupport.swift */,
 				B6351F4CB318380D8EE3B95A /* MoodHealthTests.swift */,
 				A67EA54A8F8AF652912B1CDF /* MoodInferenceTests.swift */,
+				258BE04E26A259344615D92B /* MoodLiveSuggestionTests.swift */,
 				DD8B880E84CD7D3B68F135D1 /* MoodSheetModelTests.swift */,
 				E8C9047F7498082498A44304 /* MoodSuggestionRunTests.swift */,
 				615C3F341983BFBD1ADD9A06 /* NetworkMonitorTests.swift */,
@@ -833,6 +838,7 @@
 		DFBBDD14E7319079B7ED237E /* Mood */ = {
 			isa = PBXGroup;
 			children = (
+				69B3E138E4DB8288D42D9020 /* MoodDoneLine.swift */,
 				815A2D71B45C152700A612E5 /* MoodInference.swift */,
 				DB47521FCA6A95E3E2901C44 /* MoodSheet.swift */,
 				5C44CDEFDFED76DAA07FB7E6 /* MoodSheetModel.swift */,
@@ -1104,6 +1110,7 @@
 				78B82ED04E3A4DAFB6778E48 /* MarkdownText.swift in Sources */,
 				0EBB64075F8E13714AC786BF /* MediaImageView.swift in Sources */,
 				00AEF068D91ED2D0E50727B7 /* MediaViewer.swift in Sources */,
+				FFE20A794A50C6BEA989787F /* MoodDoneLine.swift in Sources */,
 				BBAD4AA0726C0F95CA45C1BC /* MoodInference.swift in Sources */,
 				643FC821CD6FAA2129251E5E /* MoodSheet.swift in Sources */,
 				6CD1311F36BA41F51C81DC67 /* MoodSheetModel.swift in Sources */,
@@ -1211,6 +1218,7 @@
 				B148AE0E2708C462B2B2EFD2 /* MediaTestSupport.swift in Sources */,
 				6068B8192830E14E440C0AFD /* MoodHealthTests.swift in Sources */,
 				32CC431A41BDB1445FE194D0 /* MoodInferenceTests.swift in Sources */,
+				7003B6C457E21064EA86FD45 /* MoodLiveSuggestionTests.swift in Sources */,
 				1F6BB13AC515D1241217B1A5 /* MoodSheetModelTests.swift in Sources */,
 				77F1C900A98BFF2109010D4E /* MoodSuggestionRunTests.swift in Sources */,
 				32FE2FA2E22D387D92CB72D3 /* NetworkMonitorTests.swift in Sources */,

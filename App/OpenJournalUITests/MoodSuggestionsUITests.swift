@@ -3,7 +3,7 @@ import XCTest
 /// "Suggest moods" on the demo journal with the fake mood model (`-uitest-mood-ai`, never Apple Intelligence), a fixed
 /// clock (Saturday, 19 December 2026, 22:30) and British English. `-uitest-mood-journal` adds two demo entries without
 /// a mood: "Morning gym" (the fake is sure: Happy · Fitness) and "Long week" (to check: Drained · Work). The demo
-/// journal's other six entries without a mood get Calm, to check.
+/// journal's other six entries without a mood get Calm, to check. `testSheetAndDoneLine` writes on an empty journal.
 final class MoodSuggestionsUITests: XCTestCase {
     private static var evening: Date {
         var calendar = Calendar(identifier: .gregorian)
@@ -164,6 +164,87 @@ final class MoodSuggestionsUITests: XCTestCase {
         XCTAssertNotNil(summary.label.range(of: #"^\d saved · \d to check · 0 skipped$"#, options: .regularExpression))
         XCTAssertFalse(progress.exists)
         XCTAssertTrue(app.buttons["suggestMoodsStart"].exists)
+    }
+
+    /// While writing, on an empty journal with the slow fake model (each answer after 3 seconds). The mood sheet of an
+    /// entry with no mood says "Suggesting a mood…", then shows the model's mood picked; Cancel keeps no mood. After
+    /// Done the timeline offers it: "×" takes the line away and adds nothing, and the same entry, edited and Done again,
+    /// is not offered again. "Add" on another entry's line saves its mood, and its card shows it.
+    @MainActor
+    func testSheetAndDoneLine() {
+        let app = XCUIApplication()
+        app.launchArguments += [
+            "-uitest-memory", "-uitest-mood-ai-slow", "3", "-uitest-now", String(Self.evening.timeIntervalSince1970),
+            "-AppleLanguages", "(en)", "-AppleLocale", "en_GB",
+        ]
+        app.launch()
+
+        newEntry(app, text: "Went to the gym before work and felt strong all day long.")
+        let moodButton = app.buttons["editorMoodButton"]
+        moodButton.tap()
+        let suggesting = app.staticTexts["moodSuggesting"]
+        XCTAssertTrue(suggesting.waitForExistence(timeout: 5))
+        XCTAssertEqual(suggesting.label, "Suggesting a mood…")
+        XCTAssertTrue(suggesting.waitForNonExistence(timeout: 10))
+        XCTAssertEqual(app.staticTexts["moodValenceTitle"].label, "Pleasant")
+        XCTAssertTrue(app.buttons["moodLabel-happy"].isSelected)
+        XCTAssertTrue(app.buttons["moodAssociation-fitness"].isSelected)
+        XCTAssertTrue(app.buttons["moodSaveButton"].isEnabled)
+        XCTAssertFalse(app.buttons["moodRemoveButton"].exists)
+        app.buttons["moodCancelButton"].tap()
+        XCTAssertTrue(app.sliders["moodValenceSlider"].waitForNonExistence(timeout: 5))
+        XCTAssertEqual(moodButton.value as? String ?? "", "")
+
+        app.buttons["doneButton"].tap()
+        let line = app.descendants(matching: .any)["moodDoneLine"]
+        XCTAssertTrue(line.waitForExistence(timeout: 10))
+        XCTAssertTrue(line.staticTexts["Add mood: Happy · Fitness?"].exists)
+        XCTAssertEqual(app.buttons["moodDoneAdd"].label, "Add")
+        let dismiss = app.buttons["moodDoneDismiss"]
+        XCTAssertEqual(dismiss.label, "Dismiss")
+        dismiss.tap()
+        XCTAssertTrue(line.waitForNonExistence(timeout: 5))
+        let gym = card(app, "gym")
+        XCTAssertFalse(gym.label.contains("Mood:"), gym.label)
+
+        // The same entry, edited and Done again: no second line.
+        gym.tap()
+        let edit = app.buttons["editEntryButton"]
+        XCTAssertTrue(edit.waitForExistence(timeout: 10))
+        edit.tap()
+        let body = app.textViews["entryBodyEditor"]
+        XCTAssertTrue(body.waitForExistence(timeout: 5))
+        body.tap()
+        body.typeText(" Then a swim.")
+        app.buttons["doneButton"].tap()
+        XCTAssertTrue(edit.waitForExistence(timeout: 10))
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(app.buttons["newEntryButton"].waitForExistence(timeout: 10))
+        XCTAssertFalse(line.waitForExistence(timeout: 3))
+
+        newEntry(app, text: "So tired after the meetings that ran late again at the office.")
+        app.buttons["doneButton"].tap()
+        XCTAssertTrue(line.waitForExistence(timeout: 10))
+        XCTAssertTrue(line.staticTexts["Add mood: Drained · Work?"].exists)
+        app.buttons["moodDoneAdd"].tap()
+        XCTAssertTrue(line.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(card(app, "tired").label.contains("Mood: Drained"), card(app, "tired").label)
+        XCTAssertFalse(card(app, "gym").label.contains("Mood:"), card(app, "gym").label)
+    }
+
+    /// "+", Skip in Today's photos, then `text` in the new entry's body.
+    @MainActor
+    private func newEntry(_ app: XCUIApplication, text: String) {
+        let plus = app.buttons["newEntryButton"]
+        XCTAssertTrue(plus.waitForExistence(timeout: 15))
+        plus.tap()
+        let skip = app.buttons["todayFinishButton"]
+        XCTAssertTrue(skip.waitForExistence(timeout: 5))
+        skip.tap()
+        let body = app.textViews["entryBodyEditor"]
+        XCTAssertTrue(body.waitForExistence(timeout: 5))
+        body.tap()
+        body.typeText(text)
     }
 
     /// Apple Intelligence off: the page says how to turn it on, and nothing else.

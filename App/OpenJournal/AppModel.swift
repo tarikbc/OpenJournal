@@ -138,6 +138,15 @@ final class AppModel {
     /// only. Made at unlock when the app has a mood model; the lock clears it (also for a page that still holds it) and
     /// drops it.
     private(set) var moodSuggestions: MoodSuggestionRun?
+    /// The Done line on the timeline: the model's mood for the entry that Done just saved; nil when none shows.
+    private(set) var moodDoneLine: MoodDoneOffer?
+    /// The entries the Done line asked the model about since the unlock (`offerMood(after:)`): each one at most once.
+    /// In memory only; the lock clears it.
+    @ObservationIgnored private(set) var offeredMoodEntries: Set<UUID> = []
+    /// The Done line's question to the model, while it runs (tests wait for it). The lock cancels it.
+    @ObservationIgnored private(set) var moodDoneTask: Task<Void, Never>?
+    /// How long the Done line shows when it is not tapped.
+    @ObservationIgnored var moodDoneLineTime: Duration = .seconds(10)
     /// The iPhone's local notifications (a fake in tests).
     @ObservationIgnored let notifications: any NotificationScheduling
     /// The plain day marker that the bedtime check and the widgets read (journal days and the streak, no entry
@@ -519,6 +528,11 @@ final class AppModel {
         // lock by itself again; also for a page that still holds it.
         moodSuggestions?.clear()
         moodSuggestions = nil
+        // The Done line's question stops and its line goes; after the next unlock each entry may be offered again.
+        moodDoneTask?.cancel()
+        moodDoneTask = nil
+        moodDoneLine = nil
+        offeredMoodEntries.removeAll()
         // The photo points go too, also from a page that still holds the store.
         photoPositions?.clear()
         photoPositions = nil
@@ -691,9 +705,11 @@ final class AppModel {
         return draft
     }
 
-    /// Registers `draft` as the open editor. One editor is open at a time.
+    /// Registers `draft` as the open editor. One editor is open at a time. A Done line that shows goes: its entry may
+    /// be the one that opens.
     func editorOpened(_ draft: any OpenEditorDraft) {
         openDraft = draft
+        moodDoneLine = nil
     }
 
     /// The app leaves the foreground: the open editor's draft is saved as a normal local edit, with background time
@@ -743,15 +759,21 @@ final class AppModel {
 
     /// What the editor uses: the library, Immich through the media layer, places, the location, Today's photos, the
     /// "Your day" card, the mood check-in's write to Apple Health (nil while "Save moods to Apple Health" is off), the
-    /// templates for the Template menu, and the voice panel (nil without a transcriber: no microphone button).
+    /// templates for the Template menu, the voice panel (nil without a transcriber: no microphone button), and the mood
+    /// model for the mood sheet's suggestion and the Done line (nil without one).
     func editorServices() -> EditorServices {
-        EditorServices(
+        var services = EditorServices(
             library: library, immichSearch: media?.endpoint, immichLookup: media?.endpoint, placeNames: placeNames,
             placeSearch: placeSearch, location: location,
             makeTodayPhotos: { [unowned self] day in self.makeTodayPhotosModel(day: day, purpose: .addToEntry) },
             makeYourDay: { [unowned self] day in self.makeYourDay(day: day) },
             saveMood: makeSaveMood(), templates: templates,
             makeVoicePanel: transcriber == nil ? nil : { [unowned self] insert in self.makeVoicePanel(insert: insert) })
+        if let moodInferrer {
+            services.moodInferrer = moodInferrer
+            services.offerMood = { [weak self] draft in self?.offerMood(after: draft) }
+        }
+        return services
     }
 
     // MARK: Voice
@@ -779,8 +801,73 @@ final class AppModel {
         return MoodSuggestionRun(
             repository: repository, inferrer: moodInferrer,
             isOpenInEditor: { [weak self] id in self?.isOpenInEditor(id) ?? false },
-            hasDefaultTitle: { EntryDay.isDefaultTitle($0.title, of: $0.day) }, keepAwake: keepAwake,
-            saved: { [weak self] in self?.startSync() })
+            hasDefaultTitle: Self.hasDefaultTitle, keepAwake: keepAwake, saved: { [weak self] in self?.startSync() })
+    }
+
+    /// The entry's title is its day's default title: the model does not read it.
+    private static func hasDefaultTitle(_ entry: Entry) -> Bool {
+        EntryDay.isDefaultTitle(entry.title, of: entry.day)
+    }
+
+    // MARK: The Done line
+
+    /// Done saved `draft` (`EditorServices.finish`). For an entry with no mood and enough text, not a conflict copy,
+    /// while Apple Intelligence can run, the model reads the entry as Done saved it, in the background: Done never waits
+    /// for it. Each entry is asked at most once per unlock (`offeredMoodEntries`). The answer shows as the Done line only
+    /// when the entry is still as Done saved it and no other editor opened meanwhile; an error, or the lock, shows
+    /// nothing. Nothing about it is logged or stored.
+    func offerMood(after draft: EditorDraft) {
+        guard let repository, lock.state == .unlocked, let moodInferrer, let entry = draft.savedEntry,
+            entry.conflictOf == nil, !offeredMoodEntries.contains(entry.id),
+            !entry.extras.contains(where: { $0.kind == "mood" }),
+            let text = MoodSuggestionText.text(of: entry, hasDefaultTitle: Self.hasDefaultTitle),
+            moodInferrer.availability() == .available
+        else { return }
+        offeredMoodEntries.insert(entry.id)
+        moodDoneTask = Task { [weak self, weak draft] in
+            // The error itself is dropped: it can hold the entry's text.
+            let suggestion = try? await moodInferrer.suggest(for: text)
+            guard let self, let suggestion, !Task.isCancelled, self.repository === repository, !repository.isClosed
+            else { return }
+            // Another editor is open now (the one that did Done may still be closing).
+            if let open = self.openDraft, open !== draft { return }
+            guard repository.entries.first(where: { $0.id == entry.id }) == entry else { return }
+            self.showDoneLine(MoodDoneOffer(shown: entry, suggestion: suggestion))
+        }
+    }
+
+    /// The line shows for `moodDoneLineTime`, unless it is tapped, dismissed or replaced first.
+    private func showDoneLine(_ offer: MoodDoneOffer) {
+        moodDoneLine = offer
+        let time = moodDoneLineTime
+        Task { [weak self] in
+            try? await Task.sleep(for: time)
+            guard let self, self.moodDoneLine?.id == offer.id else { return }
+            self.moodDoneLine = nil
+        }
+    }
+
+    /// The Done line's "Add": the suggestion is saved over the entry as Done saved it, with the mood extra and nothing
+    /// else (`JournalRepository.replace`). An entry changed since (here or on another device), deleted, unreadable or
+    /// open in the editor is skipped, and nothing is said. It never writes to Apple Health.
+    func addDoneMood() async {
+        guard let offer = moodDoneLine else { return }
+        moodDoneLine = nil
+        guard let repository, !isOpenInEditor(offer.shown.id),
+            let updated = MoodBackfill.applying(offer.suggestion, to: offer.shown)
+        else { return }
+        do {
+            try await repository.replace(offer.shown, with: updated)
+        } catch {
+            return
+        }
+        guard self.repository === repository else { return }
+        startSync()
+    }
+
+    /// The Done line's "×": the line goes, and the entry stays as it is.
+    func dismissDoneMood() {
+        moodDoneLine = nil
     }
 
     // MARK: Mood check-in

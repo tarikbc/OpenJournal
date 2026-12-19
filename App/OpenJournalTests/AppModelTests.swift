@@ -41,14 +41,15 @@ struct AppModelTests {
 
         /// Each model gets its own notification center unless one is given, so a test that posts never
         /// reaches another test's model.
-        /// The "Your day" sources and the mood writer are nil unless a test gives fakes: never the iPhone's Health or
-        /// calendars.
+        /// The "Your day" sources, the mood writer and the mood model are nil unless a test gives fakes: never the
+        /// iPhone's Health, calendars or Apple Intelligence.
         @MainActor func model(
             directory: URL? = nil, notificationCenter: NotificationCenter = NotificationCenter(),
             backgroundTime: (any BackgroundTime)? = nil, mediaSession: URLSession? = nil,
             currentDate: @escaping () -> Date = Date.init, health: (any HealthReading)? = nil,
             calendarEvents: (any CalendarReading)? = nil, dayPlaces: (any DayPlaceFinding)? = nil,
-            moodWriter: (any MoodHealthWriting)? = nil, transcriber: (any VoiceTranscribing)? = nil
+            moodWriter: (any MoodHealthWriting)? = nil, transcriber: (any VoiceTranscribing)? = nil,
+            moodInferrer: (any MoodInferring)? = nil
         ) -> AppModel {
             let api = api
             let clock = clock
@@ -59,7 +60,8 @@ struct AppModelTests {
                 biometryLockedOut: { false }, currentDate: currentDate, notificationCenter: notificationCenter,
                 notifications: notifications, marker: marker, health: health, calendarEvents: calendarEvents,
                 dayPlaces: dayPlaces, moodWriter: moodWriter, transcriber: transcriber,
-                voiceLanguages: .fixed([Locale(identifier: "en_US")]), voicePermissions: { true })
+                voiceLanguages: .fixed([Locale(identifier: "en_US")]), voicePermissions: { true },
+                moodInferrer: moodInferrer)
         }
     }
 
