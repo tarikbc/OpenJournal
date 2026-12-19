@@ -1,10 +1,9 @@
 import Foundation
 import OpenJournalCore
 
-/// A small plain file for the bedtime check (`BedtimeCheck`, run by the "Check today's journal" action): which of
-/// yesterday, today and tomorrow have an entry, and the last journal day the check reminded. It holds no entry
-/// content: no text, title, place, time or id. Only "this journal day has an entry", for as few days as the check
-/// needs: the file is not encrypted.
+/// A small plain file for the bedtime check (`BedtimeCheck`, run by the "Check today's journal" action): the journal
+/// days with an entry in the last 7 days, and the last journal day the check reminded. It holds no entry content: no
+/// text, title, place, time or id. Only "this journal day has an entry".
 ///
 /// The app writes it while the journal is open (`AppModel.entriesChanged()`); the check reads it without the journal
 /// key, which opens only with Face ID. The lock never deletes it: the check must work while the journal is locked.
@@ -16,7 +15,7 @@ import OpenJournalCore
 /// A missing or unreadable file reads as empty ("no entry known").
 struct HabitMarker: Sendable {
     struct Content: Codable, Equatable, Sendable {
-        /// Journal days ("yyyy-MM-dd") with an entry, from today − 1 through today + 1, oldest first.
+        /// Journal days ("yyyy-MM-dd") with an entry, from today − 6 through today, oldest first.
         var days: [String]
         /// The last journal day the bedtime check sent a reminder for.
         var lastNudgedDay: String?
@@ -25,9 +24,8 @@ struct HabitMarker: Sendable {
     }
 
     static let fileName = "marker.json"
-    /// The days kept around today, on each side. The check reads today; the day before and after cover a clock or
-    /// time zone change between the app's write and the check.
-    static let keptDaysAround = 1
+    /// Today and the 6 days before it.
+    static let keptDays = 7
 
     static var defaultDirectory: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -51,8 +49,8 @@ struct HabitMarker: Sendable {
         Self.lock.withLock { readFile() }
     }
 
-    /// Stores the days of `daysWithEntries` from `today` − 1 through `today` + 1 (other days and strings that are not
-    /// days are left out) and keeps `lastNudgedDay`. Writes nothing when that is already stored.
+    /// Stores the days of `daysWithEntries` from `today` − 6 through `today` (other days and strings that are not days
+    /// are left out) and keeps `lastNudgedDay`. Writes nothing when that is already stored.
     func update(daysWithEntries: Set<String>, today: String) throws {
         try Self.lock.withLock {
             var content = readFile()
@@ -70,11 +68,10 @@ struct HabitMarker: Sendable {
         }
     }
 
-    /// The days of `days` in [`today` − 1, `today` + 1], sorted.
+    /// The days of `days` in [`today` − 6, `today`], sorted.
     static func window(_ days: Set<String>, today: String) -> [String] {
-        guard let day = CalendarDay(today) else { return [] }
-        let start = day.adding(days: -keptDaysAround)
-        let end = day.adding(days: keptDaysAround)
+        guard let end = CalendarDay(today) else { return [] }
+        let start = end.adding(days: -(keptDays - 1))
         return days.compactMap(CalendarDay.init).filter { $0 >= start && $0 <= end }.sorted().map(\.text)
     }
 
