@@ -91,13 +91,9 @@ extension AppModel {
             .appendingPathComponent("oj-uitest-\(UUID().uuidString)", isDirectory: true)
         // "-uitest-now <seconds since 1970>": a fixed wall clock for journal days (today, a new entry's day, the
         // calendar), so a UI test can pick the day and the hour (for example 00:40, before the day ends at 05:00).
+        // The demo photos are on the same clock's journal day (`DemoPhotos.time`).
         var currentDate: () -> Date = Date.init
-        if let index = arguments.firstIndex(of: "-uitest-now"), index + 1 < arguments.count,
-            let seconds = TimeInterval(arguments[index + 1])
-        {
-            let fixed = Date(timeIntervalSince1970: seconds)
-            currentDate = { fixed }
-        }
+        if let fixed = DemoPhotos.fixedNow { currentDate = { fixed } }
         // "-uitest-demo-journal": the server holds a few demo entries (fake data, for screenshots).
         // "-uitest-habit-journal": about 850 short demo entries over three years (fake data, for the calendar).
         var seed = arguments.contains("-uitest-demo-journal") ? DemoJournal.sealed(key: key, now: currentDate()) : []
