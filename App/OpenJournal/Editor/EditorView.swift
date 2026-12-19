@@ -20,12 +20,30 @@ struct EditorServices {
     /// Makes the "Your day" card's model for a journal day; nil (or a nil model: locked, or the card is off) shows no
     /// card.
     var makeYourDay: ((String) -> YourDayModel?)?
+    /// Writes a mood check-in for a journal day to Apple Health (check-in, "yyyy-MM-dd"); nil while Settings › Your
+    /// day › "Save moods to Apple Health" is off.
+    var saveMood: ((MoodCheckIn, String) async -> Void)?
+
+    /// Done: saves the draft (`EditorDraft.finish`). Once it is saved, the mood sheet's check-in of this editor
+    /// (`moodToWrite`) goes to Apple Health when the user allows it, once. Only Done writes: the saves when the app
+    /// leaves the foreground or locks, Cancel and Discard never do.
+    func finish(_ draft: EditorDraft) async -> EditorDraft.FinishResult {
+        let result = await draft.finish()
+        guard result == .saved, let saveMood, let checkIn = draft.takeMoodToWrite() else { return result }
+        await saveMood(checkIn, EntryDay.string(from: draft.day))
+        return result
+    }
+
+    /// Discard, after Cancel (`EditorDraft.discard`). It never writes to Apple Health.
+    func discard(_ draft: EditorDraft) async -> EditorDraft.DiscardResult {
+        await draft.discard()
+    }
 }
 
 /// The editor (screen 3): Cancel, the journal day, Done; the photos and videos in a row (tap to view, drag or the
 /// context menu to reorder, remove); the title; the places; the "Your day" card (`YourDayCard`); the text as rich text
 /// (bullets, bold and italic, stored as Markdown: `RichTextController`); the note "Encrypted on this iPhone"; and a
-/// floating glass toolbar: Today's photos, the photo library, Place, and Text style.
+/// floating glass toolbar: Today's photos, the photo library, Place, Mood (`MoodSheet`), and Text style.
 ///
 /// It edits a draft that the app made and registered (`AppModel.openEditor`). The app saves that draft when it leaves
 /// the foreground and before the device lock, and unregisters it when the editor's sheet is dismissed, never when a
@@ -48,6 +66,7 @@ struct EditorView: View {
     @State private var showDayPicker = false
     @State private var todayPhotos: TodayPhotosModel?
     @State private var placePicker: PlacePickerModel?
+    @State private var moodSheet: MoodSheetModel?
     @State private var pickerItems: [PhotosPickerItem] = []
     @State private var libraryProblem: LibraryAddResult?
     @State private var viewer: ViewerTarget?
@@ -136,6 +155,9 @@ struct EditorView: View {
             }
             .sheet(item: $placePicker) { model in
                 PlacePickerView(model: model) { place in draft.addPlace(place) }
+            }
+            .sheet(item: $moodSheet) { model in
+                MoodSheet(model: model, onSave: { draft.setMood($0) }, onRemove: { draft.removeMood() })
             }
             .fullScreenCover(item: $viewer) { target in
                 MediaViewer(media: target.media, selection: target.index)
@@ -490,6 +512,7 @@ struct EditorView: View {
                 Button { openPlacePicker() } label: { ToolIcon(systemImage: "mappin.and.ellipse") }
                     .accessibilityLabel("Add place")
                     .accessibilityIdentifier("editorPlaceButton")
+                moodButton
                 Menu {
                     ForEach(TextStyle.allCases, id: \.self) { style in
                         Toggle(isOn: styleBinding(style)) {
@@ -509,6 +532,20 @@ struct EditorView: View {
             .padding(4)
             .glassEffect(.regular.interactive(), in: .capsule)
         }
+    }
+
+    // MARK: Mood
+
+    /// Opens the mood sheet on the entry's mood (or a new check-in). Without a mood the face is an outline, with one
+    /// it is filled (`MoodIcon`), and the value is the mood text.
+    private var moodButton: some View {
+        let mood = draft.mood
+        return Button { moodSheet = MoodSheetModel(current: mood) } label: {
+            MoodIcon(hasMood: mood != nil)
+        }
+        .accessibilityLabel("Mood")
+        .accessibilityValue(mood?.extra.text ?? "")
+        .accessibilityIdentifier("editorMoodButton")
     }
 
     // MARK: Text style
@@ -600,7 +637,7 @@ struct EditorView: View {
 
     private func discard() {
         Task {
-            switch await draft.discard() {
+            switch await services.discard(draft) {
             case .discarded: dismiss()
             case .kept: discardKept = true
             }
@@ -609,7 +646,7 @@ struct EditorView: View {
 
     private func done() {
         Task {
-            switch await draft.finish() {
+            switch await services.finish(draft) {
             case .saved:
                 dismiss()
                 onSaved()
@@ -619,6 +656,20 @@ struct EditorView: View {
                 break
             }
         }
+    }
+}
+
+/// The mood button's face: the outline without a mood, filled with one. The face symbols follow the appearance where
+/// they draw: in light mode "face.smiling" is the outline and "face.smiling.inverse" the filled face, in dark mode the
+/// other way round.
+private struct MoodIcon: View {
+    let hasMood: Bool
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let outline = colorScheme == .dark ? "face.smiling.inverse" : "face.smiling"
+        let filled = colorScheme == .dark ? "face.smiling" : "face.smiling.inverse"
+        ToolIcon(systemImage: hasMood ? filled : outline)
     }
 }
 

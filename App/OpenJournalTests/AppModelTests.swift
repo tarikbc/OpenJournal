@@ -1,6 +1,7 @@
 import Foundation
 import Security
 import SwiftUI
+import Synchronization
 import Testing
 import UIKit
 import OpenJournalCore
@@ -20,12 +21,15 @@ struct AppModelTests {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("AppModelTests-\(UUID().uuidString)", isDirectory: true)
         var config: AppConfig
+        /// The settings' own UserDefaults suite.
+        let defaults: UserDefaults
         /// The models' notifications and day marker: fakes, never the iPhone's notification center or marker folder.
         let notifications = FakeNotifications()
         let marker = HabitMarker.temporary()
 
         init(setUp: Bool = true) throws {
-            config = AppConfig(defaults: UserDefaults(suiteName: "AppModelTests-\(UUID().uuidString)")!)
+            defaults = UserDefaults(suiteName: "AppModelTests-\(UUID().uuidString)")!
+            config = AppConfig(defaults: defaults)
             if setUp {
                 config.serverURL = URL(string: "https://journal.example.test")
                 config.immichURL = URL(string: "https://immich.example.test")
@@ -37,12 +41,14 @@ struct AppModelTests {
 
         /// Each model gets its own notification center unless one is given, so a test that posts never
         /// reaches another test's model.
-        /// The "Your day" sources are nil unless a test gives fakes: never the iPhone's Health or calendars.
+        /// The "Your day" sources and the mood writer are nil unless a test gives fakes: never the iPhone's Health or
+        /// calendars.
         @MainActor func model(
             directory: URL? = nil, notificationCenter: NotificationCenter = NotificationCenter(),
             backgroundTime: (any BackgroundTime)? = nil, mediaSession: URLSession? = nil,
             currentDate: @escaping () -> Date = Date.init, health: (any HealthReading)? = nil,
-            calendarEvents: (any CalendarReading)? = nil, dayPlaces: (any DayPlaceFinding)? = nil
+            calendarEvents: (any CalendarReading)? = nil, dayPlaces: (any DayPlaceFinding)? = nil,
+            moodWriter: (any MoodHealthWriting)? = nil
         ) -> AppModel {
             let api = api
             let clock = clock
@@ -52,7 +58,7 @@ struct AppModelTests {
                 mediaSession: mediaSession, now: { clock.instant },
                 biometryLockedOut: { false }, currentDate: currentDate, notificationCenter: notificationCenter,
                 notifications: notifications, marker: marker, health: health, calendarEvents: calendarEvents,
-                dayPlaces: dayPlaces)
+                dayPlaces: dayPlaces, moodWriter: moodWriter)
         }
     }
 
@@ -763,6 +769,245 @@ struct AppModelTests {
         #expect(model.makeYourDay(day: model.journalDay()) == nil)
         model.yourDayChoice = .on
         #expect(model.makeYourDay(day: model.journalDay())?.phase == .loading)
+    }
+
+    // MARK: Mood check-in
+
+    /// A fake Apple Health writer: it answers `status` and records each save in memory. `whileAsking` reads the app's
+    /// state inside each request, before the answer (`seenWhileAsking`).
+    private final class FakeMoodWriter: MoodHealthWriting {
+        private struct State {
+            var status: MoodWriteStatus
+            var requests = 0
+            var saves: [(checkIn: MoodCheckIn, date: Date)] = []
+            var seenWhileAsking: [Bool] = []
+        }
+
+        private let state: Mutex<State>
+        private let whileAsking: (@Sendable () -> Bool)?
+
+        init(status: MoodWriteStatus = .allowed, whileAsking: (@Sendable () -> Bool)? = nil) {
+            state = Mutex(State(status: status))
+            self.whileAsking = whileAsking
+        }
+
+        var requests: Int { state.withLock { $0.requests } }
+        var saves: [(checkIn: MoodCheckIn, date: Date)] { state.withLock { $0.saves } }
+        var seenWhileAsking: [Bool] { state.withLock { $0.seenWhileAsking } }
+
+        /// Health changes its answer (the user changed it in the Health app).
+        func set(_ status: MoodWriteStatus) { state.withLock { $0.status = status } }
+
+        func writeStatus() -> MoodWriteStatus { state.withLock { $0.status } }
+
+        func requestWrite() async -> MoodWriteStatus {
+            let seen = whileAsking?()
+            return state.withLock {
+                if let seen { $0.seenWhileAsking.append(seen) }
+                $0.requests += 1
+                return $0.status
+            }
+        }
+
+        func save(_ checkIn: MoodCheckIn, at date: Date) async throws {
+            state.withLock { $0.saves.append((checkIn, date)) }
+        }
+    }
+
+    /// `hour:minute` on `day` of December 2026 on this iPhone's clock.
+    private static func december(_ day: Int, _ hour: Int, _ minute: Int = 0) -> Date {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .current
+        return calendar.date(from: DateComponents(year: 2026, month: 12, day: day, hour: hour, minute: minute))!
+    }
+
+    private static let calm = MoodCheckIn(valence: .slightlyPleasant, labels: [.calm], associations: [.work])
+    private static let happy = MoodCheckIn(valence: .pleasant, labels: [.happy], associations: [.friends])
+
+    /// The switch is on: a mood edited twice in one editor is written once, at Done, with the last check-in and the
+    /// time now (today). A second Done writes nothing more, and no mood word goes to UserDefaults.
+    @Test func doneWritesOnceWithSwitch() async throws {
+        var rig = try Rig()
+        rig.config.moodToHealth = true
+        let writer = FakeMoodWriter()
+        let clock = WallClock(Self.december(19, 22, 30))
+        let model = rig.model(currentDate: { clock.now }, moodWriter: writer)
+        await model.unlock()
+        await model.syncTask?.value
+        let draft = try #require(model.openEditor(entry: nil))
+        let services = model.editorServices()
+        #expect(services.saveMood != nil)
+
+        draft.setMood(Self.calm)
+        draft.setMood(Self.happy)
+        #expect(writer.saves.isEmpty)
+        #expect(await services.finish(draft) == .saved)
+        #expect(writer.saves.count == 1)
+        #expect(writer.saves.first?.checkIn == Self.happy)
+        #expect(writer.saves.first?.date == clock.now)
+        #expect(try #require(model.repository).entries.first?.extras == [Extra(kind: "mood", text: "Happy · Friends")])
+
+        #expect(await services.finish(draft) == .saved)
+        #expect(writer.saves.count == 1)
+        let stored = rig.defaults.dictionaryRepresentation().values.map { "\($0)" }
+        #expect(!stored.contains { $0.contains("Happy") || $0.contains("Friends") })
+    }
+
+    /// The switch is on: the app's save when it leaves the foreground, the lock's save and Discard never write.
+    @Test func cancelNeverWrites() async throws {
+        var rig = try Rig()
+        rig.config.moodToHealth = true
+        let writer = FakeMoodWriter()
+        let model = rig.model(moodWriter: writer)
+        await model.unlock()
+        await model.syncTask?.value
+        let draft = try #require(model.openEditor(entry: nil))
+        let services = model.editorServices()
+        #expect(services.saveMood != nil)
+
+        draft.setMood(Self.happy)
+        await model.saveOpenDraft()?.value
+        #expect(draft.savedWhileOpen)
+        #expect(await services.discard(draft) == .discarded)
+        #expect(writer.saves.isEmpty)
+        #expect(try #require(model.repository).entries.isEmpty)
+
+        // The iPhone locks with a mood in the open editor: the lock saves the entry and writes nothing.
+        let next = try #require(model.openEditor(entry: nil))
+        next.setMood(Self.happy)
+        model.deviceWillLock()
+        await model.pendingLock?.value
+        #expect(model.lock.state == .locked)
+        #expect(writer.saves.isEmpty)
+    }
+
+    /// The switch is off (the default): no writer for the editor, and Done writes nothing.
+    @Test func switchOffNeverWrites() async throws {
+        let rig = try Rig()
+        #expect(!rig.config.moodToHealth)
+        let writer = FakeMoodWriter()
+        let model = rig.model(moodWriter: writer)
+        await model.unlock()
+        await model.syncTask?.value
+        let draft = try #require(model.openEditor(entry: nil))
+        let services = model.editorServices()
+        #expect(services.saveMood == nil)
+
+        draft.setMood(Self.happy)
+        #expect(await services.finish(draft) == .saved)
+        #expect(writer.saves.isEmpty)
+        #expect(writer.requests == 0)
+    }
+
+    /// Today's journal day writes now; another day writes at its 20:00 on this iPhone's clock; at 00:40 the journal day
+    /// is still yesterday, and it writes now.
+    @Test func sampleDateRules() async throws {
+        var rig = try Rig()
+        rig.config.moodToHealth = true
+        let writer = FakeMoodWriter()
+        let clock = WallClock(Self.december(19, 22, 30))
+        let model = rig.model(currentDate: { clock.now }, moodWriter: writer)
+        let saveMood = try #require(model.editorServices().saveMood)
+
+        await saveMood(Self.happy, "2026-12-19")
+        await saveMood(Self.happy, "2026-12-16")
+        clock.now = Self.december(20, 0, 40)
+        #expect(model.journalDay() == "2026-12-19")
+        await saveMood(Self.happy, "2026-12-19")
+        #expect(
+            writer.saves.map(\.date) == [Self.december(19, 22, 30), Self.december(16, 20), Self.december(20, 0, 40)])
+        #expect(writer.saves.allSatisfy { $0.checkIn == Self.happy })
+    }
+
+    /// Settings' "Save moods to Apple Health": on asks Health; it stays on only when Health allows writing.
+    @Test func moodSwitchFollowsHealth() async throws {
+        let rig = try Rig()
+        let denied = FakeMoodWriter(status: .denied)
+        let model = rig.model(moodWriter: denied)
+        #expect(model.canSaveMoodsToHealth)
+        #expect(!model.moodToHealth)
+        #expect(await model.setMoodToHealth(true) == .denied)
+        #expect(denied.requests == 1)
+        #expect(!model.moodToHealth)
+        #expect(!rig.config.moodToHealth)
+
+        let allowed = FakeMoodWriter(status: .allowed)
+        let other = rig.model(moodWriter: allowed)
+        #expect(await other.setMoodToHealth(true) == .allowed)
+        #expect(other.moodToHealth)
+        #expect(rig.config.moodToHealth)
+        #expect(await other.setMoodToHealth(false) == nil)
+        #expect(!other.moodToHealth)
+        #expect(allowed.requests == 1)
+
+        // No Health on this iPhone: no switch.
+        #expect(!rig.model().canSaveMoodsToHealth)
+    }
+
+    /// Health says no: the stored flag never turns on, not even while Health asks. Health says yes: the flag turns on
+    /// only after the answer.
+    @Test func deniedLeavesTheStoredFlagOff() async throws {
+        let rig = try Rig()
+        // UserDefaults is thread-safe; the fake reads it inside the request.
+        nonisolated(unsafe) let defaults = rig.defaults
+        let denied = FakeMoodWriter(status: .denied) { defaults.bool(forKey: "oj.moodToHealth") }
+        let model = rig.model(moodWriter: denied)
+        #expect(await model.setMoodToHealth(true) == .denied)
+        #expect(denied.seenWhileAsking == [false])
+        #expect(!model.moodToHealth)
+        #expect(!rig.config.moodToHealth)
+        #expect(defaults.object(forKey: "oj.moodToHealth") as? Bool != true)
+
+        let allowed = FakeMoodWriter(status: .allowed) { defaults.bool(forKey: "oj.moodToHealth") }
+        let other = rig.model(moodWriter: allowed)
+        #expect(await other.setMoodToHealth(true) == .allowed)
+        #expect(allowed.seenWhileAsking == [false])
+        #expect(other.moodToHealth)
+        #expect(rig.config.moodToHealth)
+    }
+
+    /// Settings › Your day on appear: the switch is on but Health no longer allows writing (changed in the Health app),
+    /// so the switch goes off and Settings shows the note. Allowed, or the switch off: nothing changes. Health is not
+    /// asked again.
+    @Test func settingsTurnsTheSwitchOffWhenHealthDenies() async throws {
+        let rig = try Rig()
+        let writer = FakeMoodWriter(status: .allowed)
+        let model = rig.model(moodWriter: writer)
+        #expect(!model.turnOffMoodToHealthIfDenied())
+        #expect(await model.setMoodToHealth(true) == .allowed)
+        #expect(!model.turnOffMoodToHealthIfDenied())
+        #expect(model.moodToHealth)
+
+        writer.set(.denied)
+        #expect(model.turnOffMoodToHealthIfDenied())
+        #expect(!model.moodToHealth)
+        #expect(!rig.config.moodToHealth)
+        #expect(!model.turnOffMoodToHealthIfDenied())
+        #expect(writer.requests == 1)
+
+        // The switch off and Health denied: nothing to turn off, no note.
+        let off = rig.model(moodWriter: FakeMoodWriter(status: .denied))
+        #expect(!off.turnOffMoodToHealthIfDenied())
+        // No Health on this iPhone: nothing.
+        #expect(!rig.model().turnOffMoodToHealthIfDenied())
+    }
+
+    /// The editor's write reads the switch when it writes: turned off after the editor opened, Done writes nothing.
+    @Test func switchTurnedOffAfterOpenNeverWrites() async throws {
+        var rig = try Rig()
+        rig.config.moodToHealth = true
+        let writer = FakeMoodWriter()
+        let model = rig.model(moodWriter: writer)
+        await model.unlock()
+        await model.syncTask?.value
+        let draft = try #require(model.openEditor(entry: nil))
+        let services = model.editorServices()
+        #expect(services.saveMood != nil)
+
+        draft.setMood(Self.happy)
+        #expect(await model.setMoodToHealth(false) == nil)
+        #expect(await services.finish(draft) == .saved)
+        #expect(writer.saves.isEmpty)
     }
 
     /// A new Immich key: the store read with the old key is emptied, and a new one reads with the new key.

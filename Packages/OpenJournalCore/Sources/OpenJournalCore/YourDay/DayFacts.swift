@@ -83,6 +83,8 @@ public struct DayFacts: Sendable, Equatable {
     public var day: String
     public var sleep: SleepFact?
     public var heart: HeartFact?
+    /// The day's State of Mind from Apple Health (`.dailyMood`, else the last `.momentaryEmotion`).
+    public var mood: MoodCheckIn?
     public var movement: MovementFact?
     public var workouts: [WorkoutFact]
     /// The workouts of the seven journal days that end on `day`.
@@ -90,12 +92,13 @@ public struct DayFacts: Sendable, Equatable {
     public var events: [EventFact]
 
     public init(
-        day: String, sleep: SleepFact? = nil, heart: HeartFact? = nil, movement: MovementFact? = nil,
-        workouts: [WorkoutFact] = [], weekWorkouts: Int = 0, events: [EventFact] = []
+        day: String, sleep: SleepFact? = nil, heart: HeartFact? = nil, mood: MoodCheckIn? = nil,
+        movement: MovementFact? = nil, workouts: [WorkoutFact] = [], weekWorkouts: Int = 0, events: [EventFact] = []
     ) {
         self.day = day
         self.sleep = sleep
         self.heart = heart
+        self.mood = mood
         self.movement = movement
         self.workouts = workouts
         self.weekWorkouts = weekWorkouts

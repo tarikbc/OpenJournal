@@ -90,6 +90,11 @@ struct YourDayModelTests {
             counts.withLock { $0.reads += 1 }
             return try await inner.workouts(in: interval)
         }
+
+        func stateOfMind(in interval: DateInterval) async throws -> MoodCheckIn? {
+            counts.withLock { $0.reads += 1 }
+            return try await inner.stateOfMind(in: interval)
+        }
     }
 
     /// The steps of each journal day and nothing else. The steps of `heldDay` (of every day when nil) wait until
@@ -145,6 +150,8 @@ struct YourDayModelTests {
         }
 
         func workouts(in interval: DateInterval) async throws -> [WorkoutFact] { [] }
+
+        func stateOfMind(in interval: DateInterval) async throws -> MoodCheckIn? { nil }
     }
 
     /// `access` until the request, `afterRequest` after it. Counts the calls and records every window read.
@@ -304,9 +311,11 @@ struct YourDayModelTests {
         #expect(suite.config().yourDay == .on)
         #expect(health.calls.requestAccess == 1)
         #expect(calendar.calls.requestAccess == 1)
+        // The demo Health's mood ("Calm · Work") shows after heart.
         #expect(
             model.items.map(\.id)
-                == ["sleep", "heart", "steps", "workout-demo-run", "event-lunch", "event-dentist"])
+                == ["sleep", "heart", "mood", "steps", "workout-demo-run", "event-lunch", "event-dentist"])
+        #expect(model.items.first { $0.id == "mood" }?.extra == Extra(kind: "mood", text: "Calm · Work"))
         #expect(model.places == Self.parks)
         #expect(
             model.prompts == [
@@ -321,7 +330,7 @@ struct YourDayModelTests {
         await model.load()
         #expect(health.calls.requestAccess == 1)
         #expect(calendar.calls.requestAccess == 1)
-        #expect(model.items.count == 6)
+        #expect(model.items.count == 7)
         #expect(model.phase == .ready)
     }
 

@@ -69,7 +69,7 @@ final class YourDayUITests: XCTestCase {
         newEntry(app)
         XCTAssertTrue(text(
             app,
-            "See this day's sleep, heart, movement, events and photo places. Tap one to add it to the entry. "
+            "See this day's sleep, heart, mood, movement, events and photo places. Tap one to add it to the entry. "
                 + "Health and calendar data stay on this iPhone."
         ).waitForExistence(timeout: 10))
         // Nothing to keep yet: the card adds nothing by itself.
@@ -160,12 +160,22 @@ final class YourDayUITests: XCTestCase {
         XCTAssertEqual(toggle.value as? String, "0")
         XCTAssertTrue(text(
             app,
-            "Sleep, heart, movement and workouts come from Apple Health; events from your calendars; places from "
-                + "your photos. They stay on this iPhone. Only what you tap goes into an entry, encrypted with it. "
-                + "Health and Calendar access can be changed in the iPhone's Settings."
+            "Sleep, heart, mood, movement and workouts come from Apple Health; events from your calendars; places "
+                + "from your photos. They stay on this iPhone. Only what you tap goes into an entry, encrypted with it. "
+                + "Health and Calendar access can be changed in the iPhone's Settings. Moods you check in go to "
+                + "Apple Health only when \"Save moods to Apple Health\" is on."
         ).exists)
         toggle.switches.firstMatch.tap()
         XCTAssertEqual(toggle.value as? String, "1")
+        // Moods go to Health only after this switch; the demo Health allows it when asked.
+        let moods = app.switches["moodToHealthToggle"]
+        XCTAssertTrue(moods.exists)
+        XCTAssertEqual(moods.label, "Save moods to Apple Health")
+        XCTAssertEqual(moods.value as? String, "0")
+        moods.switches.firstMatch.tap()
+        let on = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == '1'"), object: moods)
+        XCTAssertEqual(XCTWaiter.wait(for: [on], timeout: 5), .completed)
+        XCTAssertFalse(app.staticTexts["moodToHealthDenied"].exists)
         // Back to Settings (the timeline's bar is still in the tree behind the sheet), then Done.
         app.navigationBars["Your day"].buttons.element(boundBy: 0).tap()
         let done = app.buttons["settingsDoneButton"]

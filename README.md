@@ -58,10 +58,13 @@ copy of every photo inside the journal. OpenJournal does neither.
 - A new entry starts with a bullet, so a quick list of the day's topics is ready to type
 - Add photos and videos from Immich or from the iPhone, drag them into order, and add places
 - Each entry belongs to a journal day: until 5 a.m., a new entry still counts for the evening before
-- A **Your day** card in the editor shows the entry's day: sleep, heart, movement and workouts (with
-  their distance) from Apple Health, the day's calendar events, and the places of the day's photos,
-  with up to three questions to start from. Tap an item to add it to the entry, or a question to put
-  it in the text. Nothing is added by itself, and Settings can turn the card off
+- A **Your day** card in the editor shows the entry's day: sleep, heart, mood, movement and workouts
+  (with their distance) from Apple Health, the day's calendar events, and the places of the day's
+  photos, with up to three questions to start from. Tap an item to add it to the entry, or a question
+  to put it in the text. Nothing is added by itself, and Settings can turn the card off
+- A **mood check-in** from the editor's toolbar, as in the Health app: how the day felt, the words
+  for the feeling, and what had the biggest impact. It goes into the entry (Stats counts it), and to
+  Apple Health as State of Mind only if you turn on "Save moods to Apple Health" in Settings
 - Edits are saved and encrypted on the iPhone first, and sync when the server can be reached
 
 **Photos from Immich**
@@ -305,11 +308,16 @@ Its [README](Tools/openjournal-migrate/README.md) has the full procedure and its
 - **To Apple Maps:** the words of a place search, the points that need a place name or a map
   picture, and the map tiles of the maps on screen.
 - **Your day:** the editor's card reads Apple Health (sleep, heart rate variability, resting heart
-  rate, steps, exercise minutes, workouts, distance and time in daylight) and your calendars. It
-  asks for access only from the card, after you tap "Show my day" or turn the card on in Settings,
-  and it never writes to Health or the calendars. What it reads stays on the iPhone, in memory only:
-  it is not sent, stored or logged. Only what you tap goes into an entry, which is end-to-end
-  encrypted like every entry.
+  rate, steps, exercise minutes, workouts, distance, time in daylight and State of Mind) and your
+  calendars. It asks for access only from the card, after you tap "Show my day" or turn the card on
+  in Settings, and it never writes to Health or the calendars. What it reads stays on the iPhone, in
+  memory only: it is not sent, stored or logged. Only what you tap goes into an entry, which is
+  end-to-end encrypted like every entry.
+- **Mood check-in:** a mood you check in goes into the entry, encrypted. It goes to Apple Health as
+  State of Mind only when "Save moods to Apple Health" is on in Settings › Your day (off by default;
+  turning it on asks Health first), and only when you finish the entry with Done: Cancel never
+  writes. Words that are not Apple's stay in the entry only. Moods are not stored anywhere else or
+  logged.
 - **Nothing else:** no account, no analytics, no crash reporting and no third-party code in the
   app. Search runs on the iPhone, and nothing goes to Spotlight. A Markdown export is plain text:
   the app deletes its own copy when the share sheet closes, so keep yours somewhere safe.

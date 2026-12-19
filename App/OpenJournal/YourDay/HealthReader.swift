@@ -10,8 +10,8 @@ enum MovementMetric: Sendable {
     case steps, exerciseMinutes, daylightMinutes
 }
 
-/// What the "Your day" card reads from Apple Health. Read only: nothing is ever written to Health, and nothing read
-/// here is stored, logged or sent anywhere.
+/// What the "Your day" card reads from Apple Health. Read only (the mood check-in writes through `MoodHealthWriting`),
+/// and nothing read here is stored, logged or sent anywhere.
 protocol HealthReading: Sendable {
     /// False where Health keeps no data (`HKHealthStore.isHealthDataAvailable()`).
     var isAvailable: Bool { get }
@@ -32,9 +32,32 @@ protocol HealthReading: Sendable {
     func total(_ metric: MovementMetric, in interval: DateInterval) async throws -> Double?
     /// The workouts that start in `interval`.
     func workouts(in interval: DateInterval) async throws -> [WorkoutFact]
+    /// The State of Mind of the samples that start in `interval`: the last daily mood, else the last momentary
+    /// emotion; nil when there is none.
+    func stateOfMind(in interval: DateInterval) async throws -> MoodCheckIn?
 }
 
-/// Apple Health through HealthKit.
+/// Whether OpenJournal may write State of Mind to Apple Health.
+enum MoodWriteStatus: Sendable, Equatable {
+    /// The system never asked.
+    case notAsked
+    case allowed
+    case denied
+}
+
+/// Writes the user's own mood check-ins to Apple Health as State of Mind, only when the user turned it on in
+/// Settings. Nothing written is stored, logged or sent anywhere else.
+protocol MoodHealthWriting: Sendable {
+    /// Health's sharing status for State of Mind, without asking.
+    func writeStatus() -> MoodWriteStatus
+    /// Shows the system's Health sheet for writing State of Mind when it has not been shown yet, then the status.
+    func requestWrite() async -> MoodWriteStatus
+    /// Writes `checkIn` as one daily mood at `date`.
+    func save(_ checkIn: MoodCheckIn, at date: Date) async throws
+}
+
+/// Apple Health through HealthKit: the card's reads, and (as `MoodHealthWriting`) the mood check-in's writes, with one
+/// `HKHealthStore`.
 struct HealthKitReader: HealthReading {
     private let store = HKHealthStore()
 
@@ -47,13 +70,14 @@ struct HealthKitReader: HealthReading {
 
     var isAvailable: Bool { HKHealthStore.isHealthDataAvailable() }
 
-    /// Everything the card reads. It shares (writes) nothing. A workout's distance needs the distance types too.
+    /// Everything the card reads. The card's request shares (writes) nothing; `requestWrite()` asks only to write State
+    /// of Mind (`writeShareTypes`). A workout's distance needs the distance types too.
     static var readTypes: Set<HKObjectType> {
         [
             HKCategoryType(.sleepAnalysis), HKQuantityType(.heartRateVariabilitySDNN),
             HKQuantityType(.restingHeartRate), HKQuantityType(.stepCount), HKQuantityType(.appleExerciseTime),
             HKQuantityType(.timeInDaylight), HKObjectType.workoutType(), HKQuantityType(.distanceWalkingRunning),
-            HKQuantityType(.distanceCycling), HKQuantityType(.distanceSwimming),
+            HKQuantityType(.distanceCycling), HKQuantityType(.distanceSwimming), HKSampleType.stateOfMindType(),
         ]
     }
 
@@ -134,6 +158,46 @@ struct HealthKitReader: HealthReading {
         }
     }
 
+    func stateOfMind(in interval: DateInterval) async throws -> MoodCheckIn? {
+        let startsInside = HKQuery.predicateForSamples(
+            withStart: interval.start, end: interval.end, options: .strictStartDate)
+        let descriptor = HKSampleQueryDescriptor(
+            predicates: [.stateOfMind(startsInside)], sortDescriptors: [SortDescriptor(\.startDate)])
+        return Self.dayMood(try await descriptor.result(for: store)).map(Self.checkIn)
+    }
+
+    /// The day's mood: the last daily mood, else the last momentary emotion (by date). Nil without either.
+    static func dayMood(_ samples: [HKStateOfMind]) -> HKStateOfMind? {
+        let byDate = samples.sorted { $0.startDate < $1.startDate }
+        return byDate.last { $0.kind == .dailyMood } ?? byDate.last { $0.kind == .momentaryEmotion }
+    }
+
+    /// A sample as a check-in: Apple's classification of its valence (as the Health app shows it; its raw values are
+    /// the steps, 1 to 7), and the words this app knows, in order.
+    static func checkIn(_ sample: HKStateOfMind) -> MoodCheckIn {
+        MoodCheckIn(
+            valence: MoodValence(rawValue: sample.valenceClassification.rawValue) ?? MoodValence(value: sample.valence),
+            labels: sample.labels.compactMap { MoodLabel(healthKit: $0) },
+            associations: sample.associations.compactMap { MoodAssociation(healthKit: $0) })
+    }
+
+    /// One daily mood at `date`: the step's value and Apple's words. Words that are not Apple's (`otherLabels`,
+    /// `otherAssociations`) stay in the entry only.
+    static func sample(_ checkIn: MoodCheckIn, at date: Date) -> HKStateOfMind {
+        HKStateOfMind(
+            date: date, kind: .dailyMood, valence: checkIn.valence.value, labels: checkIn.labels.map(\.healthKit),
+            associations: checkIn.associations.map(\.healthKit))
+    }
+
+    static func writeStatus(_ status: HKAuthorizationStatus) -> MoodWriteStatus {
+        switch status {
+        case .sharingAuthorized: .allowed
+        case .sharingDenied: .denied
+        case .notDetermined: .notAsked
+        @unknown default: .notAsked
+        }
+    }
+
     // MARK: Mappings
 
     private static func overlapping(_ interval: DateInterval) -> NSPredicate {
@@ -173,6 +237,170 @@ struct HealthKitReader: HealthReading {
             .filter { $0.key.identifier.hasPrefix("HKQuantityTypeIdentifierDistance") }
             .compactMap { $0.value.sumQuantity()?.doubleValue(for: .meter()) }
         return distances.isEmpty ? nil : distances.reduce(0, +)
+    }
+}
+
+/// The mood check-in's writes, with the reader's own `HKHealthStore` (the app keeps one for its life).
+extension HealthKitReader: MoodHealthWriting {
+    func writeStatus() -> MoodWriteStatus {
+        Self.writeStatus(store.authorizationStatus(for: HKSampleType.stateOfMindType()))
+    }
+
+    /// What Settings' "Save moods to Apple Health" asks: to write State of Mind, and to read nothing (read access is
+    /// asked only from the "Your day" card).
+    static var writeShareTypes: Set<HKSampleType> { [HKSampleType.stateOfMindType()] }
+    static var writeReadTypes: Set<HKObjectType> { [] }
+
+    func requestWrite() async -> MoodWriteStatus {
+        // A failed request changes nothing: the status then says what Health allows.
+        try? await store.requestAuthorization(toShare: Self.writeShareTypes, read: Self.writeReadTypes)
+        return writeStatus()
+    }
+
+    func save(_ checkIn: MoodCheckIn, at date: Date) async throws {
+        try await store.save(Self.sample(checkIn, at: date))
+    }
+}
+
+/// Apple's State of Mind words by name: one switch each way. Every `MoodLabel` has Apple's label and back.
+extension MoodLabel {
+    var healthKit: HKStateOfMind.Label {
+        switch self {
+        case .amazed: .amazed
+        case .amused: .amused
+        case .angry: .angry
+        case .annoyed: .annoyed
+        case .anxious: .anxious
+        case .ashamed: .ashamed
+        case .brave: .brave
+        case .calm: .calm
+        case .confident: .confident
+        case .content: .content
+        case .disappointed: .disappointed
+        case .discouraged: .discouraged
+        case .disgusted: .disgusted
+        case .drained: .drained
+        case .embarrassed: .embarrassed
+        case .excited: .excited
+        case .frustrated: .frustrated
+        case .grateful: .grateful
+        case .guilty: .guilty
+        case .happy: .happy
+        case .hopeful: .hopeful
+        case .hopeless: .hopeless
+        case .indifferent: .indifferent
+        case .irritated: .irritated
+        case .jealous: .jealous
+        case .joyful: .joyful
+        case .lonely: .lonely
+        case .overwhelmed: .overwhelmed
+        case .passionate: .passionate
+        case .peaceful: .peaceful
+        case .proud: .proud
+        case .relieved: .relieved
+        case .sad: .sad
+        case .satisfied: .satisfied
+        case .scared: .scared
+        case .stressed: .stressed
+        case .surprised: .surprised
+        case .worried: .worried
+        }
+    }
+
+    /// Nil for a label this app does not know (a newer one).
+    init?(healthKit label: HKStateOfMind.Label) {
+        switch label {
+        case .amazed: self = .amazed
+        case .amused: self = .amused
+        case .angry: self = .angry
+        case .annoyed: self = .annoyed
+        case .anxious: self = .anxious
+        case .ashamed: self = .ashamed
+        case .brave: self = .brave
+        case .calm: self = .calm
+        case .confident: self = .confident
+        case .content: self = .content
+        case .disappointed: self = .disappointed
+        case .discouraged: self = .discouraged
+        case .disgusted: self = .disgusted
+        case .drained: self = .drained
+        case .embarrassed: self = .embarrassed
+        case .excited: self = .excited
+        case .frustrated: self = .frustrated
+        case .grateful: self = .grateful
+        case .guilty: self = .guilty
+        case .happy: self = .happy
+        case .hopeful: self = .hopeful
+        case .hopeless: self = .hopeless
+        case .indifferent: self = .indifferent
+        case .irritated: self = .irritated
+        case .jealous: self = .jealous
+        case .joyful: self = .joyful
+        case .lonely: self = .lonely
+        case .overwhelmed: self = .overwhelmed
+        case .passionate: self = .passionate
+        case .peaceful: self = .peaceful
+        case .proud: self = .proud
+        case .relieved: self = .relieved
+        case .sad: self = .sad
+        case .satisfied: self = .satisfied
+        case .scared: self = .scared
+        case .stressed: self = .stressed
+        case .surprised: self = .surprised
+        case .worried: self = .worried
+        @unknown default: return nil
+        }
+    }
+}
+
+/// Apple's State of Mind associations by name: one switch each way.
+extension MoodAssociation {
+    var healthKit: HKStateOfMind.Association {
+        switch self {
+        case .community: .community
+        case .currentEvents: .currentEvents
+        case .dating: .dating
+        case .education: .education
+        case .family: .family
+        case .fitness: .fitness
+        case .friends: .friends
+        case .health: .health
+        case .hobbies: .hobbies
+        case .identity: .identity
+        case .money: .money
+        case .partner: .partner
+        case .selfCare: .selfCare
+        case .spirituality: .spirituality
+        case .tasks: .tasks
+        case .travel: .travel
+        case .weather: .weather
+        case .work: .work
+        }
+    }
+
+    /// Nil for an association this app does not know (a newer one).
+    init?(healthKit association: HKStateOfMind.Association) {
+        switch association {
+        case .community: self = .community
+        case .currentEvents: self = .currentEvents
+        case .dating: self = .dating
+        case .education: self = .education
+        case .family: self = .family
+        case .fitness: self = .fitness
+        case .friends: self = .friends
+        case .health: self = .health
+        case .hobbies: self = .hobbies
+        case .identity: self = .identity
+        case .money: self = .money
+        case .partner: self = .partner
+        case .selfCare: self = .selfCare
+        case .spirituality: self = .spirituality
+        case .tasks: self = .tasks
+        case .travel: self = .travel
+        case .weather: self = .weather
+        case .work: self = .work
+        @unknown default: return nil
+        }
     }
 }
 

@@ -165,6 +165,9 @@ final class AppModel {
     /// `HKHealthStore`, one `EKEventStore`, made on its first use). Nothing is asked until the card asks. Nil: not on
     /// this iPhone.
     @ObservationIgnored private let health: (any HealthReading)?
+    /// Writes the mood check-ins saved with Done to Apple Health, when Settings › Your day › "Save moods to Apple
+    /// Health" is on: by default the same `HealthKitReader` as `health` (one `HKHealthStore`). Nil: not on this iPhone.
+    @ObservationIgnored private let moodWriter: (any MoodHealthWriting)?
     @ObservationIgnored private let calendarEvents: (any CalendarReading)?
     /// The places of a day's photos for the card; nil: from `library` and Immich (`PhotoDayPlaces`).
     @ObservationIgnored private let dayPlaces: (any DayPlaceFinding)?
@@ -204,10 +207,13 @@ final class AppModel {
         openPause: (@Sendable () async -> Void)? = nil,
         health: (any HealthReading)? = HealthKitReader.available(),
         calendarEvents: (any CalendarReading)? = EventKitReader(),
-        dayPlaces: (any DayPlaceFinding)? = nil
+        dayPlaces: (any DayPlaceFinding)? = nil,
+        moodWriter: (any MoodHealthWriting)? = nil
     ) {
         self.vault = vault
         self.health = health
+        // Nil: the reader writes too (`HealthKitReader` is both), so the app keeps one `HKHealthStore`.
+        self.moodWriter = moodWriter ?? (health as? any MoodHealthWriting)
         self.calendarEvents = calendarEvents
         self.dayPlaces = dayPlaces
         self.exportDirectory = exportDirectory
@@ -666,13 +672,75 @@ final class AppModel {
         return resumeEntryID
     }
 
-    /// What the editor uses: the library, Immich through the media layer, places, the location, and Today's photos.
+    /// What the editor uses: the library, Immich through the media layer, places, the location, Today's photos, the
+    /// "Your day" card, and the mood check-in's write to Apple Health (nil while "Save moods to Apple Health" is off).
     func editorServices() -> EditorServices {
         EditorServices(
             library: library, immichSearch: media?.endpoint, immichLookup: media?.endpoint, placeNames: placeNames,
             placeSearch: placeSearch, location: location,
             makeTodayPhotos: { [unowned self] day in self.makeTodayPhotosModel(day: day, purpose: .addToEntry) },
-            makeYourDay: { [unowned self] day in self.makeYourDay(day: day) })
+            makeYourDay: { [unowned self] day in self.makeYourDay(day: day) },
+            saveMood: makeSaveMood())
+    }
+
+    // MARK: Mood check-in
+
+    /// Health can keep moods on this iPhone: Settings shows "Save moods to Apple Health".
+    var canSaveMoodsToHealth: Bool { moodWriter != nil }
+
+    /// Settings › Your day › "Save moods to Apple Health" (off by default).
+    private(set) var moodToHealth: Bool {
+        get {
+            access(keyPath: \.moodToHealth)
+            return config.moodToHealth
+        }
+        set {
+            withMutation(keyPath: \.moodToHealth) { config.moodToHealth = newValue }
+        }
+    }
+
+    /// Settings' switch. On asks Health to allow writing State of Mind (`requestWrite`: the system sheet shows only the
+    /// first time) and turns on only after Health allows it (never while it asks); it returns Health's answer. Off
+    /// stops the writes; nil.
+    @discardableResult
+    func setMoodToHealth(_ on: Bool) async -> MoodWriteStatus? {
+        guard on, let moodWriter else {
+            moodToHealth = false
+            return nil
+        }
+        let status = await moodWriter.requestWrite()
+        moodToHealth = status == .allowed
+        return status
+    }
+
+    /// Settings › Your day on appear: the switch is on, but Health no longer allows writing State of Mind (the user
+    /// changed it in the Health app). The switch goes off; true, so Settings shows the note. Health is not asked.
+    func turnOffMoodToHealthIfDenied() -> Bool {
+        guard moodToHealth, let moodWriter, moodWriter.writeStatus() == .denied else { return false }
+        moodToHealth = false
+        return true
+    }
+
+    /// The editor's write of a check-in for journal day `day`, at `moodSampleDate`. Errors are ignored: the mood is in
+    /// the entry anyway. Nil while the switch is off or without Health; the switch is read again when it writes, so
+    /// turned off after the editor opened, nothing is written.
+    private func makeSaveMood() -> ((MoodCheckIn, String) async -> Void)? {
+        guard config.moodToHealth, let moodWriter else { return nil }
+        return { [weak self] checkIn, day in
+            guard let self, self.config.moodToHealth else { return }
+            try? await moodWriter.save(checkIn, at: self.moodSampleDate(forDay: day))
+        }
+    }
+
+    /// When a check-in for journal day `day` goes into Health: now for today's journal day (also after midnight, while
+    /// the day before is still the journal day), else that day at 20:00 on this iPhone's clock (never later than now).
+    func moodSampleDate(forDay day: String) -> Date {
+        let now = currentDate()
+        guard day != journalDay(), let noon = EntryDay.date(from: day) else { return now }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .current
+        let evening = calendar.date(bySettingHour: 20, minute: 0, second: 0, of: noon) ?? noon
+        return min(evening, now)
     }
 
     // MARK: Your day
