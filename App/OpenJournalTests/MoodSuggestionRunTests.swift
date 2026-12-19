@@ -84,9 +84,15 @@ struct MoodSuggestionRunTests {
         var isOn: Bool { calls.last ?? false }
     }
 
-    /// The entries open in the editor.
+    /// The entries open in the editor. `checked` sees each check (the run checks again right before a save).
     private final class OpenEntries {
         var ids: Set<UUID> = []
+        var checked: (UUID) -> Void = { _ in }
+    }
+
+    /// The run's `saved` calls: each starts a sync in the app.
+    private final class Syncs {
+        var count = 0
     }
 
     /// Writes to Apple Health that never should happen.
@@ -156,12 +162,17 @@ struct MoodSuggestionRunTests {
     }
 
     private func make(
-        _ journal: TestJournal, inferrer: TestInferrer, open: OpenEntries = OpenEntries(), awake: Awake = Awake()
+        _ journal: TestJournal, inferrer: TestInferrer, open: OpenEntries = OpenEntries(), awake: Awake = Awake(),
+        syncs: Syncs = Syncs()
     ) -> MoodSuggestionRun {
         MoodSuggestionRun(
-            repository: journal.repository, inferrer: inferrer, isOpenInEditor: { open.ids.contains($0) },
+            repository: journal.repository, inferrer: inferrer,
+            isOpenInEditor: { id in
+                open.checked(id)
+                return open.ids.contains(id)
+            },
             hasDefaultTitle: { EntryDay.isDefaultTitle($0.title, of: $0.day) }, keepAwake: { awake.calls.append($0) },
-            noteTime: .milliseconds(50))
+            saved: { syncs.count += 1 }, noteTime: .milliseconds(50))
     }
 
     private func stored(_ id: UUID, in journal: TestJournal) -> Entry? {
@@ -340,7 +351,7 @@ struct MoodSuggestionRunTests {
     /// Start after Stop goes on: the review list and the counts stay, and the model reads only the entries not read
     /// yet (the one it was reading at Stop again). Start after a run that ended is a new run: the counts start again and
     /// every entry with no mood is read again.
-    @Test func startAfterStopContinues() async throws {
+    @Test(.timeLimit(.minutes(1))) func startAfterStopContinues() async throws {
         let reading = entry(
             "2026-12-15", title: "Reading", body: "A quiet evening at home with a novel by the window until late.")
         var first = tired
@@ -379,8 +390,104 @@ struct MoodSuggestionRunTests {
         #expect(run.state == .finished(saved: 0, review: 3, skipped: 0))
     }
 
+    /// Stop starts a sync for what the run saved; a run that saved nothing starts none. The run's end syncs its own
+    /// saves, and each Accept syncs.
+    @Test(.timeLimit(.minutes(1))) func stopSyncsTheSaves() async throws {
+        let (journal, saved) = try await journal([gym, tired, calm])
+        defer { journal.cleanUp() }
+        let inferrer = TestInferrer()
+        let syncs = Syncs()
+        let run = make(journal, inferrer: inferrer, syncs: syncs)
+        let held = inferrer.hold("tired")
+        run.start()
+        await held.arrived.wait()
+        #expect(syncs.count == 0)
+        run.cancel()
+        #expect(stored(saved[0].id, in: journal)?.extras == [Self.happy.extra])
+        #expect(syncs.count == 1)
+        held.release.open()
+
+        // Start goes on; this part saves nothing, so its end starts no sync.
+        run.start()
+        await run.runTask?.value
+        #expect(run.state == .finished(saved: 1, review: 2, skipped: 0))
+        #expect(syncs.count == 1)
+        await run.accept(try #require(run.review.first { $0.id == saved[1].id }))
+        #expect(syncs.count == 2)
+
+        // Stop with nothing saved: no sync.
+        let again = inferrer.hold("river")
+        run.start()
+        await again.arrived.wait()
+        run.cancel()
+        again.release.open()
+        #expect(run.state == .stopped(saved: 0, review: 0, left: 1))
+        #expect(syncs.count == 2)
+    }
+
+    /// A save that ends after Stop counts for the stopped run, and starts its own sync (Stop's came before it).
+    @Test(.timeLimit(.minutes(1))) func saveAfterStopSyncs() async throws {
+        let (journal, saved) = try await journal([gym, tired])
+        defer { journal.cleanUp() }
+        let open = OpenEntries()
+        let syncs = Syncs()
+        var stopper: MoodSuggestionRun?
+        var checks = 0
+        // The second check of the gym entry is right before its save: Stop comes in then.
+        open.checked = { id in
+            guard id == saved[0].id else { return }
+            checks += 1
+            if checks == 2 { stopper?.cancel() }
+        }
+        let run = make(journal, inferrer: TestInferrer(), open: open, syncs: syncs)
+        stopper = run
+        run.start()
+        await run.runTask?.value
+        #expect(checks == 2)
+        #expect(await eventually { syncs.count == 1 })
+        #expect(stored(saved[0].id, in: journal)?.extras == [Self.happy.extra])
+        #expect(run.state == .stopped(saved: 1, review: 0, left: 1))
+    }
+
+    /// The lock (`clear()`) never starts a sync, also for a save that ends after it.
+    @Test(.timeLimit(.minutes(1))) func clearStartsNoSync() async throws {
+        let (journal, saved) = try await journal([gym, tired, calm])
+        defer { journal.cleanUp() }
+        let inferrer = TestInferrer()
+        let syncs = Syncs()
+        let run = make(journal, inferrer: inferrer, syncs: syncs)
+        let held = inferrer.hold("tired")
+        run.start()
+        await held.arrived.wait()
+        #expect(stored(saved[0].id, in: journal)?.extras == [Self.happy.extra])
+        run.clear()
+        held.release.open()
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(syncs.count == 0)
+
+        let (other, otherSaved) = try await self.journal([gym])
+        defer { other.cleanUp() }
+        let open = OpenEntries()
+        let otherSyncs = Syncs()
+        var stopper: MoodSuggestionRun?
+        var checks = 0
+        open.checked = { id in
+            guard id == otherSaved[0].id else { return }
+            checks += 1
+            if checks == 2 { stopper?.clear() }
+        }
+        let locked = make(other, inferrer: TestInferrer(), open: open, syncs: otherSyncs)
+        stopper = locked
+        locked.start()
+        await locked.runTask?.value
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(checks == 2)
+        #expect(otherSyncs.count == 0)
+        #expect(locked.state == .idle)
+    }
+
     /// A Skip while stopped: Start goes on, and the skipped entry is not read again.
-    @Test func skipWhileStoppedIsNotReadAgain() async throws {
+    @Test(.timeLimit(.minutes(1))) func skipWhileStoppedIsNotReadAgain() async throws {
         let (journal, saved) = try await journal([gym, tired, calm])
         defer { journal.cleanUp() }
         let inferrer = TestInferrer()

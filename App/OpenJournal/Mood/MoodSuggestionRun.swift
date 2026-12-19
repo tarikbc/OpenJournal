@@ -89,6 +89,8 @@ final class MoodSuggestionRun {
     @ObservationIgnored private var queue: [Entry] = []
     /// Rows with a save running: a second tap does nothing.
     @ObservationIgnored private var saving: Set<UUID> = []
+    /// The run saved entries that no sync was started for yet (`syncSaves()`).
+    @ObservationIgnored private var unsynced = false
 
     /// `isOpenInEditor`: the editor has that entry open now. `hasDefaultTitle`: the entry's title is its day's default
     /// title (not read). `keepAwake`: true keeps the screen from locking by itself, false lets it lock again.
@@ -161,7 +163,7 @@ final class MoodSuggestionRun {
     }
 
     /// Stop: the run ends at once and its result so far shows; Start goes on from there. The answer the model is
-    /// working on is dropped, and its entry counts as not read.
+    /// working on is dropped, and its entry counts as not read. The entries saved so far start a sync (`saved`).
     func cancel() {
         guard isRunning else { return }
         generation += 1
@@ -170,6 +172,7 @@ final class MoodSuggestionRun {
         queue = []
         setAwake(false)
         showStopped()
+        syncSaves()
     }
 
     /// Accept: the suggestion is saved over the entry as listed.
@@ -206,6 +209,8 @@ final class MoodSuggestionRun {
         done = []
         total = 0
         queue = []
+        // The lock stops every sync: none starts here.
+        unsynced = false
         state = .idle
         setAwake(false)
     }
@@ -214,10 +219,9 @@ final class MoodSuggestionRun {
 
     /// Reads `queue` one entry at a time while this run is the current one.
     private func run(in repository: JournalRepository, generation mine: Int) async {
-        var savedAny = false
         while isCurrent(mine), !queue.isEmpty {
             let entry = queue.removeFirst()
-            if await suggest(for: entry, in: repository, generation: mine) { savedAny = true }
+            await suggest(for: entry, in: repository, generation: mine)
             guard isCurrent(mine) else { return }
             state = .running(done: done.count, total: total)
         }
@@ -226,18 +230,18 @@ final class MoodSuggestionRun {
         queue = []
         setAwake(false)
         showFinished()
-        if savedAny { saved() }
+        syncSaves()
     }
 
-    /// One candidate: skipped, listed, or saved (true). It is done (`done`) once skipped or answered; an answer that
-    /// comes after Stop is dropped, and the entry stays not read.
-    private func suggest(for entry: Entry, in repository: JournalRepository, generation mine: Int) async -> Bool {
+    /// One candidate: skipped, listed, or saved. It is done (`done`) once skipped or answered; an answer that comes after
+    /// Stop is dropped, and the entry stays not read.
+    private func suggest(for entry: Entry, in repository: JournalRepository, generation mine: Int) async {
         // An entry open in the editor is left alone: a save here would make the editor's next save a copy.
         guard !isOpenInEditor(entry.id), let text = MoodSuggestionText.text(of: entry, hasDefaultTitle: hasDefaultTitle)
         else {
             done.insert(entry.id)
             skippedCount += 1
-            return false
+            return
         }
         let suggestion: MoodSuggestion
         do {
@@ -248,34 +252,48 @@ final class MoodSuggestionRun {
                 done.insert(entry.id)
                 skippedCount += 1
             }
-            return false
+            return
         }
-        guard isCurrent(mine) else { return false }
+        guard isCurrent(mine) else { return }
         done.insert(entry.id)
         if MoodBackfill.needsReview(suggestion) {
             review.append(
                 ReviewItem(
                     id: entry.id, day: entry.day, title: title(of: entry), suggestion: suggestion, shown: entry))
-            return false
+            return
         }
         // Checked again right before the save: the editor may have opened the entry while the model read it.
         guard !isOpenInEditor(entry.id), let updated = MoodBackfill.applying(suggestion, to: entry) else {
             skippedCount += 1
-            return false
+            return
         }
         let list = listGeneration
+        var stored = true
         do {
             try await repository.replace(entry, with: updated)
         } catch {
             // Changed since the list, deleted, unreadable, or the journal locked.
-            if isCurrent(mine) { skippedCount += 1 }
-            return false
+            stored = false
         }
-        // A save that ended after Stop still counts for this run's result.
-        guard self.repository != nil, list == listGeneration else { return false }
-        savedCount += 1
-        updateResult()
-        return true
+        // The lock came in meanwhile: nothing more.
+        guard self.repository != nil else { return }
+        // A save that ended after Stop still counts for this run's result (not after a new run).
+        if list == listGeneration {
+            if stored { savedCount += 1 } else { skippedCount += 1 }
+            updateResult()
+        }
+        guard stored else { return }
+        unsynced = true
+        // Stopped meanwhile: Stop's sync came before this save, so it starts its own.
+        if !isCurrent(mine) { syncSaves() }
+    }
+
+    /// The run's saves not synced yet go to the server: `saved` starts a sync. At the end of a run and at Stop, never at
+    /// the lock.
+    private func syncSaves() {
+        guard unsynced else { return }
+        unsynced = false
+        saved()
     }
 
     // MARK: The review list
