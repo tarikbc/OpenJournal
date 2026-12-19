@@ -68,6 +68,43 @@ struct EditorDraftMoodTests {
         #expect(draft.cancel() == .close)
     }
 
+    /// The sheet opened again in the same editor starts on the valence picked there, not on the one its text reads as
+    /// ("Calm" alone reads as Pleasant), and a second Save keeps it for Apple Health.
+    @Test func reopeningKeepsTheValence() async throws {
+        let journal = try TestJournal()
+        defer { journal.cleanUp() }
+        let repository = journal.repository
+        try await repository.load()
+        let draft = EditorDraft(repository: repository, entry: nil, now: Self.evening)
+
+        let first = MoodSheetModel(current: draft.mood)
+        first.valence = .veryPleasant
+        first.toggle(.calm)
+        draft.setMood(first.result)
+        #expect(draft.extras == [Extra(kind: "mood", text: "Calm")])
+
+        let again = MoodSheetModel(current: draft.mood)
+        #expect(again.valence == .veryPleasant)
+        #expect(again.labels == [.calm])
+        #expect(!again.hasChanges)
+        again.toggle(MoodAssociation.work)
+        draft.setMood(again.result)
+        #expect(draft.extras == [Extra(kind: "mood", text: "Calm · Work")])
+        #expect(draft.moodToWrite?.valence == .veryPleasant)
+        #expect(draft.moodToWrite == MoodCheckIn(valence: .veryPleasant, labels: [.calm], associations: [.work]))
+
+        // Once the card's Health mood takes the check-in out, the entry's mood is read from its text again.
+        draft.removeMood()
+        draft.setMood(MoodCheckIn(valence: .veryPleasant, labels: [.calm]))
+        let item = DayItem(
+            id: "mood", kind: .mood, title: "Calm", detail: "Mood from Health",
+            extra: Extra(kind: "mood", text: "Calm"), bullet: nil, accessibilityText: "Mood: Calm")
+        draft.toggle(item)
+        draft.toggle(item)
+        #expect(draft.moodToWrite == nil)
+        #expect(draft.mood?.valence == .pleasant)
+    }
+
     @Test func removeMoodClearsWrite() async throws {
         let journal = try TestJournal()
         defer { journal.cleanUp() }

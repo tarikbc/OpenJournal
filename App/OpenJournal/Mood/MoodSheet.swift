@@ -3,8 +3,8 @@ import SwiftUI
 
 /// The editor's mood check-in, as the Health app's State of Mind: how the day felt on a seven-step slider, the feeling
 /// words (the chosen side's first), and what had the biggest impact. Words of the entry that are not Apple's show as
-/// plain chips and are kept. Save (on after a change) gives the check-in to the editor; "Remove mood" shows when the
-/// entry has a mood. Nothing is saved until the editor's Done.
+/// plain chips and are kept. Save (on for a new check-in, else after a change) gives the check-in to the editor;
+/// "Remove mood" shows when the entry has a mood. Nothing is saved until the editor's Done.
 struct MoodSheet: View {
     let model: MoodSheetModel
     let onSave: (MoodCheckIn) -> Void

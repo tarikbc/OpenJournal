@@ -63,6 +63,13 @@ struct MoodHealthTests {
         #expect(HealthKitReader.readTypes.contains(HKSampleType.stateOfMindType()))
     }
 
+    /// Settings' "Save moods to Apple Health" asks only to write State of Mind: it never asks for the card's reads
+    /// (Health access to read is asked only from the card).
+    @Test func writeRequestAsksOnlyToShareStateOfMind() {
+        #expect(HealthKitReader.writeShareTypes == [HKSampleType.stateOfMindType()])
+        #expect(HealthKitReader.writeReadTypes.isEmpty)
+    }
+
     /// The day's mood: its last daily mood, else its last momentary emotion; none without a sample.
     @Test func daysMoodPrefersTheDailyMood() {
         let early = Self.sample(.dailyMood, at: Self.at(9), labels: [.sad])
@@ -87,6 +94,32 @@ struct MoodHealthTests {
 
         let bare = Self.sample(.momentaryEmotion, at: Self.at(8), valence: -0.95, labels: [])
         #expect(HealthKitReader.checkIn(bare) == MoodCheckIn(valence: .veryUnpleasant))
+    }
+
+    /// The card's step is Apple's own classification of the sample (as the Health app shows it): Apple's seven
+    /// classifications have the raw values of the steps, 1 to 7. Just under a bin's edge Apple and the step's bins can
+    /// differ; the card follows Apple.
+    @Test func valenceIsApplesClassification() {
+        let pairs: [(HKStateOfMind.ValenceClassification, MoodValence)] = [
+            (.veryUnpleasant, .veryUnpleasant), (.unpleasant, .unpleasant), (.slightlyUnpleasant, .slightlyUnpleasant),
+            (.neutral, .neutral), (.slightlyPleasant, .slightlyPleasant), (.pleasant, .pleasant),
+            (.veryPleasant, .veryPleasant),
+        ]
+        for (classification, step) in pairs {
+            #expect(classification.rawValue == step.rawValue)
+            #expect(MoodValence(rawValue: classification.rawValue) == step)
+            // A sample at the step's value is that step.
+            let sample = Self.sample(.dailyMood, at: Self.at(20), valence: step.value, labels: [])
+            #expect(sample.valenceClassification == classification)
+            #expect(HealthKitReader.checkIn(sample).valence == step)
+        }
+
+        // Just under the edge of Very Pleasant: Apple says Pleasant, the bins say Very Pleasant.
+        let edge = 0.714_285_714_285_714_19
+        let sample = Self.sample(.dailyMood, at: Self.at(20), valence: edge, labels: [])
+        #expect(sample.valenceClassification == .pleasant)
+        #expect(MoodValence(value: edge) == .veryPleasant)
+        #expect(HealthKitReader.checkIn(sample).valence == .pleasant)
     }
 
     /// A check-in is written as one daily mood at `date`, with the step's value and Apple's words. Words that are not

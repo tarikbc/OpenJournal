@@ -5,11 +5,21 @@ import UIKit
 
 /// Fake photos for the `-uitest-memory` launch mode: a photo library with two photos not yet in Immich, an Immich
 /// that answers from this process (`DemoImmich`), and fixed place names. Every picture is drawn here; nothing is read
-/// from Photos and no request leaves the app. All on today's journal day.
+/// from Photos and no request leaves the app. All on today's journal day (the `-uitest-now` clock's, when it is given).
 enum DemoPhotos {
-    /// Today's journal day at launch, at `hour`:`minute` local time.
+    /// "-uitest-now <seconds since 1970>": the launch's fixed wall clock; nil without it (the real clock).
+    static let fixedNow: Date? = {
+        let arguments = CommandLine.arguments
+        guard let index = arguments.firstIndex(of: "-uitest-now"), index + 1 < arguments.count,
+            let seconds = TimeInterval(arguments[index + 1])
+        else { return nil }
+        return Date(timeIntervalSince1970: seconds)
+    }()
+
+    /// Today's journal day at launch, at `hour`:`minute` local time. With `-uitest-now`, the journal day of that clock,
+    /// so a UI test's photos are on its fixed day whatever the real day is.
     static func time(_ hour: Int, _ minute: Int, second: Int = 0) -> Date {
-        let day = EntryDay.date(from: EntryDay.journalDay(for: Date())) ?? Date()
+        let day = EntryDay.date(from: EntryDay.journalDay(for: fixedNow ?? Date())) ?? Date()
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = .current
         return calendar.date(bySettingHour: hour, minute: minute, second: second, of: day) ?? day
