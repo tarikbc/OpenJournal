@@ -113,4 +113,45 @@ struct VideoModelTests {
         try await Task.sleep(for: .milliseconds(50))
         #expect(model.streamURL == nil)
     }
+
+    /// A video that AVFoundation cannot play (its item fails): the player stops and drops its item, and the page says
+    /// so instead of a black player. Immich says the asset is gone: "Not in Immich".
+    @Test func failedItemShowsCannotPlay() async throws {
+        let folder = TemporaryFolder()
+        defer { folder.cleanUp() }
+        try FileManager.default.createDirectory(at: folder.url, withIntermediateDirectories: true)
+        let broken = folder.url.appendingPathComponent("broken.mov")
+        try Data("not a video".utf8).write(to: broken)
+
+        let media = FakeMedia(picture: .failure(URLError(.notConnectedToInternet)), video: broken)
+        let model = VideoModel(assetId: UUID().uuidString, media: media)
+        await model.load()
+        guard case .ready(let player) = model.state else {
+            Issue.record("expected a player, got \(model.state)")
+            return
+        }
+        #expect(await eventually { model.state == .unplayable })
+        #expect(player.currentItem == nil)
+        #expect(VideoModel.unplayableText == "This video cannot play")
+
+        let gone = FakeMedia(
+            picture: .failure(URLError(.notConnectedToInternet)), existence: .success(false), video: broken)
+        let missing = VideoModel(assetId: UUID().uuidString, media: gone)
+        await missing.load()
+        #expect(await eventually { missing.state == .missing })
+    }
+
+    /// An item that failed on the network shows "offline" (the next network change builds the player again); any other
+    /// failure asks Immich whether the asset is there.
+    @Test func networkFailuresAreOffline() {
+        let url = NSError(domain: NSURLErrorDomain, code: NSURLErrorNetworkConnectionLost)
+        let wrapped = NSError(domain: AVFoundationErrorDomain, code: -11800, userInfo: [NSUnderlyingErrorKey: url])
+        let deeper = NSError(domain: "CoreMediaErrorDomain", code: -12938, userInfo: [NSUnderlyingErrorKey: wrapped])
+        #expect(VideoModel.isNetworkError(url))
+        #expect(VideoModel.isNetworkError(wrapped))
+        #expect(VideoModel.isNetworkError(deeper))
+        #expect(!VideoModel.isNetworkError(NSError(domain: AVFoundationErrorDomain, code: -11828)))
+        #expect(!VideoModel.isNetworkError(nil))
+    }
 }
+
