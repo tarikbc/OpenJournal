@@ -8,7 +8,7 @@ struct HealthDay: Sendable, Equatable {
     var movement: MovementFact?
     /// The day's workouts, by start.
     var workouts: [WorkoutFact] = []
-    /// The workouts of the seven journal days that end on the day.
+    /// The workouts of the seven journal days that end on the day (at least the day's own).
     var weekWorkouts = 0
 
     /// No sleep, heart, movement or workout: the card shows one line instead.
@@ -54,12 +54,16 @@ enum HealthDayLoader {
         }
     }
 
-    /// The day's HRV and resting heart rate, each compared with the 30 days before. Nil when both are missing.
+    /// The day's HRV and resting heart rate, each compared with the 30 days before. Nil when both are missing. HRV
+    /// counts by journal day (from 05:00); resting heart rate by calendar day (from 00:00), because the Watch writes
+    /// one resting sample per calendar day just after midnight, which a 05:00 day would give to the day before.
     private static func heartFact(day: String, reader: any HealthReading, timeZone: TimeZone) async -> HeartFact? {
-        guard let first = firstHistoryDay(before: day).flatMap({ DayWindows.journalDay($0, timeZone: timeZone) })
+        guard let firstDay = firstHistoryDay(before: day),
+            let journalStart = DayWindows.journalDay(firstDay, timeZone: timeZone)?.start,
+            let calendarStart = DayWindows.calendarDay(firstDay, timeZone: timeZone)?.start
         else { return nil }
-        async let hrv = averages(.hrv, day: day, from: first.start, reader: reader, timeZone: timeZone)
-        async let resting = averages(.resting, day: day, from: first.start, reader: reader, timeZone: timeZone)
+        async let hrv = averages(.hrv, day: day, from: journalStart, reader: reader, timeZone: timeZone)
+        async let resting = averages(.resting, day: day, from: calendarStart, reader: reader, timeZone: timeZone)
         let (hrvDay, restingDay) = await (hrv, resting)
         guard hrvDay.value != nil || restingDay.value != nil else { return nil }
         return HeartFact(
@@ -106,7 +110,8 @@ enum HealthDayLoader {
         }
     }
 
-    /// The day's workouts by start, and how many workouts its week has.
+    /// The day's workouts by start, and how many workouts its week has: never fewer than the day's (a failed week read
+    /// counts the day's only).
     private static func workoutFacts(day: String, reader: any HealthReading, timeZone: TimeZone) async
         -> (day: [WorkoutFact], week: Int)
     {
@@ -116,6 +121,6 @@ enum HealthDayLoader {
         async let dayList = try? reader.workouts(in: dayInterval)
         async let weekList = try? reader.workouts(in: weekInterval)
         let workouts = (await dayList ?? []).sorted { $0.start < $1.start }
-        return (workouts, await weekList?.count ?? 0)
+        return (workouts, max(await weekList?.count ?? 0, workouts.count))
     }
 }

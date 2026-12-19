@@ -28,7 +28,14 @@ enum EntryDay {
     }
 
     static func string(from date: Date) -> String {
-        let c = calendar().dateComponents([.year, .month, .day], from: date)
+        string(from: date, timeZone: .current)
+    }
+
+    /// The calendar day of `date` on a clock in `timeZone` ("yyyy-MM-dd").
+    static func string(from date: Date, timeZone: TimeZone) -> String {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        let c = calendar.dateComponents([.year, .month, .day], from: date)
         return String(format: "%04d-%02d-%02d", c.year ?? 1970, c.month ?? 1, c.day ?? 1)
     }
 

@@ -109,20 +109,26 @@ public enum DayWindows {
 
     /// [day 05:00, day+1 05:00) in `timeZone`. Nil when `day` is not a "yyyy-MM-dd" day.
     public static func journalDay(_ day: String, timeZone: TimeZone) -> DateInterval? {
-        interval(from: day, offset: 0, timeZone: timeZone)
+        interval(from: day, offset: 0, hour: dayStartHour, timeZone: timeZone)
+    }
+
+    /// [day 00:00, day+1 00:00) in `timeZone`: the calendar day, for a value Health keeps per calendar day (resting
+    /// heart rate). Nil when `day` is not a "yyyy-MM-dd" day.
+    public static func calendarDay(_ day: String, timeZone: TimeZone) -> DateInterval? {
+        interval(from: day, offset: 0, hour: 0, timeZone: timeZone)
     }
 
     /// [day-6 05:00, day+1 05:00): seven journal days that end with `day`.
     public static func week(endingOn day: String, timeZone: TimeZone) -> DateInterval? {
-        interval(from: day, offset: -6, timeZone: timeZone)
+        interval(from: day, offset: -6, hour: dayStartHour, timeZone: timeZone)
     }
 
-    private static func interval(from day: String, offset: Int, timeZone: TimeZone) -> DateInterval? {
+    private static func interval(from day: String, offset: Int, hour: Int, timeZone: TimeZone) -> DateInterval? {
         guard let last = CalendarDay(day) else { return nil }
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = timeZone
         func moment(_ day: CalendarDay) -> Date? {
-            calendar.date(from: DateComponents(year: day.year, month: day.month, day: day.day, hour: dayStartHour))
+            calendar.date(from: DateComponents(year: day.year, month: day.month, day: day.day, hour: hour))
         }
         guard let start = moment(last.adding(days: offset)), let end = moment(last.adding(days: 1)), start <= end
         else { return nil }

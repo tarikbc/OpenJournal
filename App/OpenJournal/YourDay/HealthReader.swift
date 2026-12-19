@@ -13,7 +13,7 @@ enum MovementMetric: Sendable {
 /// What the "Your day" card reads from Apple Health. Read only: nothing is ever written to Health, and nothing read
 /// here is stored, logged or sent anywhere.
 protocol HealthReading: Sendable {
-    /// False on a device without Health (an iPad).
+    /// False where Health keeps no data (`HKHealthStore.isHealthDataAvailable()`).
     var isAvailable: Bool { get }
     /// True while the system still has to ask for read access. Health hides read denials: once asked, this is false
     /// whatever the user chose.
@@ -22,8 +22,10 @@ protocol HealthReading: Sendable {
     func requestAccess() async
     /// The sleep samples that overlap `interval`.
     func sleepSamples(in interval: DateInterval) async throws -> [SleepSample]
-    /// The average of each journal day (05:00 to 05:00 in `timeZone`) of the `days` days from `start`, keyed by
-    /// "yyyy-MM-dd". A day with no samples has no key.
+    /// The average of each of the `days` days from `start` (one-day buckets from `start`), keyed by "yyyy-MM-dd": HRV
+    /// by journal day (05:00 to 05:00 in `timeZone`, `start` at 05:00), resting heart rate by calendar day (`start` at
+    /// 00:00), because the Watch writes one resting sample per calendar day, just after midnight. A day with no
+    /// samples has no key.
     func dailyAverages(_ metric: HeartMetric, from start: Date, days: Int, timeZone: TimeZone) async throws
         -> [String: Double]
     /// The total over `interval` (steps, or minutes); nil when Health has none.
@@ -38,7 +40,7 @@ struct HealthKitReader: HealthReading {
 
     private init() {}
 
-    /// Nil on a device without Health.
+    /// Nil where Health keeps no data.
     static func available() -> HealthKitReader? {
         HKHealthStore.isHealthDataAvailable() ? HealthKitReader() : nil
     }
@@ -86,16 +88,36 @@ struct HealthKitReader: HealthReading {
         var result: [String: Double] = [:]
         for statistics in try await descriptor.result(for: store).statistics() {
             guard let average = statistics.averageQuantity() else { continue }
-            result[EntryDay.journalDay(for: statistics.startDate, timeZone: timeZone)] = average.doubleValue(for: unit)
+            let key = Self.dayKey(metric, start: statistics.startDate, end: statistics.endDate, timeZone: timeZone)
+            result[key] = average.doubleValue(for: unit)
         }
         return result
+    }
+
+    /// The day a bucket of `dailyAverages` counts for: the day of its middle, so a daylight saving change that moves
+    /// the bucket's ends by an hour does not move its day. Resting heart rate: the calendar day; HRV: the journal day.
+    static func dayKey(_ metric: HeartMetric, start: Date, end: Date, timeZone: TimeZone) -> String {
+        let middle = start.addingTimeInterval(end.timeIntervalSince(start) / 2)
+        return switch metric {
+        case .resting: EntryDay.string(from: middle, timeZone: timeZone)
+        case .hrv: EntryDay.journalDay(for: middle, timeZone: timeZone)
+        }
     }
 
     func total(_ metric: MovementMetric, in interval: DateInterval) async throws -> Double? {
         let (type, unit) = Self.quantity(metric)
         let descriptor = HKStatisticsQueryDescriptor(
             predicate: .quantitySample(type: type, predicate: Self.overlapping(interval)), options: .cumulativeSum)
-        return try await descriptor.result(for: store)?.sumQuantity()?.doubleValue(for: unit)
+        do {
+            return try await descriptor.result(for: store)?.sumQuantity()?.doubleValue(for: unit)
+        } catch let error where Self.isNoData(error) {
+            return nil
+        }
+    }
+
+    /// Health's "no data" error (a statistics query over a span with no samples): no total, not a failure.
+    static func isNoData(_ error: any Error) -> Bool {
+        (error as? HKError)?.code == .errorNoData
     }
 
     func workouts(in interval: DateInterval) async throws -> [WorkoutFact] {

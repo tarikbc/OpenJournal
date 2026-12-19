@@ -33,6 +33,10 @@ import Testing
         #expect(DayWindows.week(endingOn: "2026-12-19", timeZone: tz)?.start == at("2026-12-13 05:00"))
         #expect(DayWindows.week(endingOn: "2026-12-19", timeZone: tz)?.end == at("2026-12-20 05:00"))
         #expect(DayWindows.journalDay("nope", timeZone: tz) == nil)
+        #expect(
+            DayWindows.calendarDay("2026-12-19", timeZone: tz)
+                == DateInterval(start: at("2026-12-19 00:00"), end: at("2026-12-20 00:00")))
+        #expect(DayWindows.calendarDay("nope", timeZone: tz) == nil)
     }
 
     @Test func textRules() {

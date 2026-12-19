@@ -6,8 +6,8 @@ import Testing
 @testable import OpenJournal
 
 /// The Health part of the "Your day" card: the loader asks Health for the journal day's windows (05:00 to 05:00, the
-/// night that ends that morning, 30 days of usual values) and builds the day's facts; a part that fails leaves the
-/// others. Every test uses `FakeHealth`: never the iPhone's Health data.
+/// night that ends that morning, 30 days of usual values; resting heart rate by calendar day) and builds the day's
+/// facts; a part that fails leaves the others. Every test uses `FakeHealth`: never the iPhone's Health data.
 struct HealthDayLoaderTests {
     private static let zone = TimeZone(identifier: "America/Sao_Paulo")!
     private static let day = "2026-12-19"
@@ -38,16 +38,19 @@ struct HealthDayLoaderTests {
         private let averages: [HeartMetric: [String: Double]]
         private let totals: [MovementMetric: Double]
         private let workoutList: [WorkoutFact]
+        /// True: a workout read longer than one day (the week's) throws.
+        private let failsWeekWorkouts: Bool
         private let calls = Mutex(Calls())
 
         init(
             sleep: [SleepSample]? = [], averages: [HeartMetric: [String: Double]] = [:],
-            totals: [MovementMetric: Double] = [:], workouts: [WorkoutFact] = []
+            totals: [MovementMetric: Double] = [:], workouts: [WorkoutFact] = [], failsWeekWorkouts: Bool = false
         ) {
             self.sleep = sleep
             self.averages = averages
             self.totals = totals
             self.workoutList = workouts
+            self.failsWeekWorkouts = failsWeekWorkouts
         }
 
         var recorded: Calls { calls.withLock { $0 } }
@@ -78,6 +81,7 @@ struct HealthDayLoaderTests {
 
         func workouts(in interval: DateInterval) async throws -> [WorkoutFact] {
             calls.withLock { $0.workouts.append(interval) }
+            if failsWeekWorkouts, interval.duration > 2 * 86_400 { throw Failure() }
             return workoutList.filter { $0.start >= interval.start && $0.start < interval.end }
         }
     }
@@ -114,10 +118,13 @@ struct HealthDayLoaderTests {
 
         #expect(calls.sleep == [DateInterval(start: Self.at(11, 18, 18), end: Self.at(12, 19, 12))])
 
+        // HRV by journal day, from 05:00 30 days before. Resting heart rate by calendar day, from 00:00: the Watch
+        // writes one sample per calendar day, just after midnight, which a 05:00 day would give to the day before.
         #expect(calls.averages.count == 2)
         #expect(Set(calls.averages.map(\.metric)) == [.hrv, .resting])
+        #expect(calls.averages.first { $0.metric == .hrv }?.start == Self.at(11, 19, 5))
+        #expect(calls.averages.first { $0.metric == .resting }?.start == Self.at(11, 19, 0))
         for call in calls.averages {
-            #expect(call.start == Self.at(11, 19, 5))
             #expect(call.days == 31)
             #expect(call.timeZone == Self.zone)
         }
@@ -167,6 +174,51 @@ struct HealthDayLoaderTests {
         #expect(day.workouts.map(\.id) == ["early", "late"])
         #expect(day.weekWorkouts == 2)
         #expect(!day.isEmpty)
+    }
+
+    /// A failed week read never counts fewer workouts than the day has.
+    @Test func failedWeekReadKeepsTheDaysWorkouts() async {
+        let health = FakeHealth(
+            workouts: [Self.run("late", 12, 19, 18), Self.run("early", 12, 19, 7), Self.run("week", 12, 14, 7)],
+            failsWeekWorkouts: true)
+
+        let day = await HealthDayLoader.load(day: Self.day, reader: health, timeZone: Self.zone)
+
+        #expect(day.workouts.map(\.id) == ["early", "late"])
+        #expect(day.weekWorkouts == 2)
+    }
+
+    /// A Health statistics bucket counts for the day of its middle: resting heart rate for the calendar day, HRV for
+    /// the journal day. A daylight saving change that moves a bucket's ends by an hour does not move its day.
+    @Test func averageBucketsKeyByTheirMiddle() throws {
+        #expect(
+            HealthKitReader.dayKey(.resting, start: Self.at(12, 19, 0), end: Self.at(12, 20, 0), timeZone: Self.zone)
+                == "2026-12-19")
+        #expect(
+            HealthKitReader.dayKey(.hrv, start: Self.at(12, 19, 5), end: Self.at(12, 20, 5), timeZone: Self.zone)
+                == "2026-12-19")
+
+        // New York leaves daylight saving time at 02:00 on 1 November 2026: that day lasts 25 hours. Buckets of 24
+        // hours then start an hour early: at 04:00 instead of 05:00 (HRV), at 23:00 the day before instead of 00:00
+        // (resting heart rate). Their start would give the day before; their middle gives the right day.
+        let york = try #require(TimeZone(identifier: "America/New_York"))
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = york
+        func nyc(_ day: Int, _ hour: Int) throws -> Date {
+            try #require(calendar.date(from: DateComponents(year: 2026, month: 11, day: day, hour: hour)))
+        }
+        #expect(
+            HealthKitReader.dayKey(.hrv, start: try nyc(2, 4), end: try nyc(3, 4), timeZone: york) == "2026-11-02")
+        #expect(
+            HealthKitReader.dayKey(.resting, start: try nyc(1, 23), end: try nyc(2, 23), timeZone: york)
+                == "2026-11-02")
+    }
+
+    /// Health's "no data" error is no total, not a failure.
+    @Test func noDataErrorIsNoTotal() {
+        #expect(HealthKitReader.isNoData(HKError(.errorNoData)))
+        #expect(!HealthKitReader.isNoData(HKError(.errorAuthorizationDenied)))
+        #expect(!HealthKitReader.isNoData(FakeHealth.Failure()))
     }
 
     @Test func emptyHealthIsEmpty() async {
