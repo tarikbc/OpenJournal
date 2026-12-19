@@ -470,6 +470,7 @@ private struct AppRig {
         return AppModel(
             vault: vault, config: AppConfig(defaults: defaults), storeDirectory: directory,
             makeAPI: { _, _ in api }, makeKeyringServer: { _, _ in api }, currentDate: currentDate,
-            notificationCenter: NotificationCenter(), notifications: FakeNotifications(), marker: .temporary())
+            notificationCenter: NotificationCenter(), notifications: FakeNotifications(), marker: .temporary(),
+            moodInferrer: nil)
     }
 }

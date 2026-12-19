@@ -518,7 +518,7 @@ private struct WidgetRig {
             makeAPI: { _, _ in api }, makeKeyringServer: { _, _ in api }, now: { clock.instant },
             biometryLockedOut: { false },
             currentDate: currentDate, notificationCenter: NotificationCenter(), notifications: FakeNotifications(),
-            marker: marker, reloadWidgets: { reloads.value += 1 })
+            marker: marker, reloadWidgets: { reloads.value += 1 }, moodInferrer: nil)
     }
 
     func entry(_ day: String, _ body: String) -> Entry {

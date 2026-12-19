@@ -159,7 +159,7 @@ struct WeekReviewModelTests {
                 vault: vault, config: config, storeDirectory: directory, makeAPI: { _, _ in api },
                 makeKeyringServer: { _, _ in api }, biometryLockedOut: { false }, currentDate: { wall.now },
                 notificationCenter: NotificationCenter(), notifications: notifications, marker: marker,
-                health: health, calendarEvents: nil, dayPlaces: nil, moodWriter: nil)
+                health: health, calendarEvents: nil, dayPlaces: nil, moodWriter: nil, moodInferrer: nil)
         }
     }
 

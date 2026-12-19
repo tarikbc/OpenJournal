@@ -215,7 +215,7 @@ struct SearchModelTests {
         let model = AppModel(
             vault: vault, config: config, storeDirectory: folder.url, makeAPI: { _, _ in api },
             makeKeyringServer: { _, _ in api }, notificationCenter: NotificationCenter(),
-            notifications: FakeNotifications(), marker: marker)
+            notifications: FakeNotifications(), marker: marker, moodInferrer: nil)
         #expect(model.search == nil)
 
         await model.unlock()
