@@ -15,8 +15,9 @@ enum YourDayNote: Sendable, Equatable {
 ///
 /// It asks nothing until the user taps "Show my day" or turns the card on in Settings: then the first load asks Health
 /// and then the calendar, each only when the system never asked. It reads only while the card is expanded. Health, the
-/// calendar and the photo places are read at once, and each part shows as it ends. A newer load, a day change and
-/// `clear()` drop a load that still runs: its parts never show.
+/// calendar and the photo places are read at once, and each part shows as it ends. A second load while one runs waits
+/// for it (nothing is asked twice). A day change and `clear()` drop a load that still runs: its parts never show. A
+/// cancelled load stops: it asks and shows nothing more.
 ///
 /// What it reads lives in memory only: nothing is logged, stored, sent or written to UserDefaults (only the two flags
 /// `AppConfig.yourDay` and `AppConfig.yourDayExpanded`). The card never changes the draft: the editor adds only what
@@ -26,7 +27,7 @@ final class YourDayModel: Identifiable {
     enum Phase: Equatable {
         /// Not asked yet: the card offers "Show my day" and "Not now".
         case intro
-        /// A load runs, or the view is about to call `load()`.
+        /// A load runs, the view is about to call `load()`, or a load was cancelled (the next `load()` starts again).
         case loading
         /// Every part of the last load ended.
         case ready
@@ -37,6 +38,8 @@ final class YourDayModel: Identifiable {
     /// The draft's journal day ("yyyy-MM-dd").
     private(set) var day: String
     private(set) var phase: Phase
+    /// "Show my day", "Not now", or Settings (`AppConfig.yourDay`). The editor hides the card when it is `.off`.
+    private(set) var choice: YourDayChoice
     private(set) var items: [DayItem] = []
     private(set) var places: [PhotoPlace] = []
     private(set) var prompts: [String] = []
@@ -58,8 +61,9 @@ final class YourDayModel: Identifiable {
     @ObservationIgnored private var healthDay: HealthDay?
     @ObservationIgnored private var events: [EventFact] = []
     @ObservationIgnored private var calendarOff = false
-    /// Bumped by each load, `setDay` and `clear()`: only the parts of the current load show.
+    /// Bumped by each new load, `setDay` and `clear()`: only the parts of the current load show.
     @ObservationIgnored private var generation = 0
+    /// The load that runs (nil when none does). A second `load()` waits for it.
     @ObservationIgnored private var loadTask: Task<Void, Never>?
 
     /// One part of a load, as it ends.
@@ -84,7 +88,9 @@ final class YourDayModel: Identifiable {
         placeFinder = places
         self.timeZone = timeZone
         self.locale = locale
-        phase = config.yourDay == .notAsked ? .intro : .loading
+        let choice = config.yourDay
+        self.choice = choice
+        phase = choice == .notAsked ? .intro : .loading
         isExpanded = config.yourDayExpanded
     }
 
@@ -92,14 +98,19 @@ final class YourDayModel: Identifiable {
 
     /// "Show my day": turns the card on for every entry, then loads (that first load asks for access).
     func showMyDay() async {
-        config.yourDay = .on
+        setChoice(.on)
         if phase == .intro { phase = .loading }
         await load()
     }
 
     /// "Not now": turns the card off for every entry (the view hides it). Settings turns it on again.
     func notNow() {
-        config.yourDay = .off
+        setChoice(.off)
+    }
+
+    private func setChoice(_ choice: YourDayChoice) {
+        config.yourDay = choice
+        self.choice = choice
     }
 
     // MARK: Loading
@@ -107,14 +118,22 @@ final class YourDayModel: Identifiable {
     /// Reads the day: first asks what the system never asked (Health, then the calendar), then reads Health, the
     /// day's events (with calendar access) and the photo places at once. Each part shows as it ends; the phase is
     /// `.ready` when all ended. Does nothing while collapsed, after `clear()`, or when the card is not on.
+    ///
+    /// While a load runs, a second call waits for it and starts nothing (a permission sheet shows once). When the
+    /// caller is cancelled, the load stops: it asks and shows nothing more, and the phase stays `.loading` (the next
+    /// call starts again).
     func load() async {
-        guard isExpanded, phase != .cleared, config.yourDay == .on else { return }
-        loadTask?.cancel()
-        generation += 1
-        phase = .loading
-        let generation = generation
-        let task = Task { await self.read(generation) }
-        loadTask = task
+        guard isExpanded, phase != .cleared, choice == .on else { return }
+        let task: Task<Void, Never>
+        if let running = loadTask, !running.isCancelled {
+            task = running
+        } else {
+            generation += 1
+            phase = .loading
+            let generation = generation
+            task = Task { await self.read(generation) }
+            loadTask = task
+        }
         await withTaskCancellationHandler {
             await task.value
         } onCancel: {
@@ -122,16 +141,23 @@ final class YourDayModel: Identifiable {
         }
     }
 
+    /// The load of `generation` still counts: no day change or lock since it started, and it is not cancelled.
+    private func isCurrent(_ generation: Int) -> Bool {
+        generation == self.generation && !Task.isCancelled
+    }
+
     private func read(_ generation: Int) async {
+        defer { if generation == self.generation { loadTask = nil } }
+        guard isCurrent(generation) else { return }
         let day = day
         let timeZone = timeZone
         let health = health?.isAvailable == true ? health : nil
         if let health, await health.needsRequest() { await health.requestAccess() }
-        // After the lock or a day change, no other sheet and no read.
-        guard generation == self.generation else { return }
+        // After the lock, a day change or a cancel, no other sheet and no read.
+        guard isCurrent(generation) else { return }
         var access = calendar?.access()
         if let calendar, access == .notAsked { access = await calendar.requestAccess() }
-        guard generation == self.generation else { return }
+        guard isCurrent(generation) else { return }
         calendarOff = access == .denied
         if access != .allowed { events = [] }
         let calendar = access == .allowed ? calendar : nil
@@ -147,8 +173,9 @@ final class YourDayModel: Identifiable {
             if let placeFinder {
                 group.addTask { .places(await placeFinder.places(onDay: day)) }
             }
-            // A part of an older load (a newer load, a day change, the lock) never shows.
-            for await part in group where generation == self.generation {
+            // A part of a dropped load (a day change, the lock) or of a cancelled one never shows: a cancelled
+            // Health read can end empty, which is not "No Health data".
+            for await part in group where isCurrent(generation) {
                 switch part {
                 case .health(let read): healthDay = read
                 case .events(let read): events = read
@@ -157,7 +184,7 @@ final class YourDayModel: Identifiable {
                 publish()
             }
         }
-        guard generation == self.generation else { return }
+        guard isCurrent(generation) else { return }
         publish()
         phase = .ready
     }
@@ -183,6 +210,7 @@ final class YourDayModel: Identifiable {
         guard day != self.day else { return }
         generation += 1
         loadTask?.cancel()
+        loadTask = nil
         self.day = day
         empty()
         if phase == .ready { phase = .loading }

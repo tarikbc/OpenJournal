@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import OpenJournalCore
 import Synchronization
 import Testing
@@ -92,8 +93,9 @@ struct YourDayModelTests {
     }
 
     /// The steps of each journal day and nothing else. The steps of `heldDay` (of every day when nil) wait until
-    /// `gate` opens. Records the days whose steps were asked. With `askGate`, it needs one access request, and that
-    /// request waits until `askGate` opens.
+    /// `gate` opens. Records the days whose steps were asked. With `askGate`, it needs an access request until one is
+    /// answered, and each request waits until `askGate` opens (as the Health sheet: asked again before the user
+    /// answers, it shows again).
     private final class StepsHealth: HealthReading {
         private let steps: [String: Double]
         private let zone: TimeZone
@@ -102,6 +104,7 @@ struct YourDayModelTests {
         private let askGate: TestGate?
         private let asked = Mutex<[String]>([])
         private let requests = Mutex(0)
+        private let answered = Mutex(false)
         let isAvailable: Bool
 
         init(
@@ -119,11 +122,12 @@ struct YourDayModelTests {
         var askedDays: [String] { asked.withLock { $0 } }
         var requestCount: Int { requests.withLock { $0 } }
 
-        func needsRequest() async -> Bool { askGate != nil && requestCount == 0 }
+        func needsRequest() async -> Bool { askGate != nil && !answered.withLock { $0 } }
 
         func requestAccess() async {
             requests.withLock { $0 += 1 }
             await askGate?.wait()
+            answered.withLock { $0 = true }
         }
 
         func sleepSamples(in interval: DateInterval) async throws -> [SleepSample] { [] }
@@ -463,6 +467,120 @@ struct YourDayModelTests {
         #expect(places.askedDays.isEmpty)
         #expect(model.phase == .cleared)
         #expect(model.items.isEmpty)
+    }
+
+    /// A second load of the same day while the first waits for the Health sheet joins that load: one Health sheet, one
+    /// calendar sheet, and one read of each part.
+    @Test func concurrentLoadsAskOnce() async throws {
+        let suite = Suite()
+        defer { suite.cleanUp() }
+        let ask = TestGate()
+        let health = StepsHealth(steps: [Self.day: 2_000], zone: Self.zone, askGate: ask)
+        let calendar = FakeCalendar(access: .notAsked, events: [Self.lunch])
+        let places = FakePlaces(Self.parks)
+        let model = Self.make(suite.config(.on), health: health, calendar: calendar, places: places)
+
+        let first = Task { await model.load() }
+        try #require(await Self.eventually { health.requestCount == 1 })
+        let second = Task { await model.load() }
+        // Time for the second load to ask again (it must not).
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(health.requestCount == 1)
+        ask.open()
+        await first.value
+        await second.value
+
+        #expect(health.requestCount == 1)
+        #expect(calendar.calls.requestAccess == 1)
+        #expect(calendar.calls.windows.count == 1)
+        #expect(health.askedDays == [Self.day])
+        #expect(places.askedDays == [Self.day])
+        #expect(model.items.map(\.title) == ["2,000 steps", "Lunch with Ana"])
+        #expect(model.places == Self.parks)
+        #expect(model.phase == .ready)
+    }
+
+    /// A cancelled load (its editor closed) asks nothing more and shows nothing more: no calendar sheet after the
+    /// Health sheet, no tiles, places or notes (an empty answer of a cancelled Health read is not "No Health data"),
+    /// and the phase stays `.loading`. The next load starts again.
+    @Test func cancelledLoadStopsQuietly() async throws {
+        let suite = Suite()
+        defer { suite.cleanUp() }
+
+        // Cancelled while the Health sheet shows.
+        let ask = TestGate()
+        let health = StepsHealth(steps: [Self.day: 2_000], zone: Self.zone, askGate: ask)
+        let calendar = FakeCalendar(access: .notAsked, events: [Self.lunch])
+        let places = FakePlaces(Self.parks)
+        let model = Self.make(suite.config(.on), health: health, calendar: calendar, places: places)
+        let asking = Task { await model.load() }
+        try #require(await Self.eventually { health.requestCount == 1 })
+        asking.cancel()
+        ask.open()
+        await asking.value
+        #expect(calendar.calls == FakeCalendar.Calls())
+        #expect(health.askedDays.isEmpty)
+        #expect(places.askedDays.isEmpty)
+        #expect(model.phase == .loading)
+        #expect(model.items.isEmpty && model.places.isEmpty && model.prompts.isEmpty && model.notes.isEmpty)
+
+        await model.load()
+        #expect(health.requestCount == 1)
+        #expect(calendar.calls.requestAccess == 1)
+        #expect(model.items.map(\.title) == ["2,000 steps", "Lunch with Ana"])
+        #expect(model.phase == .ready)
+
+        // Cancelled while it reads: Health has nothing, and the places end after the cancel.
+        let gate = TestGate()
+        let held = StepsHealth(steps: [:], zone: Self.zone, gate: gate)
+        let heldPlaces = FakePlaces(Self.parks, gate: gate)
+        let reading = Self.make(suite.config(), health: held, calendar: nil, places: heldPlaces)
+        let task = Task { await reading.load() }
+        try #require(await Self.eventually { !held.askedDays.isEmpty && !heldPlaces.askedDays.isEmpty })
+        task.cancel()
+        gate.open()
+        await task.value
+        #expect(reading.notes.isEmpty)
+        #expect(reading.places.isEmpty)
+        #expect(reading.items.isEmpty && reading.prompts.isEmpty)
+        #expect(reading.phase == .loading)
+
+        await reading.load()
+        #expect(held.askedDays == [Self.day, Self.day])
+        #expect(reading.notes == [.noHealthData])
+        #expect(reading.places == Self.parks)
+        #expect(reading.phase == .ready)
+    }
+
+    /// The card's choice changes with "Not now" and "Show my day" (the view observes it), and stays in step with the
+    /// stored flag.
+    @Test func choiceFollowsTheButtons() async {
+        let suite = Suite()
+        defer { suite.cleanUp() }
+        let model = Self.make(suite.config(), health: nil, calendar: nil, places: nil)
+        #expect(model.choice == .notAsked)
+
+        let changed = Changed()
+        withObservationTracking { _ = model.choice } onChange: { changed.set() }
+        model.notNow()
+        #expect(changed.value)
+        #expect(model.choice == .off)
+        #expect(suite.config().yourDay == .off)
+
+        let shown = Changed()
+        withObservationTracking { _ = model.choice } onChange: { shown.set() }
+        await model.showMyDay()
+        #expect(shown.value)
+        #expect(model.choice == .on)
+        #expect(suite.config().yourDay == .on)
+        #expect(Self.make(suite.config(), health: nil, calendar: nil, places: nil).choice == .on)
+    }
+
+    /// Set by an observation's change handler.
+    private final class Changed: Sendable {
+        private let flag = Mutex(false)
+        var value: Bool { flag.withLock { $0 } }
+        func set() { flag.withLock { $0 = true } }
     }
 
     /// The card writes its two flags to UserDefaults and nothing else.
