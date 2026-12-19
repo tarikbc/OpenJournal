@@ -225,11 +225,12 @@ Other commands, run the same way:
 | `openjournal keyring-reset` | Deletes the stored key copy, only while the server holds no entries and no attachments (for a new journal whose recovery key was never saved) |
 
 **Pair again.** A pairing that stops before its end (Cancel, or the app leaves) can leave a device
-on the server that no app uses. `openjournal devices` shows it: its last-seen time does not move.
-Remove it with `openjournal revoke <id>`. If Pair again says "This server holds another journal"
-for your own server, the iPhone keeps an old copy of the journal key. Delete the app, install it
-again and set it up with your recovery key. A new install starts empty, so first use Export as
-Markdown (Settings) to keep the entries that this iPhone has not sent.
+on the server that no app uses. In `openjournal devices` it has the same name as your iPhone, and
+its last-seen time stays at the time of that pairing. Revoke it with `openjournal revoke <id>`. If
+Pair again says "This server holds another journal" for your own server, the iPhone keeps an old
+copy of the journal key. Delete the app, install it again and set it up with your recovery key. A
+new install starts empty, so first use Export as Markdown (Settings) to keep the entries that this
+iPhone has not sent.
 
 **Backups.** Every day at `OPENJOURNAL_SNAPSHOT_HOUR` (default 3, in the `TZ` zone) the server
 writes a snapshot of its database to `data/snapshots` and keeps the last 7. Back up the `data`
