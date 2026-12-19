@@ -165,7 +165,7 @@ what the snapshot is missing.
 
 ## Requirements
 
-- An **Immich 3** server, and an Immich API key with the `asset.read` and `asset.view` permissions
+- An **Immich 3 or 4** server, and an Immich API key with the `asset.read` and `asset.view` permissions
 - A machine that runs **Docker** for the OpenJournal server (it is small: the example compose file
   limits it to 128 MB of memory), and a TLS reverse proxy, such as Caddy or nginx, for the away address
 - An **iPhone with iOS 26** or later, with a passcode and Face ID turned on

@@ -603,14 +603,31 @@ struct SetupFlowTests {
         #expect(h.flow.errorMessage == "Use an https:// address.")
     }
 
-    @Test func immichNeedsVersion3() async throws {
-        let h = make(immich: FakeImmich(version: "2.5.0"))
+    @Test(arguments: ["2.5.0", "5.0.0"]) func immichNeedsVersion3Or4(version: String) async throws {
+        let h = make(immich: FakeImmich(version: version))
         defer { h.cleanUp() }
         await h.flow.connectServer(url: serverURL, inviteCode: "ABCD-1234", deviceName: "Test iPhone")
         await h.flow.connectImmich(url: immichURL, apiKey: "immich-key")
         #expect(h.flow.step == .immich)
-        #expect(h.flow.errorMessage == "This Immich version is not supported. OpenJournal needs Immich 3.")
+        #expect(h.flow.errorMessage == "This Immich version is not supported. OpenJournal needs Immich 3 or 4.")
         #expect(try h.vault.secret(.immichAPIKey) == nil)
+    }
+
+    @Test func immich4Accepted() async throws {
+        let h = make(immich: FakeImmich(version: "4.0.0"))
+        defer { h.cleanUp() }
+        await h.flow.connectServer(url: serverURL, inviteCode: "ABCD-1234", deviceName: "Test iPhone")
+        await h.flow.connectImmich(url: immichURL, apiKey: "immich-key")
+        #expect(h.flow.errorMessage == nil)
+        #expect(h.flow.step == .choose(hasKeyring: false))
+        #expect(try h.vault.secret(.immichAPIKey) == "immich-key")
+    }
+
+    @Test func immichVersionGate() {
+        for accepted in ["3.0.1", "3.4.3", "4.0.0", "4.12.1"] { #expect(SetupFlow.isSupportedImmich(accepted)) }
+        for refused in ["2.5.0", "1.0.0", "5.0.0", "30.0.0", "", "v3.0.0", "three"] {
+            #expect(!SetupFlow.isSupportedImmich(refused))
+        }
     }
 
     @Test func immichKeyRefused() async throws {

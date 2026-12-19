@@ -11,7 +11,7 @@ import OpenJournalCore
 /// asset's id (a duplicate), for example after an upload whose answer was lost: the entry then
 /// links that asset, and Immich never gets a second copy.
 ///
-/// Immich 3.4.3 also answers with a duplicate in its trash. So a duplicate is looked up (`GET
+/// Immich 3.4.3 and 4.0.0 also answer with a duplicate in their trash. So a duplicate is looked up (`GET
 /// /api/assets/{id}`, read only): one in the trash, or one Immich does not find, gives `.inTrash`
 /// and is not linked. The uploader never restores it: its only write is the upload.
 public struct ImmichMediaUploader: MediaUploading {

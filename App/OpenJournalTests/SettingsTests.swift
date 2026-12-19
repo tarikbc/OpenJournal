@@ -213,8 +213,11 @@ struct SettingsTests {
             makeImmich: { _, key in immich.client(key: key) }, onSaved: { saved.count += 1 })
 
         #expect(await model.save(apiKey: "new-key") == false)
-        #expect(model.errorMessage == "This Immich version is not supported. OpenJournal needs Immich 3.")
+        #expect(model.errorMessage == "This Immich version is not supported. OpenJournal needs Immich 3 or 4.")
         #expect(immich.keys == ["new-key"])
+        immich.version = "5.0.0"
+        #expect(await model.save(apiKey: "new-key") == false)
+        #expect(model.errorMessage == "This Immich version is not supported. OpenJournal needs Immich 3 or 4.")
 
         immich.version = "3.1.0"
         immich.accessError = ImmichError.forbidden
@@ -249,6 +252,13 @@ struct SettingsTests {
         let count = immich.keys.count
         #expect(await model.save(apiKey: "  \n") == false)
         #expect(immich.keys.count == count)
+
+        // Immich 4 keeps the API OpenJournal uses: its key is checked and stored.
+        immich.version = "4.0.0"
+        #expect(await model.save(apiKey: "new-key"))
+        #expect(model.errorMessage == nil)
+        #expect(try vault.secret(.immichAPIKey) == "new-key")
+        #expect(saved.count == 1)
     }
 
     @Test func immichKeyChangeRebuildsMedia() async throws {
