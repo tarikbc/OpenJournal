@@ -2,7 +2,7 @@ import CryptoKit
 import Foundation
 
 public enum BlobKind: String, Sendable {
-    case entry, attachment, keyring
+    case entry, attachment, keyring, templates
 }
 
 public enum CryptoFormatError: Error, Equatable, Sendable {

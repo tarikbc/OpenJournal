@@ -17,7 +17,7 @@ The server stores only opaque sealed blobs. It never sees plaintext.
 
 AAD = the 7 header bytes | UTF-8 of `openjournal/v1/<kind>/<id>/<revision>`
 
-- `kind` is one of `entry`, `attachment`, `keyring`.
+- `kind` is one of `entry`, `attachment`, `keyring`. The kind `templates` (id `templates`, revision `0`) is local to the iPhone and is never sent to the server.
 - `id` is the lowercase UUID, or the literal `keyring` for the keyring.
 - `revision` is in decimal. Entries use the entry revision. Attachments use `0`. The keyring uses its key version.
 - The AAD covers the header bytes as written, so a reader takes the key version from the blob header, not from elsewhere.
