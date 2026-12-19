@@ -176,24 +176,28 @@ what the snapshot is missing.
 
 The server is one Go binary in a distroless image. It keeps everything in one data folder.
 
-**1. Build the image.** The tag matches the one in the example compose file.
+**1. Get the image.** It is published for amd64 and arm64 at
+[`ghcr.io/tarikbc/openjournal-server`](https://github.com/tarikbc/OpenJournal/pkgs/container/openjournal-server),
+and the example compose file uses it, so `docker compose` pulls it for you. To build it yourself instead:
 
 ```sh
 git clone https://github.com/tarikbc/OpenJournal.git
 cd OpenJournal/server
-docker build -t ghcr.io/tarikbc/openjournal-server:0.1.0 .
+docker build -t ghcr.io/tarikbc/openjournal-server:0.2.0 .
 ```
 
 **2. Start it.** Copy [`server/compose.example.yml`](server/compose.example.yml) to a folder on
 your server and read its comments: they explain each port.
 
 ```sh
-mkdir -p ~/openjournal && cp compose.example.yml ~/openjournal/compose.yml
+mkdir -p ~/openjournal
+curl -fsSL -o ~/openjournal/compose.yml \
+  https://raw.githubusercontent.com/tarikbc/OpenJournal/main/server/compose.example.yml
 cd ~/openjournal
 mkdir -p data && sudo chown 65532:65532 data   # the image runs as uid 65532
 # Edit compose.yml: set TZ to your time zone.
 docker compose up -d
-curl http://127.0.0.1:8096/v1/health           # {"ok":true,"version":"0.1.0"}
+curl http://127.0.0.1:8096/v1/health           # {"ok":true,"version":"0.2.0"}
 ```
 
 **3. Give it an away address.** The server speaks plain HTTP on `127.0.0.1:8096`. Put a TLS

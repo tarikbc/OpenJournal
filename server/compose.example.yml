@@ -1,6 +1,6 @@
 services:
   openjournal:
-    image: ghcr.io/tarikbc/openjournal-server:0.1.0
+    image: ghcr.io/tarikbc/openjournal-server:0.2.0
     restart: unless-stopped
     mem_limit: 128m
     ports:
