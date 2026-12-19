@@ -1030,10 +1030,10 @@ struct AppModelTests {
         // Asking changes nothing: the text stays and nothing is saved.
         #expect(editor.text == "typed")
         #expect(repository.entries.isEmpty)
-        // After a save, Cancel closes at once.
+        // After a save while the editor is open, Cancel still asks: it would keep that save without a choice.
         await editor.appPhaseChanged(.inactive)
         #expect(repository.entries.map(\.body) == ["typed"])
-        #expect(editor.cancel() == .close)
+        #expect(editor.cancel() == .askToDiscard)
         editor.text = "typed more"
         #expect(editor.cancel() == .askToDiscard)
     }

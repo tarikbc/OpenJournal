@@ -313,8 +313,12 @@ final class EditorDraft: OpenEditorDraft {
 
     enum CancelResult { case close, askToDiscard }
 
-    /// Cancel closes at once when nothing would be lost. Otherwise the editor asks "Discard changes?" first.
-    func cancel() -> CancelResult { hasUnsavedChanges ? .askToDiscard : .close }
+    /// Cancel closes at once only when nothing would be lost or kept without a choice. It asks "Discard changes?"
+    /// first for unsaved changes, for an entry this editor saved while it was open (Cancel would keep it), and for
+    /// photos still being added (Cancel would drop them).
+    func cancel() -> CancelResult {
+        hasUnsavedChanges || savedWhileOpen || addingFromLibrary > 0 ? .askToDiscard : .close
+    }
 
     /// This editor stored the entry while it was open (the saves when the app left the foreground, for example for a
     /// permission prompt). Discard undoes them too.

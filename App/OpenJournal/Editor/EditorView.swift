@@ -156,6 +156,8 @@ struct EditorView: View {
                 .accessibilityLabel("Cancel")
                 .accessibilityIdentifier("cancelButton")
                 .confirmationDialog("Discard changes?", isPresented: $confirmDiscard, titleVisibility: .visible) {
+                    // Done: waits for photos still being added, saves, and closes.
+                    if draft.canFinish { Button("Keep changes") { done() } }
                     Button("Discard", role: .destructive) { discard() }
                     Button("Keep editing", role: .cancel) {}
                 } message: {
