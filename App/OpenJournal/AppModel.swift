@@ -128,6 +128,9 @@ final class AppModel {
     private(set) var photoPositions: PhotoPositions?
     /// The Stats page's numbers, in memory only. Made at unlock; the lock clears it and drops it.
     private(set) var stats: StatsModel?
+    /// The calendar's "Week in review" card, in memory only. Made at unlock (and again by `refreshWeekReview()`); the
+    /// lock clears it (also for a page that still holds it) and drops it.
+    private(set) var weekReview: WeekReviewModel?
     /// The templates for new entries, read from `templates.oj` in the store folder (sealed with the journal key). Made
     /// and read at unlock; the lock clears it (also for a Settings page that still holds it) and drops it.
     private(set) var templates: TemplatesModel?
@@ -398,6 +401,7 @@ final class AppModel {
             search = SearchModel(repository: repository)
             stats = StatsModel(
                 repository: repository, habitStart: { [weak self] in self?.calendar?.habitStart }, now: currentDate)
+            weekReview = makeWeekReview(repository)
             self.templates = templates
             photoPositions = PhotoPositions(source: media?.endpoint)
             screen = .journal
@@ -468,6 +472,9 @@ final class AppModel {
         // The stats go too, also from a page that still holds the model.
         stats?.clear()
         stats = nil
+        // The week in review goes too, also from a page that still holds the model.
+        weekReview?.clear()
+        weekReview = nil
         // The templates and the key in their model go too, also from a Settings page that still holds it.
         templates?.clear()
         templates = nil
@@ -882,6 +889,44 @@ final class AppModel {
         TodayPhotosModel(
             day: day, purpose: purpose, library: library, immich: media?.endpoint, placeNames: placeNames,
             now: currentDate())
+    }
+
+    // MARK: Week in review
+
+    /// The week in review for today's journal day, on the app's one Health reader. Health is read only while the
+    /// "Your day" card is on, and never asked.
+    private func makeWeekReview(_ repository: JournalRepository) -> WeekReviewModel {
+        WeekReviewModel(
+            repository: repository, health: health, choiceOn: config.yourDay == .on, today: journalDay())
+    }
+
+    /// The calendar shows, or the timeline checks the journal day: while the journal is open, a week in review made for
+    /// another journal day (05:00 passed) or another "Your day" choice is cleared and made again.
+    func refreshWeekReview() {
+        guard let repository, lock.state == .unlocked, let review = weekReview,
+            review.today != journalDay() || review.choiceOn != (config.yourDay == .on)
+        else { return }
+        review.clear()
+        weekReview = makeWeekReview(repository)
+    }
+
+    /// "Write the weekly review": the editor's draft of a new entry on the Sunday `day`, titled and filled from the
+    /// week in review (`WeekReview.title`, `WeekReview.body` with the facts of the entries now), registered as the open
+    /// editor. Health's lines come from the card's last read, only while the "Your day" card is still on. The title and
+    /// the body alone are nothing to keep: nothing is saved until the user changes something and saves. Nil while the
+    /// journal is locked, and for a day that is not a Sunday or is after today.
+    func openReview(day: String) -> EditorDraft? {
+        guard let repository, lock.state == .unlocked, let sunday = CalendarDay(day), WeekReview.isReviewDay(day),
+            sunday <= EntryDay.journalCalendarDay(for: currentDate())
+        else { return nil }
+        let facts = WeekReview.facts(entries: repository.entries, endingOn: sunday.text)
+        let health = weekReview.flatMap { $0.today == sunday.text && config.yourDay == .on ? $0 : nil }
+        let draft = EditorDraft(
+            repository: repository, entry: nil, now: currentDate(), day: sunday.text,
+            body: WeekReview.body(facts, sleepAverage: health?.sleepAverage, healthWorkouts: health?.healthWorkouts),
+            title: WeekReview.title(facts, locale: .current))
+        editorOpened(draft)
+        return draft
     }
 
     // MARK: Network

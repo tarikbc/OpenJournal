@@ -68,7 +68,18 @@ public enum WeekReview {
 
     /// The lines as bullets, then the "Best moment" and "Next week" headings with an empty bullet each.
     public static func body(_ facts: WeekReviewFacts, sleepAverage: TimeInterval?, healthWorkouts: Int?) -> String {
-        var lines = ["Days written: \(facts.daysWritten) of 7"]
+        let lines =
+            ["Days written: \(facts.daysWritten) of 7"]
+            + factLines(facts, sleepAverage: sleepAverage, healthWorkouts: healthWorkouts)
+        return lines.map { "- " + $0 }.joined(separator: "\n") + "\n\n**Best moment**\n- \n\n**Next week**\n- "
+    }
+
+    /// The lines after "Days written", in order: "Moods", "Sleep", "Workouts" (the bigger of the entries' and Health's
+    /// count), "Places". A line with nothing is left out. The calendar's card shows the same lines.
+    public static func factLines(_ facts: WeekReviewFacts, sleepAverage: TimeInterval?, healthWorkouts: Int?)
+        -> [String]
+    {
+        var lines: [String] = []
         let moods = facts.moods.prefix(moodLimit)
         if !moods.isEmpty { lines.append("Moods: " + moods.joined(separator: ", ")) }
         if let sleepAverage, let duration = DayText.duration(sleepAverage) {
@@ -78,7 +89,7 @@ public enum WeekReview {
         if workouts > 0 { lines.append("Workouts: \(workouts)") }
         let places = facts.places.prefix(placeLimit)
         if !places.isEmpty { lines.append("Places: " + places.joined(separator: ", ")) }
-        return lines.map { "- " + $0 }.joined(separator: "\n") + "\n\n**Best moment**\n- \n\n**Next week**\n- "
+        return lines
     }
 
     /// "Week in review, 14–20 Dec" in the locale's own range form.

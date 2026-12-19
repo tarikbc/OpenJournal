@@ -36,7 +36,8 @@ struct LibraryAddResult: Equatable, Sendable {
 /// editor was open. Nothing here logs entry text, identifiers or coordinates.
 ///
 /// A new entry starts with its day as its title (`EntryDay.defaultTitle`): it follows the day picker until the user
-/// types another title, and alone it is nothing to keep (Done is off, Cancel closes, nothing saves it).
+/// types another title, and alone it is nothing to keep (Done is off, Cancel closes, nothing saves it). A starting
+/// title (the weekly review's) is the same: unchanged, it is nothing to keep.
 ///
 /// The text is the entry's Markdown (`RichMarkdown`). A new entry's text starts as its starting body: the default
 /// template's (Topics: one empty bullet), or one empty bullet. Text of only empty bullets is nothing to keep, and
@@ -85,6 +86,9 @@ final class EditorDraft: OpenEditorDraft {
     /// A new entry's starting body (a template's, or one empty bullet): unchanged, it is nothing to keep. Nil for an
     /// opened entry.
     private var startingBody: String?
+    /// A new entry's starting title (the weekly review's): unchanged, it is nothing to keep, like the day's default.
+    /// Nil without one and for an opened entry.
+    @ObservationIgnored private let startingTitle: String?
     @ObservationIgnored private var inFlight: Task<Void, Error>?
     /// Done, waiting for `addingFromLibrary` to reach 0.
     @ObservationIgnored private var addWaiters: [CheckedContinuation<Void, Never>] = []
@@ -93,9 +97,9 @@ final class EditorDraft: OpenEditorDraft {
 
     /// `entry` nil starts a new entry on `day` (the journal day of `now` when nil or not a day), titled `title` or
     /// else with that day (`EntryDay.defaultTitle`), with `body` (the default template's) or else one empty bullet as
-    /// its text, and with `media` and `places` (for example the picks of Today's photos). The starting body alone is
-    /// still blank; a starting title is a title like a typed one. An open entry keeps its own day, title, text, media,
-    /// places and extras (`body` and `title` are not used).
+    /// its text, and with `media` and `places` (for example the picks of Today's photos). The starting body and the
+    /// starting title alone are still blank. An open entry keeps its own day, title, text, media, places and extras
+    /// (`body` and `title` are not used).
     init(
         repository: JournalRepository, entry: Entry?, now: Date = Date(), day: String? = nil,
         media: [MediaRef] = [], places: [Place] = [], locale: Locale = .current, body: String? = nil,
@@ -113,6 +117,7 @@ final class EditorDraft: OpenEditorDraft {
         latestDay = max(EntryDay.journalDay(for: now), template.day)
         self.title =
             entry.map { $0.title ?? "" } ?? title ?? EntryDay.defaultTitle(for: template.day, locale: locale) ?? ""
+        startingTitle = entry == nil ? title : nil
         let starting = entry == nil ? body ?? RichMarkdown.emptyBullet : nil
         startingBody = starting
         text = entry?.body ?? starting ?? RichMarkdown.emptyBullet
@@ -343,8 +348,9 @@ final class EditorDraft: OpenEditorDraft {
 
     // MARK: Templates
 
-    /// The editor's Template menu shows: the entry is new and blank (`isBlank`).
-    var canApplyTemplate: Bool { opened == nil && isBlank }
+    /// The editor's Template menu shows: the entry is new and blank (`isBlank`), with no starting title (the weekly
+    /// review's body is its own).
+    var canApplyTemplate: Bool { opened == nil && startingTitle == nil && isBlank }
 
     /// The Template menu's choice: `template`'s body becomes the text and the starting body (so it alone is still
     /// nothing to keep). The title keeps the day's default. Only while `canApplyTemplate`; else nothing changes. The
@@ -362,11 +368,16 @@ final class EditorDraft: OpenEditorDraft {
         return trimmed.isEmpty ? nil : trimmed
     }
 
-    /// Nothing the user wrote or added: a title that is still the day's default, empty bullets and an unchanged
-    /// starting body do not count.
+    /// Nothing the user wrote or added: a title that is still the day's default or the starting title, empty bullets
+    /// and an unchanged starting body do not count.
     private var isBlank: Bool {
-        isTextBlank && media.isEmpty && places.isEmpty && extras.isEmpty
-            && EntryDay.isDefaultTitle(title, of: EntryDay.string(from: day), locale: locale)
+        isTextBlank && media.isEmpty && places.isEmpty && extras.isEmpty && isTitleUntouched
+    }
+
+    /// The title is still the day's default, or the starting title as it was.
+    private var isTitleUntouched: Bool {
+        if let startingTitle, title == startingTitle { return true }
+        return EntryDay.isDefaultTitle(title, of: EntryDay.string(from: day), locale: locale)
     }
 
     /// The text holds nothing written: only empty bullets, or a new entry's starting body as it was.
