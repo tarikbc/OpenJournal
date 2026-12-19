@@ -42,6 +42,8 @@ struct TodayPhotosView: View {
             .safeAreaBar(edge: .bottom) { finishButton }
             // While the picks are added, only Close (which stops the adding) closes the sheet.
             .interactiveDismissDisabled(model.isAdding)
+            // Any other close (the lock, the editor going away) stops a running Add too.
+            .onDisappear { model.close() }
             .navigationTitle(model.title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

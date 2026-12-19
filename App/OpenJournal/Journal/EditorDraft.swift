@@ -316,8 +316,14 @@ final class EditorDraft: OpenEditorDraft {
     /// Cancel closes at once only when nothing would be lost or kept without a choice. It asks "Discard changes?"
     /// first for unsaved changes, for an entry this editor saved while it was open (Cancel would keep it), and for
     /// photos still being added (Cancel would drop them).
+    /// Closing would lose something or keep it without a choice: unsaved changes, an entry this editor saved while it
+    /// was open, or photos still being added. Cancel then asks, and the sheet cannot be swiped down.
+    var asksBeforeClosing: Bool {
+        hasUnsavedChanges || savedWhileOpen || addingFromLibrary > 0
+    }
+
     func cancel() -> CancelResult {
-        hasUnsavedChanges || savedWhileOpen || addingFromLibrary > 0 ? .askToDiscard : .close
+        asksBeforeClosing ? .askToDiscard : .close
     }
 
     /// This editor stored the entry while it was open (the saves when the app left the foreground, for example for a

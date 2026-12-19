@@ -267,6 +267,8 @@ struct EditorDraftEditingTests {
         await saved.appPhaseChanged(.inactive)
         #expect(saved.savedWhileOpen && !saved.hasUnsavedChanges)
         #expect(saved.cancel() == .askToDiscard)
+        // A swipe down asks the same way: it is blocked, so only Cancel's question closes the editor.
+        #expect(saved.asksBeforeClosing)
         #expect(await saved.finish() == .saved)
         #expect(repository.entries.map(\.body) == ["Half a thought"])
 
@@ -282,6 +284,14 @@ struct EditorDraftEditingTests {
         #expect(await eventually { photos.addingFromLibrary == 1 })
         #expect(!photos.hasUnsavedChanges)
         #expect(photos.cancel() == .askToDiscard)
+        #expect(photos.asksBeforeClosing)
+        #expect(
+            EditorView.discardNote(isNew: true, savedWhileOpen: false, addingPhotos: true)
+                == "Photos are still being added.")
+        #expect(
+            EditorView.discardNote(isNew: true, savedWhileOpen: true, addingPhotos: true)
+                == "This entry was saved when you left the app. Discard deletes it. Photos are still being added.")
+        #expect(!EditorDraft(repository: repository, entry: nil).asksBeforeClosing)
         #expect(await photos.discard() == .discarded)
         gate.open()
         _ = await adding.value

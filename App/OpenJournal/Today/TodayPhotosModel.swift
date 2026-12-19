@@ -224,7 +224,8 @@ final class TodayPhotosModel {
     /// Add (or, from "+", Skip with nothing picked) can run.
     var canFinish: Bool { !isAdding && (hasPicks || purpose == .newEntry) }
 
-    /// The sheet closed (Close, or a swipe down): an Add that runs gives nothing, and no Add runs after it.
+    /// The sheet closed (Close, or any other way it went away): an Add that runs gives nothing, and no Add runs after
+    /// it.
     func close() {
         isClosed = true
     }
