@@ -14,6 +14,8 @@ protocol OpenEditorDraft: AnyObject, Sendable {
     /// Something to save when the app leaves the foreground or the iPhone locks: unsaved changes, and the entry is
     /// not blank (an entry emptied to be rewritten is not saved empty by itself).
     var hasChangesToKeep: Bool { get }
+    /// The journal day the editor writes ("yyyy-MM-dd").
+    var journalDay: String { get }
     func save() async throws
 }
 
@@ -49,6 +51,8 @@ struct LibraryAddResult: Equatable, Sendable {
 @MainActor @Observable
 final class EditorDraft: OpenEditorDraft {
     var day: Date
+    /// `day` as a journal day ("yyyy-MM-dd").
+    var journalDay: String { EntryDay.string(from: day) }
     var title: String
     var text: String
     /// The photos and videos of the entry, in order: Immich links and pending links (photos still only on this

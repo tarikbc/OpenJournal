@@ -202,6 +202,7 @@ struct AppModelTests {
     @MainActor private final class StuckDraft: OpenEditorDraft {
         let entryID = UUID()
         var editingIDs: Set<UUID> { [entryID] }
+        let journalDay = "2026-12-17"
         var hasChangesToKeep = true
         let gate = TestGate()
         private(set) var saves = 0
@@ -376,6 +377,30 @@ struct AppModelTests {
         model.scenePhase(.background)
         #expect(model.draftSaveTask == before)
         #expect(repository.entries.first?.body == "Written before the app switcher.")
+    }
+
+    /// The bedtime reminder: no banner while the editor is open on its day (that day is being written), a banner in
+    /// every other case, and always for "Test now".
+    @Test func reminderBannerHidesWhileItsDayIsInTheEditor() async throws {
+        let rig = try Rig()
+        let model = rig.model()
+        await model.unlock()
+        let repository = try #require(model.repository)
+        let entry = try await repository.save(draft("Evening"), original: nil)
+        #expect(model.openEditorDay == nil)
+        let editor = try #require(model.openEditor(entry: entry))
+        #expect(model.openEditorDay == "2026-12-17")
+        model.editorClosed(editor)
+        #expect(model.openEditorDay == nil)
+
+        let daily = ReminderPlan.id(for: "2026-12-17")
+        #expect(NotificationRouter.presentation(id: daily, day: "2026-12-17", editorDay: nil) == [.banner, .list])
+        #expect(NotificationRouter.presentation(id: daily, day: "2026-12-17", editorDay: "2026-12-17") == [.list])
+        #expect(
+            NotificationRouter.presentation(id: daily, day: "2026-12-17", editorDay: "2026-12-16") == [.banner, .list])
+        #expect(
+            NotificationRouter.presentation(id: BedtimeCheck.testID, day: "2026-12-17", editorDay: "2026-12-17")
+                == [.banner, .list])
     }
 
     @Test func openEditorIsRegisteredUntilItsSheetCloses() async throws {
