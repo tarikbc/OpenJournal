@@ -469,6 +469,28 @@ struct TodayPhotosModelTests {
         #expect(!fromEditor.canFinish)
     }
 
+    /// Close while the picks are being added: the adding stops and gives nothing to the entry.
+    @Test func closeStopsAdding() async throws {
+        let day = "2026-12-17"
+        let gate = TestGate()
+        let library = FakePhotoLibrary(
+            items: [.init(asset: Self.libraryAsset("SLOW", at: Self.local(day, 9)), original: [Data("slow".utf8)])],
+            beforeRead: { await gate.wait() })
+        let rig = Rig(library: library, immich: nil)
+        defer { rig.folder.cleanUp() }
+        let model = rig.model(now: Self.local(day, 22))
+        await model.load()
+        model.toggle(model.cells[0])
+        let adding = Task { await model.finish() }
+        #expect(await eventually { model.isAdding })
+        model.close()
+        gate.open()
+        #expect(await adding.value == nil)
+        #expect(!model.isAdding)
+        // A closed sheet adds nothing, also when Add runs again.
+        #expect(await model.finish() == nil)
+    }
+
     @Test func unreadablePhotoKeepsTheSheetOpen() async throws {
         let day = "2026-12-17"
         // Its original cannot be read (for example only in iCloud, offline).

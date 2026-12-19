@@ -40,11 +40,18 @@ struct TodayPhotosView: View {
                 .padding(.bottom, 12)
             }
             .safeAreaBar(edge: .bottom) { finishButton }
+            // While the picks are added, only Close (which stops the adding) closes the sheet.
+            .interactiveDismissDisabled(model.isAdding)
             .navigationTitle(model.title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button { dismiss() } label: { Image(systemName: "xmark") }
+                    Button {
+                        model.close()
+                        dismiss()
+                    } label: {
+                        Image(systemName: "xmark")
+                    }
                         .accessibilityLabel("Close")
                         .accessibilityIdentifier("todayCloseButton")
                 }

@@ -75,6 +75,8 @@ final class TodayPhotosModel {
     /// The picked places, in the order picked.
     private(set) var chosenPlaces: [PhotoPlace] = []
     private(set) var isAdding = false
+    /// Set by `close()`.
+    @ObservationIgnored private var isClosed = false
     /// How many picked photos could not be read when adding (the sheet stays open).
     var addFailures = 0
 
@@ -222,11 +224,16 @@ final class TodayPhotosModel {
     /// Add (or, from "+", Skip with nothing picked) can run.
     var canFinish: Bool { !isAdding && (hasPicks || purpose == .newEntry) }
 
+    /// The sheet closed (Close, or a swipe down): an Add that runs gives nothing, and no Add runs after it.
+    func close() {
+        isClosed = true
+    }
+
     /// The picks as links and places, in the order picked. A photo only on this iPhone becomes a pending link (its
     /// SHA-1 may need the original from iCloud). Nil when a picked photo could not be read: `addFailures` says how
-    /// many, and the picks stay.
+    /// many, and the picks stay. Nil too when the sheet closed (`close()`) before the end.
     func finish() async -> TodaySelection? {
-        guard !isAdding else { return nil }
+        guard !isAdding, !isClosed else { return nil }
         isAdding = true
         defer { isAdding = false }
         var media: [MediaRef] = []
@@ -242,8 +249,9 @@ final class TodayPhotosModel {
                     failures += 1
                 }
             }
-            if Task.isCancelled { return nil }
+            if Task.isCancelled || isClosed { return nil }
         }
+        guard !isClosed else { return nil }
         guard failures == 0 else {
             addFailures = failures
             return nil
