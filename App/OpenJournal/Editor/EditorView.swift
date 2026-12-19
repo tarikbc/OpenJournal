@@ -536,12 +536,12 @@ struct EditorView: View {
 
     // MARK: Mood
 
-    /// Opens the mood sheet on the entry's mood (or a new check-in). With a mood, the symbol is "face.smiling.inverse"
-    /// and the value is the mood text.
+    /// Opens the mood sheet on the entry's mood (or a new check-in). Without a mood the face is an outline, with one
+    /// it is filled (`MoodIcon`), and the value is the mood text.
     private var moodButton: some View {
         let mood = draft.mood
         return Button { moodSheet = MoodSheetModel(current: mood) } label: {
-            ToolIcon(systemImage: mood == nil ? "face.smiling" : "face.smiling.inverse")
+            MoodIcon(hasMood: mood != nil)
         }
         .accessibilityLabel("Mood")
         .accessibilityValue(mood?.extra.text ?? "")
@@ -656,6 +656,20 @@ struct EditorView: View {
                 break
             }
         }
+    }
+}
+
+/// The mood button's face: the outline without a mood, filled with one. The face symbols follow the appearance where
+/// they draw: in light mode "face.smiling" is the outline and "face.smiling.inverse" the filled face, in dark mode the
+/// other way round.
+private struct MoodIcon: View {
+    let hasMood: Bool
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let outline = colorScheme == .dark ? "face.smiling.inverse" : "face.smiling"
+        let filled = colorScheme == .dark ? "face.smiling" : "face.smiling.inverse"
+        ToolIcon(systemImage: hasMood ? filled : outline)
     }
 }
 
