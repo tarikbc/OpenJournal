@@ -199,6 +199,32 @@ struct PhotoPositionsTests {
         #expect(positions.positions == [aid(1): P, aid(4): Q])
     }
 
+    /// After a failed read, a load with nothing left to read (an entry whose photos were all read before) keeps the
+    /// Immich line: the photos that failed are still not read.
+    @Test func nothingToReadKeepsUnavailable() async {
+        let read = mapEntry("2026-12-01", photos: [1])
+        let failing = mapEntry("2026-12-02", photos: [2])
+        let source = FakePositionSource(
+            assets: [asset(1, point: P), asset(2, on: "2026-12-02", point: Q)])
+        let positions = PhotoPositions(source: source)
+        await positions.load([read])
+        #expect(positions.state == .finished)
+
+        source.failure = URLError(.notConnectedToInternet)
+        await positions.load([read, failing])
+        #expect(positions.state == .unavailable)
+
+        await positions.load([read])
+        #expect(positions.state == .unavailable)
+        await positions.load([mapEntry("2026-12-03")])
+        #expect(positions.state == .unavailable)
+
+        // Without an earlier failure, nothing to read is a finished load.
+        let fresh = PhotoPositions(source: FakePositionSource())
+        await fresh.load([mapEntry("2026-12-03")])
+        #expect(fresh.state == .finished)
+    }
+
     @Test func noSourceMeansUnavailable() async {
         let positions = PhotoPositions(source: nil)
         await positions.load([mapEntry("2026-12-01", photos: [1, 2, 3])])
