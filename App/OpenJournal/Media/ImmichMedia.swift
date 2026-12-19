@@ -88,7 +88,9 @@ actor ImmichMedia: MediaLoading {
 
     /// Open while the journal is open. Closed by the lock: no request with the key starts then, also from a picture
     /// that tries again or a video that rebuilds before its view goes away (the call throws `CancellationError`, which
-    /// the views read as "no answer"). Pictures already on disk still load.
+    /// the views read as "no answer"). Pictures already on disk still load. It covers this type's calls only: the
+    /// other users of `endpoint` (photo positions, pending links, Today's photos, the editor's search) are stopped or
+    /// cleared by the lock itself.
     nonisolated var isOpen: Bool { gate.withLock { $0 } }
 
     /// The journal locked (`AppModel.lockNow()`).
