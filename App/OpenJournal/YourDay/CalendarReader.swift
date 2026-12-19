@@ -61,14 +61,21 @@ final class EventKitReader: CalendarReading, @unchecked Sendable {
                 start: event.startDate, end: event.endDate, isAllDay: event.isAllDay,
                 isDeclined: event.attendees?.first(where: \.isCurrentUser)?.participantStatus == .declined)
         }
-        return Self.facts(snapshots)
+        return Self.facts(snapshots, in: interval)
     }
 
-    /// Declined events are left out; all-day events come first, then by start; at most `DayItems.maxEvents`. The id
-    /// is the event's id and its start in whole seconds, so the repeats of one event differ.
-    static func facts(_ events: [EventSnapshot]) -> [EventFact] {
-        events.filter { !$0.isDeclined }
-            .sorted { a, b in a.isAllDay != b.isAllDay ? a.isAllDay : a.start < b.start }
+    /// Declined events are left out. A timed event stays when it overlaps `interval`; an all-day event only when it
+    /// starts at or before the interval's start (the day's own, or a longer one that began earlier), so the next
+    /// calendar day's all-day events (they start at 00:00, inside the window) are dropped. All-day events come first,
+    /// then by start, then title and id; at most `DayItems.maxEvents`. The id is the event's id and its start in
+    /// whole seconds, so the repeats of one event differ.
+    static func facts(_ events: [EventSnapshot], in interval: DateInterval) -> [EventFact] {
+        events.filter { !$0.isDeclined && (!$0.isAllDay || $0.start <= interval.start) }
+            .sorted { a, b in
+                if a.isAllDay != b.isAllDay { return a.isAllDay }
+                if a.start != b.start { return a.start < b.start }
+                return (a.title, a.id) < (b.title, b.id)
+            }
             .prefix(DayItems.maxEvents)
             .map {
                 EventFact(
