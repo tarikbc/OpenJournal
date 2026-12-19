@@ -350,6 +350,18 @@ final class EditorDraft: OpenEditorDraft {
 
     private static let moodKind = "mood"
 
+    /// The text Apple's on-device model reads to suggest a mood for the entry as it is now (`MoodSuggestionText`): the
+    /// title unless it is the day's default, and the text. Nil when there is too little to read.
+    var moodSuggestionText: String? {
+        MoodSuggestionText.text(of: current()) { [locale] entry in
+            EntryDay.isDefaultTitle(entry.title, of: entry.day, locale: locale)
+        }
+    }
+
+    /// The entry as the repository holds it after this editor's last save (Done's, for the Done line), or as it was
+    /// opened. Nil for a new entry that was never saved.
+    var savedEntry: Entry? { original }
+
     // MARK: Templates
 
     /// The editor's Template menu shows: the entry is new and blank (`isBlank`), with no starting title (the weekly

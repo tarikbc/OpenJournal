@@ -101,6 +101,8 @@ copy of every photo inside the journal. OpenJournal does neither.
 - A **Stats** page: entries and journaled days, streaks, a 12-month heat map, days by month and by
   weekday, when you usually write, words, photos and videos, places, moods, and "On this day"
 - Entries imported from Apple Journal keep their mood, music, workout and activity details
+- Mood suggestions from Apple's on-device model: for past entries (sure ones saved, the others for
+  you to check) and while you write
 - On Sundays the calendar shows the week in review and starts a review entry with the week's facts
 
 **Security and sync**
@@ -334,6 +336,13 @@ Its [README](Tools/openjournal-migrate/README.md) has the full procedure and its
   turning it on asks Health first), and only when you finish the entry with Done (or Keep changes
   after Cancel): Discard never writes. Words that are not Apple's stay in the entry only. Moods are
   not stored anywhere else or logged.
+- **Mood suggestions:** entry text is read only by Apple's on-device model on this iPhone; nothing
+  is sent anywhere to suggest a mood. "Suggest moods" saves the sure suggestions into their entries
+  without a tap, and lists the others for you to check. A suggestion that is saved goes into the
+  entry, encrypted like the rest. Moods saved by "Suggest moods" or by "Add" after Done are never
+  written to Apple Health. A suggestion that you save in the mood sheet is your own check-in, as
+  above. While the "Suggest moods" page shows a run, the screen stays on. Suggestions that are not
+  saved are not stored or logged, and the lock clears them.
 - **Dictation:** the microphone is on only while you dictate in the editor, and the permission is
   asked at the first tap on the microphone button. Speech is turned into text on the iPhone. The
   audio is not saved, sent or logged, and only the finished text goes into the entry, encrypted like

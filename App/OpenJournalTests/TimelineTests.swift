@@ -280,7 +280,8 @@ struct TimelineTests {
         let model = AppModel(
             vault: vault, config: config, storeDirectory: folder.url.appendingPathComponent("store"),
             makeAPI: { _, _ in TimelineOfflineAPI() }, thumbnails: ThumbnailStore(directory: folder.url),
-            library: library, mediaSession: immich.session, notifications: FakeNotifications(), marker: .temporary())
+            library: library, mediaSession: immich.session, notifications: FakeNotifications(), marker: .temporary(),
+            moodInferrer: nil)
         await model.unlock()
         await model.syncTask?.value
         #expect(model.syncNote == .offline)
@@ -367,7 +368,8 @@ struct TimelineTests {
         let api = InMemoryJournalAPI()
         let model = AppModel(
             vault: vault, config: config, storeDirectory: folder.url, makeAPI: { _, _ in api },
-            makeKeyringServer: { _, _ in api }, notifications: FakeNotifications(), marker: .temporary())
+            makeKeyringServer: { _, _ in api }, notifications: FakeNotifications(), marker: .temporary(),
+            moodInferrer: nil)
         await model.unlock()
         await model.syncTask?.value
         let repository = try #require(model.repository)
@@ -435,7 +437,8 @@ struct TimelineTests {
         let api = InMemoryJournalAPI()
         let model = AppModel(
             vault: vault, config: config, storeDirectory: folder.url, makeAPI: { _, _ in api },
-            makeKeyringServer: { _, _ in api }, notifications: FakeNotifications(), marker: .temporary())
+            makeKeyringServer: { _, _ in api }, notifications: FakeNotifications(), marker: .temporary(),
+            moodInferrer: nil)
         await model.unlock()
         model.mapSnapshots.store(TestPictures.image(), for: key)
         #expect(model.mapSnapshots.cached(key) != nil)

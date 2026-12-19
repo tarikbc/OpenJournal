@@ -83,4 +83,58 @@ struct MoodSheetModelTests {
         #expect(model.result.otherLabels == ["Gratidão"])
         #expect(model.result.otherAssociations == ["Viagem"])
     }
+
+    /// A suggested mood (the review list's Change) opens picked in a new check-in: Save is on as it opens, and there is
+    /// no "Remove mood". An entry's own mood is never replaced by a suggestion.
+    @Test func preselectsASuggestion() {
+        let suggested = MoodCheckIn(valence: .slightlyUnpleasant, labels: [.drained], associations: [.work])
+        let model = MoodSheetModel(current: nil)
+        model.preselect(suggested)
+        #expect(model.valence == .slightlyUnpleasant)
+        #expect(model.labels == [.drained])
+        #expect(model.associations == [.work])
+        #expect(!model.hasMood)
+        #expect(model.hasChanges)
+        #expect(model.result == suggested)
+        model.toggle(.stressed)
+        #expect(model.result.extra.text == "Drained, Stressed · Work")
+
+        let existing = MoodSheetModel(current: MoodCheckIn(valence: .pleasant, labels: [.happy]))
+        existing.preselect(suggested)
+        #expect(existing.valence == .pleasant)
+        #expect(existing.labels == [.happy])
+        #expect(existing.associations.isEmpty)
+        #expect(!existing.hasChanges)
+    }
+
+    /// The model's mood is picked only when the user did nothing while it read: any move of the slider or tap on a word
+    /// or an impact (also one undone again) keeps the sheet as the user left it.
+    @Test func suggestionAfterAUserActionIsNotPicked() async {
+        let suggested = MoodSuggestion(
+            checkIn: MoodCheckIn(valence: .slightlyUnpleasant, labels: [.drained], associations: [.work]),
+            confidence: .medium)
+
+        let untouched = MoodSheetModel(current: nil) { suggested }
+        await untouched.suggest()
+        #expect(untouched.result == suggested.checkIn)
+
+        let slid = MoodSheetModel(current: nil) { suggested }
+        slid.valence = .pleasant
+        slid.valence = .neutral
+        await slid.suggest()
+        #expect(!slid.isSuggesting)
+        #expect(slid.result == MoodCheckIn(valence: .neutral))
+
+        let word = MoodSheetModel(current: nil) { suggested }
+        word.toggle(.calm)
+        word.toggle(.calm)
+        await word.suggest()
+        #expect(word.result == MoodCheckIn(valence: .neutral))
+
+        let impact = MoodSheetModel(current: nil) { suggested }
+        impact.toggle(MoodAssociation.family)
+        impact.toggle(MoodAssociation.family)
+        await impact.suggest()
+        #expect(impact.result == MoodCheckIn(valence: .neutral))
+    }
 }

@@ -345,9 +345,11 @@ struct StatsPlacesSection: View {
 
 // MARK: 7. Moods
 
-/// The most common mood words (the mood check-ins' and Apple Journal's), and their months.
+/// The most common mood words (the mood check-ins' and Apple Journal's), their months, and "Suggest moods" (when the
+/// app has a mood model), which opens the suggestions page. With no moods yet, only "Suggest moods".
 struct StatsMoodsSection: View {
     let content: ContentStats
+    var canSuggestMoods = false
 
     /// The color dot of a mood word: it grows with the text size, up to a limit.
     @ScaledMetric(relativeTo: .body) private var dot: CGFloat = 10
@@ -355,18 +357,23 @@ struct StatsMoodsSection: View {
     var body: some View {
         let words = content.topMoods.map(\.word)
         let months = StatsChart.months(from: content.moodMonths.map(\.month))
-        StatsSection("Moods", id: "statsMoods", footer: "From your moods and Apple Journal's mood data.") {
-            StatsCard {
-                ForEach(Array(content.topMoods.enumerated()), id: \.offset) { index, mood in
-                    if index > 0 { Divider() }
-                    HStack(spacing: 10) {
-                        Circle()
-                            .fill(StatsChart.moodColor(index))
-                            .frame(width: min(dot, 20), height: min(dot, 20))
-                            .accessibilityHidden(true)
-                        StatsValueRow(title: mood.word, value: CalendarCopy.entryCount(mood.count))
+        let hasMoods = !content.topMoods.isEmpty
+        StatsSection(
+            "Moods", id: "statsMoods", footer: hasMoods ? "From your moods and Apple Journal's mood data." : nil
+        ) {
+            if hasMoods {
+                StatsCard {
+                    ForEach(Array(content.topMoods.enumerated()), id: \.offset) { index, mood in
+                        if index > 0 { Divider() }
+                        HStack(spacing: 10) {
+                            Circle()
+                                .fill(StatsChart.moodColor(index))
+                                .frame(width: min(dot, 20), height: min(dot, 20))
+                                .accessibilityHidden(true)
+                            StatsValueRow(title: mood.word, value: CalendarCopy.entryCount(mood.count))
+                        }
+                        .accessibilityIdentifier("statsMoodRow")
                     }
-                    .accessibilityIdentifier("statsMoodRow")
                 }
             }
             if !content.moodMonths.isEmpty {
@@ -389,6 +396,23 @@ struct StatsMoodsSection: View {
                     }
                     .monthAxis(months)
                     .statsChart(identifier: "statsMoodChart")
+                }
+            }
+            if canSuggestMoods {
+                StatsCard {
+                    NavigationLink(value: TimelineRoute.moodSuggestions) {
+                        HStack(spacing: 10) {
+                            Image(systemName: "sparkles")
+                                .foregroundStyle(.tint)
+                                .accessibilityHidden(true)
+                            Text(MoodSuggestionsCopy.title)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            StatsChevron()
+                        }
+                        .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("suggestMoodsButton")
                 }
             }
         }

@@ -100,6 +100,11 @@ extension AppModel {
         if arguments.contains("-uitest-habit-journal") {
             seed += DemoJournal.sealed(DemoJournal.habit(now: currentDate()), key: key)
         }
+        // "-uitest-mood-journal": two more demo entries for the mood suggestions, one that the fake model is sure of
+        // ("gym") and one to check ("tired") (`DemoJournal.moodEntries`).
+        if arguments.contains("-uitest-mood-journal") {
+            seed += DemoJournal.sealed(DemoJournal.moodEntries(now: currentDate()), key: key)
+        }
         // "-uitest-sync-notices": the first sync makes a conflict copy, finds an entry sealed with another key, and the
         // server refuses one entry (`DemoSyncNotices`).
         let syncNotices = arguments.contains("-uitest-sync-notices")
@@ -146,6 +151,9 @@ extension AppModel {
         // "-uitest-voice <phrases>": the editor's microphone button on the fake transcriber, which plays the phrases
         // (`FakeTranscriber`), with no permission prompt and a fixed language menu. Without it: no microphone button.
         let voice = FakeTranscriber.script(from: arguments).map { FakeTranscriber(phrases: $0) }
+        // "-uitest-mood-ai" (and "-uitest-mood-ai-off", "-uitest-mood-ai-slow"): mood suggestions from the fake model
+        // (`FakeMoodInferrer`). Without it: no mood model, so no "Suggest moods".
+        let moodInferrer = FakeMoodInferrer.from(arguments: arguments)
         return AppModel(
             vault: vault, config: config, storeDirectory: directory,
             makeAPI: { _, token in unpaired && token == DemoPairing.firstToken ? DemoPairing.RefusingAPI() : api },
@@ -158,7 +166,7 @@ extension AppModel {
             health: demoHealth, calendarEvents: yourDay ? DemoCalendar() : nil,
             dayPlaces: yourDay ? DemoDayPlaces() : nil, moodWriter: demoHealth, transcriber: voice,
             voiceLanguages: .fixed([Locale(identifier: "en_US"), Locale(identifier: "pt_BR")]),
-            voicePermissions: { true })
+            voicePermissions: { true }, moodInferrer: moodInferrer)
     }
 
     /// "-uitest-reminder-tap <yyyy-MM-dd>": a tap on the reminder for that day at launch, as when a reminder opens the

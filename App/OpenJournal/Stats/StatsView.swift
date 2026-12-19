@@ -10,6 +10,8 @@ struct StatsView: View {
     let model: StatsModel
     /// 1 = Sunday … 7 = Saturday: the heat map's weeks and the weekday chart start on it.
     let firstWeekday: Int
+    /// The Moods section offers "Suggest moods" (the app has a mood model).
+    var canSuggestMoods = false
 
     var body: some View {
         content
@@ -39,8 +41,9 @@ struct StatsView: View {
                         StatsWritingTimeSection(content: stats.content)
                         StatsWordsSection(content: stats.content, today: stats.today, model: model)
                         StatsPlacesSection(places: stats.content.topPlaces)
-                        if !stats.content.topMoods.isEmpty {
-                            StatsMoodsSection(content: stats.content)
+                        // With no moods yet, the section shows only "Suggest moods" (when the app can suggest).
+                        if !stats.content.topMoods.isEmpty || canSuggestMoods {
+                            StatsMoodsSection(content: stats.content, canSuggestMoods: canSuggestMoods)
                         }
                         StatsPhotosSection(content: stats.content)
                         StatsOnThisDaySection(past: stats.content.onThisDay, today: stats.today, model: model)

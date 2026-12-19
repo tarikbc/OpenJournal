@@ -4,7 +4,9 @@ import SwiftUI
 /// The editor's mood check-in, as the Health app's State of Mind: how the day felt on a seven-step slider, the feeling
 /// words (the chosen side's first), and what had the biggest impact. Words of the entry that are not Apple's show as
 /// plain chips and are kept. Save (on for a new check-in, else after a change) gives the check-in to the editor;
-/// "Remove mood" shows when the entry has a mood. Nothing is saved until the editor's Done.
+/// "Remove mood" shows when the entry has a mood. Nothing is saved until the editor's Done. A new check-in with a
+/// suggestion (`MoodSheetModel.suggest()`) says "Suggesting a mood…" under the slider, then shows the model's mood
+/// picked; the user can change it or Cancel.
 struct MoodSheet: View {
     let model: MoodSheetModel
     let onSave: (MoodCheckIn) -> Void
@@ -65,8 +67,10 @@ struct MoodSheet: View {
                 }
             }
             .animation(.snappy, value: model.valence)
+            .animation(.snappy, value: model.isSuggesting)
         }
         .presentationDetents([.medium, .large])
+        .task { await model.suggest() }
     }
 
     // MARK: Sections
@@ -82,6 +86,18 @@ struct MoodSheet: View {
                 .font(.title3.weight(.semibold))
                 .contentTransition(.opacity)
                 .accessibilityIdentifier("moodValenceTitle")
+            if model.isSuggesting {
+                HStack(spacing: 6) {
+                    Image(systemName: "sparkles")
+                        .foregroundStyle(Color.accentColor)
+                        .accessibilityHidden(true)
+                    Text(MoodSuggestionsCopy.suggesting)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("moodSuggesting")
+                }
+                .transition(.opacity)
+            }
         }
         .frame(maxWidth: .infinity)
         .padding(.top, 12)

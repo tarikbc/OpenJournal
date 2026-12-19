@@ -86,7 +86,7 @@ struct SettingsTests {
                 makeKeyringServer: { _, _ in api }, immichProbe: { _, key in immich.client(key: key) },
                 endpoints: endpoints,
                 biometryLockedOut: { false }, currentDate: currentDate, notificationCenter: NotificationCenter(),
-                notifications: FakeNotifications(), marker: .temporary())
+                notifications: FakeNotifications(), marker: .temporary(), moodInferrer: nil)
         }
 
         func cleanUp() {

@@ -28,16 +28,44 @@ struct EditorServices {
     /// Makes the voice panel (`AppModel.makeVoicePanel`) that hands each finished phrase to the given insert; nil hides
     /// the microphone button.
     var makeVoicePanel: ((@escaping @MainActor (String) -> Void) -> VoicePanelModel?)?
+    /// Apple's on-device model for the mood sheet's suggestion; nil: the sheet never suggests.
+    var moodInferrer: (any MoodInferring)?
+    /// Done saved the entry: the app may ask the model about it in the background and offer its mood on the timeline
+    /// (`AppModel.offerMood(after:)`). Nil: no Done line.
+    var offerMood: (@MainActor (EditorDraft) -> Void)?
+    /// The mood sheet showed the model's mood for the entry with this id: Done offers no line for it
+    /// (`AppModel.markMoodOffered`).
+    var moodOffered: (@MainActor (UUID) -> Void)?
 
     /// Done: stops the voice panel and waits for its last phrase (also a stop that already runs), then saves the draft
-    /// (`EditorDraft.finish`: a second Done meanwhile is ignored). Once it is saved, the mood sheet's check-in of this
-    /// editor (`moodToWrite`) goes to Apple Health when the user allows it, once. Only Done writes: the saves when the
-    /// app leaves the foreground or locks, Cancel and Discard never do.
+    /// (`EditorDraft.finish`: a second Done meanwhile is ignored). Once it is saved, the app may offer a mood for it
+    /// (`offerMood`: it never waits for the model), and the mood sheet's check-in of this editor (`moodToWrite`) goes
+    /// to Apple Health when the user allows it, once. Only Done writes: the saves when the app leaves the foreground or
+    /// locks, Cancel and Discard never do.
     func finish(_ draft: EditorDraft, voice: VoicePanelModel? = nil) async -> EditorDraft.FinishResult {
         let result = await draft.finish(after: { await voice?.stop() })
-        guard result == .saved, let saveMood, let checkIn = draft.takeMoodToWrite() else { return result }
+        guard result == .saved else { return result }
+        offerMood?(draft)
+        guard let saveMood, let checkIn = draft.takeMoodToWrite() else { return result }
         await saveMood(checkIn, EntryDay.string(from: draft.day))
         return result
+    }
+
+    /// The mood sheet for the editor's Mood button: the entry's mood. For an entry with no mood and enough text
+    /// (`EditorDraft.moodSuggestionText`), while Apple Intelligence can run, a new check-in that asks the model and
+    /// picks its mood; a model error gives no answer, and its text is never shown or kept. Once the sheet showed the
+    /// model's mood, the entry counts as offered (`moodOffered`), also when the user cancels the sheet. Otherwise an
+    /// empty new check-in.
+    func moodSheet(for draft: EditorDraft) -> MoodSheetModel {
+        let mood = draft.mood
+        guard mood == nil, let inferrer = moodInferrer, let text = draft.moodSuggestionText,
+            inferrer.availability() == .available
+        else { return MoodSheetModel(current: mood) }
+        let id = draft.entryID
+        let moodOffered = moodOffered
+        return MoodSheetModel(
+            current: nil, suggestion: { try? await inferrer.suggest(for: text) },
+            onSuggestionShown: { moodOffered?(id) })
     }
 
     /// Cancel: dictation stops first, as Stop does (`stopWithoutWaiting`: the phrase that the transcriber still
@@ -573,11 +601,11 @@ struct EditorView: View {
 
     // MARK: Mood
 
-    /// Opens the mood sheet on the entry's mood (or a new check-in). Without a mood the face is an outline, with one
-    /// it is filled (`MoodIcon`), and the value is the mood text.
+    /// Opens the mood sheet on the entry's mood, or a new check-in that may suggest one (`EditorServices.moodSheet`).
+    /// Without a mood the face is an outline, with one it is filled (`MoodIcon`), and the value is the mood text.
     private var moodButton: some View {
         let mood = draft.mood
-        return Button { moodSheet = MoodSheetModel(current: mood) } label: {
+        return Button { moodSheet = services.moodSheet(for: draft) } label: {
             MoodIcon(hasMood: mood != nil)
         }
         .accessibilityLabel("Mood")

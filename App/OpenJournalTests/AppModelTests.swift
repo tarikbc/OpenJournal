@@ -42,14 +42,15 @@ struct AppModelTests {
 
         /// Each model gets its own notification center unless one is given, so a test that posts never
         /// reaches another test's model.
-        /// The "Your day" sources and the mood writer are nil unless a test gives fakes: never the iPhone's Health or
-        /// calendars.
+        /// The "Your day" sources, the mood writer and the mood model are nil unless a test gives fakes: never the
+        /// iPhone's Health, calendars or Apple Intelligence.
         @MainActor func model(
             directory: URL? = nil, notificationCenter: NotificationCenter = NotificationCenter(),
             backgroundTime: (any BackgroundTime)? = nil, mediaSession: URLSession? = nil,
             currentDate: @escaping () -> Date = Date.init, health: (any HealthReading)? = nil,
             calendarEvents: (any CalendarReading)? = nil, dayPlaces: (any DayPlaceFinding)? = nil,
-            moodWriter: (any MoodHealthWriting)? = nil, transcriber: (any VoiceTranscribing)? = nil
+            moodWriter: (any MoodHealthWriting)? = nil, transcriber: (any VoiceTranscribing)? = nil,
+            moodInferrer: (any MoodInferring)? = nil
         ) -> AppModel {
             let api = api
             let clock = clock
@@ -60,7 +61,8 @@ struct AppModelTests {
                 biometryLockedOut: { false }, currentDate: currentDate, notificationCenter: notificationCenter,
                 notifications: notifications, marker: marker, health: health, calendarEvents: calendarEvents,
                 dayPlaces: dayPlaces, moodWriter: moodWriter, transcriber: transcriber,
-                voiceLanguages: .fixed([Locale(identifier: "en_US")]), voicePermissions: { true })
+                voiceLanguages: .fixed([Locale(identifier: "en_US")]), voicePermissions: { true },
+                moodInferrer: moodInferrer)
         }
     }
 
@@ -125,7 +127,8 @@ struct AppModelTests {
         let rig = try Rig()
         let model = AppModel(
             vault: rig.vault, config: rig.config, storeDirectory: rig.directory,
-            makeAPI: { _, _ in OfflineAPI() }, notifications: FakeNotifications(), marker: .temporary())
+            makeAPI: { _, _ in OfflineAPI() }, notifications: FakeNotifications(), marker: .temporary(),
+            moodInferrer: nil)
         await model.unlock()
         await model.syncTask?.value
         #expect(model.lastSyncError != nil)
@@ -139,7 +142,7 @@ struct AppModelTests {
         let model = AppModel(
             vault: rig.vault, config: rig.config, storeDirectory: rig.directory,
             makeAPI: { _, _ in UnauthorizedAPI() }, notificationCenter: NotificationCenter(),
-            notifications: FakeNotifications(), marker: .temporary())
+            notifications: FakeNotifications(), marker: .temporary(), moodInferrer: nil)
         await model.unlock()
         _ = try await #require(model.repository).save(draft("kept"), original: nil)
         await model.refresh()
@@ -543,7 +546,7 @@ struct AppModelTests {
             makeKeyringServer: { _, _ in api }, library: LibraryPhotos(
                 library: FakePhotoLibrary(access: .denied), cacheFile: folder.url.appendingPathComponent("c.json")),
             mediaSession: StubURLProtocol.session(), now: { rig.clock.instant }, notificationCenter: NotificationCenter(),
-            notifications: FakeNotifications(), marker: .temporary())
+            notifications: FakeNotifications(), marker: .temporary(), moodInferrer: nil)
         await model.unlock()
         await model.syncTask?.value
         await model.resolveTask?.value
@@ -589,7 +592,7 @@ struct AppModelTests {
             vault: rig.vault, config: rig.config, storeDirectory: rig.directory, makeAPI: { _, _ in api },
             makeKeyringServer: { _, _ in api }, placeNames: names, now: { rig.clock.instant },
             notificationCenter: center,
-            notifications: FakeNotifications(), marker: .temporary())
+            notifications: FakeNotifications(), marker: .temporary(), moodInferrer: nil)
         await model.unlock()
         #expect(model.placeNames === names)
         let today = model.makeTodayPhotosModel(day: "2026-12-16", purpose: .addToEntry)
@@ -616,7 +619,7 @@ struct AppModelTests {
             vault: rig.vault, config: rig.config, storeDirectory: rig.directory, makeAPI: { _, _ in api },
             makeKeyringServer: { _, _ in api }, thumbnails: thumbnails, now: { rig.clock.instant },
             notificationCenter: center,
-            notifications: FakeNotifications(), marker: .temporary())
+            notifications: FakeNotifications(), marker: .temporary(), moodInferrer: nil)
         await model.unlock()
         await model.syncTask?.value
         // The media layer sits on the same store, on Immich's selector.
@@ -1380,7 +1383,7 @@ struct AppModelTests {
             makeKeyringServer: { _, _ in api }, library: LibraryPhotos(
                 library: FakePhotoLibrary(access: .denied), cacheFile: folder.url.appendingPathComponent("c.json")),
             mediaSession: StubURLProtocol.session(), now: { rig.clock.instant }, notificationCenter: NotificationCenter(),
-            notifications: FakeNotifications(), marker: .temporary())
+            notifications: FakeNotifications(), marker: .temporary(), moodInferrer: nil)
         await model.unlock()
         await model.syncTask?.value
         await model.resolveTask?.value
@@ -1425,7 +1428,7 @@ struct AppModelTests {
             let model = AppModel(
                 vault: keyless, config: rig.config, storeDirectory: rig.directory,
                 makeAPI: { _, _ in OfflineAPI() }, notificationCenter: NotificationCenter(),
-                notifications: FakeNotifications(), marker: .temporary())
+                notifications: FakeNotifications(), marker: .temporary(), moodInferrer: nil)
             #expect(model.screen == .setup)
             return try #require(model.setupFlow)
         }
@@ -1498,7 +1501,7 @@ struct AppModelTests {
         let model = AppModel(
             vault: rig.vault, config: rig.config, storeDirectory: rig.directory,
             makeAPI: { _, _ in gate }, now: { rig.clock.instant },
-            notifications: FakeNotifications(), marker: .temporary())
+            notifications: FakeNotifications(), marker: .temporary(), moodInferrer: nil)
         await model.unlock()
         // Only a weak reference to the repository is kept here.
         weak let weakRepository = model.repository
@@ -1924,7 +1927,7 @@ struct AppModelTests {
             makeAPI: { url, _ in log.append(url); return api }, makeKeyringServer: { _, _ in api },
             endpoints: endpoints,
             now: { rig.clock.instant }, notificationCenter: NotificationCenter(),
-            notifications: FakeNotifications(), marker: .temporary())
+            notifications: FakeNotifications(), marker: .temporary(), moodInferrer: nil)
     }
 
     @Test func syncUsesTheProvenHomeAddress() async throws {
@@ -2060,7 +2063,7 @@ struct AppModelTests {
             makeKeyringServer: { _, _ in InMemoryJournalAPI() }, now: { rig.clock.instant },
             biometryLockedOut: { false }, currentDate: { wall.now },
             notificationCenter: NotificationCenter(),
-            notifications: FakeNotifications(), marker: .temporary())
+            notifications: FakeNotifications(), marker: .temporary(), moodInferrer: nil)
     }
 
     @Test func lastSyncedAtSetOnGoodSync() async throws {

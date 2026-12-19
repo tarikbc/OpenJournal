@@ -188,6 +188,10 @@ struct SettingsView: View {
                 NavigationLink("Templates") { TemplatesView(model: templates) }
                     .accessibilityIdentifier("templatesRow")
             }
+            if let suggestions = model.moodSuggestions {
+                NavigationLink(MoodSuggestionsCopy.title) { MoodSuggestionsView(run: suggestions) }
+                    .accessibilityIdentifier("suggestMoodsRow")
+            }
             exportRow
         } header: {
             Text("Journal")

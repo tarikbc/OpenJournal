@@ -61,7 +61,7 @@ struct RepairTests {
                 // The home address never proves itself: every call goes to the away address.
                 endpoints: EndpointFactory(makeServerProof: { _, _ in { _ in false } }, immichPing: { _ in false }),
                 biometryLockedOut: { false }, notificationCenter: NotificationCenter(),
-                notifications: FakeNotifications(), marker: .temporary(), openPause: openPause)
+                notifications: FakeNotifications(), marker: .temporary(), openPause: openPause, moodInferrer: nil)
         }
 
         /// The entries the journal server holds.

@@ -40,6 +40,8 @@ enum TimelineRoute: Hashable {
     case places(PlacesFocus?)
     /// The Stats page (G4), from the calendar.
     case stats
+    /// "Suggest moods", from the Stats page's Moods.
+    case moodSuggestions
 }
 
 /// Where the Places page opens: a region around `center`, with the sheet of `entryIDs` open.

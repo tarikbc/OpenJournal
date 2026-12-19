@@ -67,7 +67,8 @@ struct ExportModelTests {
             vault: vault, config: config, storeDirectory: folder.url.appendingPathComponent("store"),
             makeAPI: { _, _ in api }, makeKeyringServer: { _, _ in api }, notificationCenter: NotificationCenter(),
             notifications: FakeNotifications(), marker: marker,
-            exportDirectory: folder.url.appendingPathComponent("exports", isDirectory: true), exportPause: exportPause)
+            exportDirectory: folder.url.appendingPathComponent("exports", isDirectory: true), exportPause: exportPause,
+            moodInferrer: nil)
     }
 
     @Test func exportMakesZip() async throws {
