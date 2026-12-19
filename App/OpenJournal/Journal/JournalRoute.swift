@@ -2,7 +2,7 @@ import Foundation
 import OpenJournalCore
 
 /// Where a journal day opens (a calendar tap, a day to fill, later a reminder): a new entry on an empty day, the one
-/// entry of the day, or the list of the day's entries.
+/// entry of the day, or the list of the day's entries. The calendar's "Write the weekly review" opens the review entry.
 enum JournalRoute: Equatable, Identifiable {
     /// Today's photos on that day, then the editor with that day.
     case newEntry(day: String)
@@ -10,12 +10,16 @@ enum JournalRoute: Equatable, Identifiable {
     case entry(UUID)
     /// The list of the entries of that day.
     case day(String)
+    /// The editor at once (no Today's photos) with a new entry on that Sunday, titled and filled from the week in
+    /// review (`AppModel.openReview(day:)`).
+    case review(day: String)
 
     var id: String {
         switch self {
         case .newEntry(let day): "newEntry-\(day)"
         case .entry(let id): "entry-\(id.uuidString)"
         case .day(let day): "day-\(day)"
+        case .review(let day): "review-\(day)"
         }
     }
 }

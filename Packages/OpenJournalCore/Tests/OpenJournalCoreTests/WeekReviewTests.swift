@@ -76,6 +76,22 @@ struct WeekReviewTests {
         #expect(!workouts.contains("Sleep"))
     }
 
+    /// The calendar card's lines: the body's lines after "Days written", each only when it has something.
+    @Test func factLines() {
+        #expect(
+            WeekReview.factLines(full, sleepAverage: 7.5 * 3600, healthWorkouts: 3) == [
+                "Moods: Calm, Happy, Tired", "Sleep: 7 h 30 min a night on average", "Workouts: 3",
+                "Places: A, B, C, D, E",
+            ])
+        var facts = full
+        facts.moods = []
+        facts.workouts = 0
+        facts.places = []
+        #expect(WeekReview.factLines(facts, sleepAverage: nil, healthWorkouts: nil).isEmpty)
+        #expect(WeekReview.factLines(facts, sleepAverage: nil, healthWorkouts: 0).isEmpty)
+        #expect(WeekReview.factLines(facts, sleepAverage: nil, healthWorkouts: 4) == ["Workouts: 4"])
+    }
+
     @Test func title() {
         let title = WeekReview.title(full, locale: Locale(identifier: "en_GB"))
         #expect(title.hasPrefix("Week in review, "))

@@ -8,9 +8,14 @@ import SwiftUI
 /// A filled day is a disc in the accent color (with the count when it has two or more entries); a day to fill has a
 /// ring; today has an accent ring until it has an entry. A tap opens the day (`CalendarModel.route(for:)`). The Stats
 /// button in the top bar opens the Stats page.
+///
+/// On a Sunday (today's journal day) the "Week in review" card shows above the months; its button opens the review
+/// entry (`JournalRoute.review(day:)`).
 struct CalendarView: View {
     let model: CalendarModel
-    /// Opens a tapped day.
+    /// The "Week in review" card's model (made by the app at unlock); nil: no card.
+    var review: WeekReviewModel?
+    /// Opens a tapped day, or the review entry.
     let open: (JournalRoute) -> Void
     let showDaysToFill: () -> Void
 
@@ -20,6 +25,15 @@ struct CalendarView: View {
         let months = CalendarModel.months(for: stats, firstWeekday: model.firstWeekday).reversed()
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 28) {
+                if let review, let facts = review.facts, WeekReview.isReviewDay(model.today.text),
+                    review.today == model.today.text
+                {
+                    WeekReviewCard(
+                        facts: facts, sleepAverage: review.sleepAverage, healthWorkouts: review.healthWorkouts
+                    ) {
+                        open(.review(day: facts.end))
+                    }
+                }
                 ForEach(months) { month in
                     CalendarMonthView(month: month, stats: stats) { day in
                         if let route = model.route(for: day) { open(route) }
@@ -50,6 +64,8 @@ struct CalendarView: View {
             }
         }
         .onAppear { model.refreshToday() }
+        // The card's facts and Health values: read when the page shows, and for each new model (a new journal day).
+        .task(id: review.map(ObjectIdentifier.init)) { await review?.load() }
     }
 }
 

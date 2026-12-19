@@ -828,19 +828,28 @@ struct EditorDraftEditingTests {
         edit.applyTemplate(gratitude)
         #expect(edit.text == "- ")
 
-        // A starting body (the default template) is blank too; a starting title is a title.
+        // A starting body (the default template) is blank too.
         let started = EditorDraft(
             repository: repository, entry: nil, now: evening, locale: Self.british, body: "**Wins**\n- ")
         #expect(started.text == "**Wins**\n- ")
         #expect(started.title == "Friday, 18 Dec 2026")
         #expect(started.canApplyTemplate && !started.canFinish && !started.hasChangesToKeep)
+        // A starting title (the weekly review's) is like the day's default: with the starting body alone, nothing to
+        // keep until the user changes something. Its body is its own: no Template menu.
         let titled = EditorDraft(
             repository: repository, entry: nil, now: evening, locale: Self.british, body: "- Facts\n- ",
             title: "Week in review")
         #expect(titled.title == "Week in review")
         #expect(titled.text == "- Facts\n- ")
         #expect(!titled.canApplyTemplate)
-        #expect(titled.canFinish)
+        #expect(!titled.canFinish && !titled.hasChangesToKeep && !titled.hasUnsavedChanges)
+        #expect(titled.cancel() == .close)
+        titled.title = "My week"
+        #expect(titled.canFinish && titled.hasChangesToKeep && titled.cancel() == .askToDiscard)
+        titled.title = "Week in review"
+        #expect(!titled.canFinish && !titled.canApplyTemplate)
+        titled.text = "- Facts\n- Snow"
+        #expect(titled.canFinish && titled.hasChangesToKeep)
         // An opened entry ignores a starting body and title.
         let opened = EditorDraft(
             repository: repository, entry: saved, now: evening, locale: Self.british, body: "x", title: "y")
