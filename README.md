@@ -65,8 +65,9 @@ copy of every photo inside the journal. OpenJournal does neither.
   a question to put it in the text. Nothing is added by itself, and Settings can turn the card off
 - The **stress estimate** compares the day's heart rate variability, resting heart rate, sleep,
   wrist temperature and breathing rate from an Apple Watch with your own usual values from the 30
-  days before, as Low, Normal, Elevated or High. Its tile shows the reasons; "Add to entry" adds it.
-  It needs 14 days of HRV first, and it is an estimate for your journal, not a medical value
+  days before, as Low, Normal, Elevated or High. Tap its tile to see the reasons; "Add to entry"
+  adds it. It needs 14 days of HRV first, and it is an estimate for your journal, not a medical
+  value
 - A **mood check-in** from the editor's toolbar, as in the Health app: how the day felt, the words
   for the feeling, and what had the biggest impact. It goes into the entry (Stats counts it), and to
   Apple Health as State of Mind only if you turn on "Save moods to Apple Health" in Settings

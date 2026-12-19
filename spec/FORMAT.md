@@ -151,7 +151,7 @@ The Apple Journal import (`openjournal-migrate import`) writes ordinary version 
 - An attachment's `fileName` is the export file name in its NFC form.
 - Places from maps have `source` `migration`. Workouts, activities, music, contacts and states of mind become `extras`
   of kind `workout`, `activity`, `music`, `contact` and `mood`, with a one-line `text`. Audio becomes attachments of kind `audio`.
-- The app adds extras of kind `sleep`, `heart`, `steps`, `workout` and `event` only when the user taps them in the editor's Your day card, with a one-line `text` whose parts are joined with " · " (`workout` in the import's order).
+- The app adds extras of kind `sleep`, `stress`, `steps`, `workout` and `event` only when the user taps them in the editor's Your day card (`stress` with "Add to entry" in the stress tile's sheet), with a one-line `text` whose parts are joined with " · " (`workout` in the import's order). Kind `heart` exists only in entries written before the stress estimate.
 
 ### Places from Google location history
 
