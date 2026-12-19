@@ -31,21 +31,25 @@ public enum MoodSuggestionText {
         }
         let body = EntrySearch.plain(entry.body).trimmingCharacters(in: .whitespacesAndNewlines)
         if !body.isEmpty { parts.append(body) }
-        var text = parts.joined(separator: "\n\n")
-        if text.count > maxCharacters {
-            let cut = text.prefix(maxCharacters)
-            let nextIsSpace = text[cut.endIndex].isWhitespace
-            if nextIsSpace {
-                text = String(cut)
-            } else if let space = cut.lastIndex(where: { $0.isWhitespace }) {
-                text = String(cut[..<space])
-            } else {
-                text = String(cut)
-            }
-            text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        }
+        let text = cut(parts.joined(separator: "\n\n"), to: maxCharacters)
         guard text.reduce(0, { $0 + ($1.isLetter ? 1 : 0) }) >= minimumLetters else { return nil }
         return text
+    }
+
+    /// `text` cut to at most `limit` characters at a word boundary (a hard cut when the first word is longer), with no
+    /// space at its ends. A text within the limit stays as it is.
+    public static func cut(_ text: String, to limit: Int) -> String {
+        guard text.count > limit else { return text }
+        let start = text.prefix(limit)
+        let cut: Substring
+        if text[start.endIndex].isWhitespace {
+            cut = start
+        } else if let space = start.lastIndex(where: { $0.isWhitespace }) {
+            cut = start[..<space]
+        } else {
+            cut = start
+        }
+        return cut.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
 

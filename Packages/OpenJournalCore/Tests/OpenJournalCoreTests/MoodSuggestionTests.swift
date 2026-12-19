@@ -35,6 +35,23 @@ import Testing
         #expect(!text.hasSuffix(" "))
     }
 
+    /// A text is cut to a limit at a word boundary; a text within the limit stays as it is.
+    @Test func cutAtAWord() {
+        let text = String(repeating: "abcdef ", count: 400).trimmingCharacters(in: .whitespaces)
+        let cut = MoodSuggestionText.cut(text, to: 2000)
+        #expect(cut.count <= 2000)
+        #expect(cut.count > 1990)
+        #expect(cut.hasSuffix("abcdef"))
+        #expect(text.hasPrefix(cut))
+
+        // The limit ends right before a space: the words up to it stay.
+        let exact = MoodSuggestionText.cut("abc def ghi", to: 7)
+        #expect(exact == "abc def")
+        // No space before the limit: a hard cut.
+        #expect(MoodSuggestionText.cut("abcdefghij", to: 4) == "abcd")
+        #expect(MoodSuggestionText.cut("short text", to: 2000) == "short text")
+    }
+
     @Test func candidatesSkipEntriesWithoutText() {
         let photo = MediaRef(link: .immich(assetId: "a"), type: .photo)
         let old = entry(day: "2026-01-01", body: longText)
