@@ -988,6 +988,39 @@ struct AppModelTests {
         #expect(transcriber.stops == 1)
     }
 
+    /// Cancel stops listening at once, before "Discard changes?" shows. As with Stop, the phrase that the transcriber
+    /// still finishes goes in (Keep editing keeps it); the transcriber is stopped, never cancelled. A panel that does not
+    /// listen, and no panel, change nothing.
+    @Test func cancelStopsListening() async throws {
+        let rig = try Rig()
+        let transcriber = ScriptedTranscriber(lastEvents: [.phrase("Lunch with Ana")], holdsStop: true)
+        let model = rig.model(transcriber: transcriber)
+        await model.unlock()
+        await model.syncTask?.value
+        let repository = try #require(model.repository)
+        let draft = try #require(model.openEditor(entry: nil))
+        draft.text = "- Gym"
+        let panel = try #require(model.makeVoicePanel { draft.text += "\n- " + $0 })
+        await panel.start(locale: Locale(identifier: "en_US"))
+        let services = model.editorServices()
+
+        #expect(services.cancel(draft, voice: panel) == .askToDiscard)
+        #expect(panel.state == .idle)
+        #expect(!panel.isListening)
+        #expect(await eventually { transcriber.isStopHeld })
+        transcriber.releaseStop()
+        await panel.waitForStop()
+        #expect(draft.text == "- Gym\n- Lunch with Ana")
+        #expect(transcriber.stops == 1)
+        #expect(transcriber.cancels == 0)
+
+        // Stopped already: a second Cancel stops nothing more.
+        #expect(services.cancel(draft, voice: panel) == .askToDiscard)
+        #expect(transcriber.stops == 1)
+        let blank = EditorDraft(repository: repository, entry: nil)
+        #expect(services.cancel(blank, voice: nil) == .close)
+    }
+
     /// Settings' switch: off makes no card.
     @Test func offChoiceMakesNoCard() async throws {
         let rig = try Rig()

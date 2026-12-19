@@ -40,6 +40,13 @@ struct EditorServices {
         return result
     }
 
+    /// Cancel: dictation stops first, as Stop does (`stopWithoutWaiting`: the phrase that the transcriber still
+    /// finishes goes in), then the draft says whether the editor closes at once or asks "Discard changes?" first.
+    func cancel(_ draft: EditorDraft, voice: VoicePanelModel?) -> EditorDraft.CancelResult {
+        voice?.stopWithoutWaiting()
+        return draft.cancel()
+    }
+
     /// Discard, after Cancel (`EditorDraft.discard`). It never writes to Apple Health.
     func discard(_ draft: EditorDraft) async -> EditorDraft.DiscardResult {
         await draft.discard()
@@ -175,6 +182,11 @@ struct EditorView: View {
             }
             .fullScreenCover(item: $viewer) { target in
                 MediaViewer(media: target.media, selection: target.index)
+            }
+            // A sheet or the full-screen viewer over the editor stops dictation, as Stop does: the microphone is never
+            // on behind it.
+            .onChange(of: isCovered) { _, covered in
+                if covered { voice?.stopWithoutWaiting() }
             }
             .alert("Entry kept", isPresented: $discardKept) {
                 Button("OK") { dismiss() }
@@ -699,8 +711,14 @@ struct EditorView: View {
         await yourDay.load()
     }
 
+    /// Today's photos, the place picker, the mood sheet or the full-screen viewer is open over the editor.
+    private var isCovered: Bool {
+        todayPhotos != nil || placePicker != nil || moodSheet != nil || viewer != nil
+    }
+
+    /// Dictation stops before "Discard changes?" shows (`EditorServices.cancel`).
     private func cancel() {
-        switch draft.cancel() {
+        switch services.cancel(draft, voice: voice) {
         case .close: dismiss()
         case .askToDiscard: confirmDiscard = true
         }

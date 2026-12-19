@@ -58,4 +58,61 @@ final class VoiceUITests: XCTestCase {
         app.buttons["doneButton"].tap()
         XCTAssertTrue(app.staticTexts["• Went to the gym\n• Lunch with Ana"].waitForExistence(timeout: 10))
     }
+
+    /// A sheet over the editor (here the mood sheet) stops dictation, as Stop does; so does Cancel, before "Discard
+    /// changes?" shows. Nothing more goes in after the stop.
+    @MainActor
+    func testSheetAndCancelStopDictation() {
+        let app = XCUIApplication()
+        let phrases = (1...12).map { "Phrase \($0)" }
+        app.launchArguments += [
+            "-uitest-memory", "-uitest-now", String(Self.friday.timeIntervalSince1970),
+            "-AppleLanguages", "(en)", "-AppleLocale", "en_GB",
+            "-uitest-voice", phrases.joined(separator: "|"),
+        ]
+        app.launch()
+        let plus = app.buttons["newEntryButton"]
+        XCTAssertTrue(plus.waitForExistence(timeout: 15))
+        plus.tap()
+        let skip = app.buttons["todayFinishButton"]
+        XCTAssertTrue(skip.waitForExistence(timeout: 5))
+        skip.tap()
+        let body = app.textViews["entryBodyEditor"]
+        XCTAssertTrue(body.waitForExistence(timeout: 5))
+        let microphone = app.buttons["editorVoiceButton"]
+        let firstPhrase = NSPredicate(format: "value BEGINSWITH %@", "Phrase 1\n")
+
+        // The mood sheet opens while listening: dictation stops, and stays stopped after the sheet closes.
+        microphone.tap()
+        XCTAssertTrue(app.staticTexts["Listening…"].waitForExistence(timeout: 5))
+        expectation(for: firstPhrase, evaluatedWith: body)
+        waitForExpectations(timeout: 10)
+        app.buttons["editorMoodButton"].tap()
+        let moodCancel = app.buttons["moodCancelButton"]
+        XCTAssertTrue(moodCancel.waitForExistence(timeout: 5))
+        moodCancel.tap()
+        XCTAssertTrue(moodCancel.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["Listening…"].exists)
+        XCTAssertEqual(microphone.value as? String, "")
+        let afterSheet = body.value as? String
+        sleep(2)
+        XCTAssertEqual(body.value as? String, afterSheet)
+
+        // Cancel while listening: dictation stops before "Discard changes?" shows. The dialog is a popover, whose
+        // Keep editing is a tap outside it: the text stays.
+        microphone.tap()
+        XCTAssertTrue(app.staticTexts["Listening…"].waitForExistence(timeout: 5))
+        app.buttons["cancelButton"].tap()
+        let discard = app.buttons["Discard"]
+        XCTAssertTrue(discard.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Discard changes?"].exists)
+        XCTAssertFalse(app.staticTexts["Listening…"].exists)
+        app.otherElements["PopoverDismissRegion"].tap()
+        XCTAssertTrue(discard.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["Listening…"].exists)
+        XCTAssertEqual(microphone.value as? String, "")
+        let afterCancel = body.value as? String
+        sleep(2)
+        XCTAssertEqual(body.value as? String, afterCancel)
+    }
 }
