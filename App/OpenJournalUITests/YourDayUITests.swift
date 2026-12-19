@@ -119,7 +119,8 @@ final class YourDayUITests: XCTestCase {
         let tile = app.buttons["stressTile"]
         XCTAssertTrue(tile.waitForExistence(timeout: 10))
         XCTAssertEqual(tile.label, "Stress: Elevated, an estimate")
-        XCTAssertEqual(tile.value as? String ?? "", "")
+        // VoiceOver reads the reason that drives the level as the tile's value.
+        XCTAssertEqual(tile.value as? String, "HRV 12% below your normal")
 
         tile.tap()
         let sheet = app.descendants(matching: .any)["stressDetail"]
@@ -152,7 +153,7 @@ final class YourDayUITests: XCTestCase {
         XCTAssertEqual(add.label, "Remove from entry")
         app.buttons["stressDetailDoneButton"].tap()
         XCTAssertTrue(sheet.waitForNonExistence(timeout: 5))
-        XCTAssertEqual(tile.value as? String, "Added")
+        XCTAssertEqual(tile.value as? String, "HRV 12% below your normal, Added")
         XCTAssertTrue(app.buttons["doneButton"].isEnabled)
 
         // Saved, then opened: the stress estimate is an extra.

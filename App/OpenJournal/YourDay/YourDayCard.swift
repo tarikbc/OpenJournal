@@ -195,7 +195,7 @@ struct YourDayCard: View {
 
     /// The stress tile: a tap opens its sheet and never changes the entry. Its icon has the level's color (secondary
     /// without a level), its title may take two lines ("Stress: not enough Watch data yet"), and it shows a check when
-    /// the sheet added the estimate.
+    /// the sheet added the estimate. VoiceOver reads its reason as the value (`stressValue`).
     private func stressTile(_ item: DayItem) -> some View {
         let isAdded = draft.isAdded(item)
         return Button {
@@ -208,7 +208,7 @@ struct YourDayCard: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(item.accessibilityText)
-        .accessibilityValue(isAdded ? Self.addedValue(true) : "")
+        .accessibilityValue(Self.stressValue(item, isAdded: isAdded))
         .accessibilityHint("Shows the reasons")
         .accessibilityIdentifier("stressTile")
     }
@@ -226,6 +226,12 @@ struct YourDayCard: View {
         .accessibilityValue(Self.addedValue(isAdded))
         .accessibilityHint(Self.addedHint(isAdded))
         .accessibilityIdentifier("yourDayPlace-\(index)")
+    }
+
+    /// The stress tile's VoiceOver value: its reason (the detail), then "Added" when the sheet added the estimate
+    /// ("resting heart rate +6 bpm, Added"). Empty without either.
+    static func stressValue(_ item: DayItem, isAdded: Bool) -> String {
+        [item.detail, isAdded ? addedValue(true) : ""].filter { !$0.isEmpty }.joined(separator: ", ")
     }
 
     private static func addedValue(_ isAdded: Bool) -> String {
