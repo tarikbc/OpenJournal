@@ -43,8 +43,8 @@ struct YourDaySettingsView: View {
     }
 
     static let footer =
-        "Sleep, heart, movement and workouts come from Apple Health; events from your calendars; places from your "
-        + "photos. They stay on this iPhone. Only what you tap goes into an entry, encrypted with it. Health and "
+        "Sleep, heart, mood, movement and workouts come from Apple Health; events from your calendars; places from "
+        + "your photos. They stay on this iPhone. Only what you tap goes into an entry, encrypted with it. Health and "
         + "Calendar access can be changed in the iPhone's Settings. Moods you check in go to Apple Health only when "
         + "\"Save moods to Apple Health\" is on."
 
