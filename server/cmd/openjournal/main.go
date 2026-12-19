@@ -15,7 +15,7 @@ import (
 	"github.com/tarikbc/openjournal/server/internal/store"
 )
 
-const version = "0.1.0"
+const version = "0.2.0"
 
 const usage = "usage: openjournal serve | invite | devices | revoke <id> | keyring-reset\n" +
 	"  keyring-reset deletes the keyring only while no entries and no attachments exist"
