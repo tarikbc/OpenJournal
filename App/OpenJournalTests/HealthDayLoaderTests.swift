@@ -231,6 +231,15 @@ struct HealthDayLoaderTests {
         #expect(day.heart?.restingTrend == nil)
     }
 
+    /// The card reads the distances a workout's tile shows; it reads only, so it asks to share nothing.
+    @Test func readSetHasWorkoutDistances() {
+        let types = HealthKitReader.readTypes
+        #expect(types.contains(HKQuantityType(.distanceWalkingRunning)))
+        #expect(types.contains(HKQuantityType(.distanceCycling)))
+        #expect(types.contains(HKQuantityType(.distanceSwimming)))
+        #expect(types.contains(HKObjectType.workoutType()))
+    }
+
     @Test func workoutNames() {
         #expect(WorkoutNames.names(.running) == ("Running", "run"))
         #expect(WorkoutNames.names(.traditionalStrengthTraining) == ("Strength training", "workout"))

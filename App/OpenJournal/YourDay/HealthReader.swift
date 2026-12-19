@@ -47,12 +47,13 @@ struct HealthKitReader: HealthReading {
 
     var isAvailable: Bool { HKHealthStore.isHealthDataAvailable() }
 
-    /// Everything the card reads. It shares (writes) nothing.
-    private static var readTypes: Set<HKObjectType> {
+    /// Everything the card reads. It shares (writes) nothing. A workout's distance needs the distance types too.
+    static var readTypes: Set<HKObjectType> {
         [
             HKCategoryType(.sleepAnalysis), HKQuantityType(.heartRateVariabilitySDNN),
             HKQuantityType(.restingHeartRate), HKQuantityType(.stepCount), HKQuantityType(.appleExerciseTime),
-            HKQuantityType(.timeInDaylight), HKObjectType.workoutType(),
+            HKQuantityType(.timeInDaylight), HKObjectType.workoutType(), HKQuantityType(.distanceWalkingRunning),
+            HKQuantityType(.distanceCycling), HKQuantityType(.distanceSwimming),
         ]
     }
 
