@@ -328,8 +328,9 @@ Its [README](Tools/openjournal-migrate/README.md) has the full procedure and its
   writes. Words that are not Apple's stay in the entry only. Moods are not stored anywhere else or
   logged.
 - **Mood suggestions:** entry text is read only by Apple's on-device model on this iPhone, and
-  nothing leaves the iPhone. Suggested moods are never written to Apple Health. A suggestion that
-  you save in the mood sheet is your own check-in, as above.
+  nothing leaves the iPhone. A suggestion you save goes into the entry, encrypted like the rest.
+  Suggested moods are never written to Apple Health. A suggestion that you save in the mood sheet
+  is your own check-in, as above. Suggestions are not stored or logged, and the lock clears them.
 - **Dictation:** the microphone is on only while you dictate in the editor, and the permission is
   asked at the first tap on the microphone button. Speech is turned into text on the iPhone. The
   audio is not saved, sent or logged, and only the finished text goes into the entry, encrypted like
