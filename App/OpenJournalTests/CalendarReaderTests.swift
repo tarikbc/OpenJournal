@@ -59,6 +59,15 @@ struct CalendarReaderTests {
         #expect(EventKitReader.access(.writeOnly) == .denied)
     }
 
+    /// The app makes its reader at launch; the reader makes its `EKEventStore` only on first use (a request, or a
+    /// read with access). The launch and an access check make none.
+    @Test func storeIsMadeOnFirstUse() {
+        let reader = EventKitReader()
+        #expect(!reader.hasStore)
+        _ = reader.access()
+        #expect(!reader.hasStore)
+    }
+
     @Test func eventFactsRules() {
         let facts = EventKitReader.facts([
             Self.event("a", "Standup", 9, declined: true), Self.event("b", "Dentist", 17),

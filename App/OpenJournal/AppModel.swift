@@ -162,7 +162,8 @@ final class AppModel {
     /// The export Settings shows, while it holds it: the lock stops it.
     @ObservationIgnored private weak var export: ExportModel?
     /// Apple Health and the calendars for the editor's "Your day" card: one reader each for the life of the app (one
-    /// `HKHealthStore`, one `EKEventStore`). Nothing is asked until the card asks. Nil: not on this iPhone.
+    /// `HKHealthStore`, one `EKEventStore`, made on its first use). Nothing is asked until the card asks. Nil: not on
+    /// this iPhone.
     @ObservationIgnored private let health: (any HealthReading)?
     @ObservationIgnored private let calendarEvents: (any CalendarReading)?
     /// The places of a day's photos for the card; nil: from `library` and Immich (`PhotoDayPlaces`).

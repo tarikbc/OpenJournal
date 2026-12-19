@@ -28,9 +28,28 @@ struct EventSnapshot: Sendable, Equatable {
 }
 
 /// The calendars through EventKit (full access, read only).
+///
+/// The app makes one reader at launch, but the reader makes its `EKEventStore` only on first use (the access request,
+/// or a read with access), then keeps it for the app's life. An access check needs no store.
 final class EventKitReader: CalendarReading, @unchecked Sendable {
-    // EKEventStore is safe to use from any thread for these reads.
-    private let store = EKEventStore()
+    // `lock` guards `madeStore`. EKEventStore itself is safe to use from any thread for these reads.
+    private let lock = NSLock()
+    private var madeStore: EKEventStore?
+
+    /// The one store, made on the first call.
+    private var store: EKEventStore {
+        lock.withLock {
+            if let madeStore { return madeStore }
+            let store = EKEventStore()
+            madeStore = store
+            return store
+        }
+    }
+
+    /// The store is made (for tests).
+    var hasStore: Bool {
+        lock.withLock { madeStore != nil }
+    }
 
     func access() -> CalendarAccess {
         Self.access(EKEventStore.authorizationStatus(for: .event))
@@ -54,6 +73,7 @@ final class EventKitReader: CalendarReading, @unchecked Sendable {
 
     func events(in interval: DateInterval) async -> [EventFact] {
         guard access() == .allowed else { return [] }
+        let store = store
         let predicate = store.predicateForEvents(withStart: interval.start, end: interval.end, calendars: nil)
         let snapshots = store.events(matching: predicate).map { event in
             EventSnapshot(
