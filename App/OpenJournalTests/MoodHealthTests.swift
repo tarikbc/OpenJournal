@@ -63,6 +63,13 @@ struct MoodHealthTests {
         #expect(HealthKitReader.readTypes.contains(HKSampleType.stateOfMindType()))
     }
 
+    /// Settings' "Save moods to Apple Health" asks only to write State of Mind: it never asks for the card's reads
+    /// (Health access to read is asked only from the card).
+    @Test func writeRequestAsksOnlyToShareStateOfMind() {
+        #expect(HealthKitReader.writeShareTypes == [HKSampleType.stateOfMindType()])
+        #expect(HealthKitReader.writeReadTypes.isEmpty)
+    }
+
     /// The day's mood: its last daily mood, else its last momentary emotion; none without a sample.
     @Test func daysMoodPrefersTheDailyMood() {
         let early = Self.sample(.dailyMood, at: Self.at(9), labels: [.sad])
