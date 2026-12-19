@@ -2,7 +2,7 @@ import XCTest
 
 /// Templates with `-uitest-memory` and a fixed clock and language: Settings › Journal › Templates lists the
 /// built-ins, "+" adds one that the user names, writes and makes the default; swipe deletes, "Restore built-in
-/// templates" brings the built-ins back. A new entry starts with the default template, and the editor's Template menu
+/// templates" asks first, then brings the built-ins back. A new entry starts with the default template, and the editor's Template menu
 /// changes it while the entry is blank only.
 final class TemplatesUITests: XCTestCase {
     /// 21:00 on 18 December 2026 on this iPhone's clock: the journal day is Friday, 18 December 2026.
@@ -69,13 +69,19 @@ final class TemplatesUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Templates"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["Evening"].waitForExistence(timeout: 5))
 
-        // Swipe to delete; "Restore built-in templates" brings it back, and the user's own template stays.
+        // Swipe to delete; "Restore built-in templates" asks first, then brings it back, and the user's own template
+        // stays.
         app.buttons["Morning pages"].swipeLeft()
         let delete = app.buttons["Delete"]
         XCTAssertTrue(delete.waitForExistence(timeout: 5))
         delete.tap()
         XCTAssertTrue(app.buttons["Morning pages"].waitForNonExistence(timeout: 5))
         app.buttons["restoreTemplatesButton"].tap()
+        let restore = app.buttons["Restore"]
+        XCTAssertTrue(restore.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Your changes to the built-in templates will be replaced."].exists)
+        XCTAssertFalse(app.buttons["Morning pages"].exists)
+        restore.tap()
         XCTAssertTrue(app.buttons["Morning pages"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["Evening"].exists)
 

@@ -2,7 +2,8 @@ import OpenJournalCore
 import SwiftUI
 
 /// Settings › Journal › Templates: the templates by name. A tap opens one (`TemplateEditorView`), a swipe deletes it,
-/// and "+" adds "New template" and opens it. "Restore built-in templates" brings the built-ins back as they first were.
+/// and "+" adds "New template" and opens it. "Restore built-in templates" asks first, then brings the built-ins back as
+/// they first were.
 /// The lock empties the list (the model is cleared) and closes Settings with it.
 struct TemplatesView: View {
     let model: TemplatesModel
@@ -10,6 +11,7 @@ struct TemplatesView: View {
     /// The template that "+" added, open in its editor.
     @State private var added: UUID?
     @State private var saveFailed = false
+    @State private var confirmRestore = false
 
     var body: some View {
         Form {
@@ -22,8 +24,16 @@ struct TemplatesView: View {
                 Text(TemplatesCopy.footer)
             }
             Section {
-                Button("Restore built-in templates", action: restore)
+                Button("Restore built-in templates") { confirmRestore = true }
                     .accessibilityIdentifier("restoreTemplatesButton")
+                    .confirmationDialog(
+                        "Restore built-in templates", isPresented: $confirmRestore, titleVisibility: .hidden
+                    ) {
+                        Button("Restore", role: .destructive, action: restore)
+                        Button("Cancel", role: .cancel) {}
+                    } message: {
+                        Text(TemplatesCopy.restoreMessage)
+                    }
             }
         }
         .navigationTitle("Templates")
@@ -84,4 +94,5 @@ struct TemplatesView: View {
 /// The words of Settings › Journal › Templates.
 enum TemplatesCopy {
     static let footer = "Templates stay on this iPhone, encrypted with your journal key. They do not sync."
+    static let restoreMessage = "Your changes to the built-in templates will be replaced."
 }
