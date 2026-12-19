@@ -56,6 +56,7 @@ copy of every photo inside the journal. OpenJournal does neither.
 **Writing**
 - A rich text editor with bullets, bold and italic, stored as plain Markdown
 - A new entry starts with a bullet, so a quick list of the day's topics is ready to type
+- Templates for new entries, edited in Settings, kept encrypted on this iPhone only
 - Add photos and videos from Immich or from the iPhone, drag them into order, and add places
 - Each entry belongs to a journal day: until 5 a.m., a new entry still counts for the evening before
 - A **Your day** card in the editor shows the entry's day: sleep, heart, mood, movement and workouts
@@ -100,6 +101,7 @@ copy of every photo inside the journal. OpenJournal does neither.
 - A **Stats** page: entries and journaled days, streaks, a 12-month heat map, days by month and by
   weekday, when you usually write, words, photos and videos, places, moods, and "On this day"
 - Entries imported from Apple Journal keep their mood, music, workout and activity details
+- On Sundays the calendar shows the week in review and starts a review entry with the week's facts
 
 **Security and sync**
 - Face ID to open the journal, and an automatic lock after a time you choose
@@ -300,11 +302,13 @@ Its [README](Tools/openjournal-migrate/README.md) has the full procedure and its
   the names of the paired devices, and hashes of their tokens and of invite codes. The server can
   see how many entries there are, their sizes and when they change, but not what they say.
 - **On your iPhone:** the journal key in the Keychain (Face ID, this device only), the encrypted
-  entries, and a cache of Immich thumbnails. Decrypted entries, the search index and map pictures
-  are kept in memory only, and the lock drops them. One small file is not encrypted, so that the
-  bedtime check and the widgets work while the journal is locked: which of the last seven journal
-  days have an entry, the day of the last reminder, and your current streak (one number). It holds
-  no text, titles, places or photos, and the widgets show nothing else.
+  entries, the templates file, and a cache of Immich thumbnails. The templates file is sealed with
+  the journal key and stays on this iPhone only: it is never synced. Decrypted entries and
+  templates, the search index and map pictures are kept in memory only, and the lock drops them.
+  Of the templates, UserDefaults holds only the default template's id. One small file is not
+  encrypted, so that the bedtime check and the widgets work while the journal is locked: which of
+  the last seven journal days have an entry, the day of the last reminder, and your current streak
+  (one number). It holds no text, titles, places or photos, and the widgets show nothing else.
 - **To Immich:** day searches, checksum searches for photos still on the iPhone, and requests for
   thumbnails, previews and photo locations. All of them only read.
 - **To Apple Maps:** the words of a place search, the points that need a place name or a map
@@ -312,9 +316,10 @@ Its [README](Tools/openjournal-migrate/README.md) has the full procedure and its
 - **Your day:** the editor's card reads Apple Health (sleep, heart rate variability, resting heart
   rate, steps, exercise minutes, workouts, distance, time in daylight and State of Mind) and your
   calendars. It asks for access only from the card, after you tap "Show my day" or turn the card on
-  in Settings, and it never writes to Health or the calendars. What it reads stays on the iPhone, in
-  memory only: it is not sent, stored or logged. Only what you tap goes into an entry, which is
-  end-to-end encrypted like every entry.
+  in Settings, and it never writes to Health or the calendars. On Sundays the calendar's Week in
+  review also reads the week's sleep and workouts, only while the card is on, and never asks for
+  access. What it reads stays on the iPhone, in memory only: it is not sent, stored or logged. Only
+  what you tap goes into an entry, which is end-to-end encrypted like every entry.
 - **Mood check-in:** a mood you check in goes into the entry, encrypted. It goes to Apple Health as
   State of Mind only when "Save moods to Apple Health" is on in Settings › Your day (off by default;
   turning it on asks Health first), and only when you finish the entry with Done: Cancel never
