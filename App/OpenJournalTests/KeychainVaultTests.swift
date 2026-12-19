@@ -36,7 +36,7 @@ struct KeychainVaultTests {
     }
 
     @Test func appConfigIsSetUp() throws {
-        let suite = "oj.test.\(UUID().uuidString)"
+        let suite = "KeychainVaultTests-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
         var config = AppConfig(defaults: defaults)

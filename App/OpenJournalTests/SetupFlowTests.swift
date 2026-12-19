@@ -173,7 +173,7 @@ struct SetupFlowTests {
     private func make(immich: FakeImmich = FakeImmich(), start: SetupFlow.Step = .server, canKeep: Bool = true, allowsNewJournal: Bool = true,
                       homeAnswers: Bool = true,
                       preload: ((FakeServer, FlakyVault, inout AppConfig) -> Void)? = nil) -> Harness {
-        let suite = "oj.setup.tests.\(UUID().uuidString)"
+        let suite = "SetupFlowTests-\(UUID().uuidString)"
         var config = AppConfig(defaults: UserDefaults(suiteName: suite)!)
         let server = FakeServer()
         let vault = FlakyVault()
