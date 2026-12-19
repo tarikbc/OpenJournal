@@ -184,6 +184,58 @@ import Testing
         #expect(abs(StressModel.score(Array(mixed.prefix(2))) - (1.0 + 0.2) / 0.7) < 1e-12)
     }
 
+    // MARK: The reason that drives the level
+
+    /// The tile's reason is the factor with the largest weight x z in the level's direction, not always HRV.
+    @Test func leadingFactorDrivesTheLevel() throws {
+        // HRV is 5% low (z 0.34, "as usual"), but resting heart rate (+6 bpm, z 2.02) and sleep (1 h 30 min less,
+        // z 2.02) make the day Elevated: resting heart rate adds the most (0.2 x 2.02 against 0.15 x 2.02 and 0.5 x
+        // 0.34).
+        var inputs = usualDay()
+        inputs.hrv = alternating(45, 55, today: 47.5)
+        inputs.resting = alternating(58, 62, today: 66)
+        inputs.asleep = alternating(7 * hour, 8 * hour, today: 6 * hour)
+        let elevated = estimate(inputs)
+        #expect(level(inputs) == .elevated)
+        #expect(factors(inputs).first?.text == "HRV as usual")
+        let leading = try #require(StressModel.leadingFactor(elevated))
+        #expect(leading.text != "HRV as usual")
+        #expect(leading.kind == .resting)
+        #expect(leading.text == "resting heart rate +6 bpm")
+
+        // Low: the most negative part. HRV 6% high (z -0.40) and 2 h more sleep (z -2.70): sleep adds the most.
+        var calm = usualDay()
+        calm.hrv = alternating(45, 55, today: 53)
+        calm.asleep = alternating(7 * hour, 8 * hour, today: 9.5 * hour)
+        #expect(level(calm) == .low)
+        #expect(StressModel.leadingFactor(estimate(calm))?.text == "slept 9 h 30 min, 2 h more than usual")
+
+        // Normal keeps the HRV reason, even when another factor moved more.
+        var normal = usualDay()
+        normal.resting[day] = 63
+        #expect(level(normal) == .normal)
+        #expect(StressModel.leadingFactor(estimate(normal))?.kind == .hrv)
+
+        // High from HRV alone: HRV.
+        #expect(StressModel.leadingFactor(estimate(StressInputs(hrv: alternating(45, 55, today: 20))))?.kind == .hrv)
+
+        // High where resting heart rate adds more than HRV (0.2 x 3 against 0.5 x 1).
+        let high = StressEstimate.level(
+            .high,
+            factors: [
+                StressFactor(kind: .hrv, value: 0, usual: 0, z: 1, text: "hrv"),
+                StressFactor(kind: .resting, value: 0, usual: 0, z: 3, text: "resting"),
+                StressFactor(kind: .sleep, value: 0, usual: 0, z: 3, text: "sleep"),
+                StressFactor(kind: .wristTemperature, value: 0, usual: 0, z: 3, text: "temperature"),
+                StressFactor(kind: .breathing, value: 0, usual: 0, z: 3, text: "breathing"),
+            ],
+            baselineFrom: "2026-11-19", baselineTo: "2026-12-18")
+        #expect(StressModel.leadingFactor(high)?.text == "resting")
+
+        #expect(StressModel.leadingFactor(.noHRVForDay) == nil)
+        #expect(StressModel.leadingFactor(.notEnoughData(hrvDays: 13)) == nil)
+    }
+
     // MARK: Review focus 3
 
     @Test func missingFactors() {

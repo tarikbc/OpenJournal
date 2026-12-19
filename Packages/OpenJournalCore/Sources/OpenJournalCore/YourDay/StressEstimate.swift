@@ -148,6 +148,26 @@ public enum StressModel {
         return .high
     }
 
+    /// The factor whose reason the tile shows: the one that drives the level. Elevated and High: the largest
+    /// positive weight x z; Low: the most negative. Normal (or no factor that points the level's way) keeps HRV. On a
+    /// tie the first in the estimate's order wins. Nil without a level.
+    public static func leadingFactor(_ estimate: StressEstimate) -> StressFactor? {
+        guard case .level(let level, let factors, _, _) = estimate else { return nil }
+        let hrv = factors.first { $0.kind == .hrv } ?? factors.first
+        let sign: Double
+        switch level {
+        case .elevated, .high: sign = 1
+        case .low: sign = -1
+        case .normal: return hrv
+        }
+        var leading: (factor: StressFactor, part: Double)?
+        for factor in factors {
+            let part = sign * weight(factor.kind) * factor.z
+            if part > 0, part > leading?.part ?? 0 { leading = (factor, part) }
+        }
+        return leading?.factor ?? hrv
+    }
+
     static func weight(_ kind: StressFactorKind) -> Double {
         switch kind {
         case .hrv: 0.5

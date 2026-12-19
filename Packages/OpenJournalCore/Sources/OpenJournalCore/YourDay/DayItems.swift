@@ -100,15 +100,16 @@ public enum DayItems {
             accessibilityText: "Sleep: \(lead), \(bedtime) to \(wake)")
     }
 
-    /// The stress estimate: "Stress: Elevated" with the first reason as the detail and `StressModel.extra` to add; or,
-    /// without a level, why there is none (no detail, and nothing to add).
+    /// The stress estimate: "Stress: Elevated" with the reason that drives the level as the detail
+    /// (`StressModel.leadingFactor`) and `StressModel.extra` to add; or, without a level, why there is none (no detail,
+    /// and nothing to add).
     private static func stressItem(_ estimate: StressEstimate) -> DayItem {
         let title: String
         var detail = ""
         switch estimate {
-        case .level(let level, let factors, _, _):
+        case .level(let level, _, _, _):
             title = "Stress: \(level.title)"
-            detail = factors.first?.text ?? ""
+            detail = StressModel.leadingFactor(estimate)?.text ?? ""
         case .notEnoughData:
             title = "Stress: not enough Watch data yet"
         case .noHRVForDay:

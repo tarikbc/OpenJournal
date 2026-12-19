@@ -154,6 +154,30 @@ import Testing
         #expect(DayItems.toggled(item, in: [sleep]) == [sleep, extra])
     }
 
+    /// The tile's reason is the one that drives the level (`StressModel.leadingFactor`): for Elevated or High the
+    /// largest weight x z, for Low the most negative; Normal keeps the HRV reason.
+    @Test func stressDetailIsTheLeadingReason() throws {
+        func estimate(_ level: StressLevel, hrv: Double, resting: Double, sleep: Double) -> StressEstimate {
+            .level(
+                level,
+                factors: [
+                    StressFactor(kind: .hrv, value: 0, usual: 0, z: hrv, text: "HRV as usual"),
+                    StressFactor(kind: .resting, value: 0, usual: 0, z: resting, text: "resting heart rate +6 bpm"),
+                    StressFactor(
+                        kind: .sleep, value: 0, usual: 0, z: sleep, text: "slept 9 h 30 min, 2 h more than usual"),
+                ],
+                baselineFrom: "2026-11-19", baselineTo: "2026-12-18")
+        }
+        func detail(_ estimate: StressEstimate) throws -> String {
+            try #require(items(DayFacts(day: "2026-12-19", stress: estimate)).first).detail
+        }
+        #expect(try detail(estimate(.elevated, hrv: 0.34, resting: 2.02, sleep: 2.02)) == "resting heart rate +6 bpm")
+        #expect(try detail(estimate(.high, hrv: 0.34, resting: 2.02, sleep: 2.02)) == "resting heart rate +6 bpm")
+        #expect(
+            try detail(estimate(.low, hrv: -0.4, resting: 0, sleep: -2.7)) == "slept 9 h 30 min, 2 h more than usual")
+        #expect(try detail(estimate(.normal, hrv: 0.1, resting: 2, sleep: 0)) == "HRV as usual")
+    }
+
     /// Without a level the tile says why, has no reason line and no extra: it cannot be added, it never counts as
     /// added, and a tap changes nothing. With no HRV at all in the days before (no Apple Watch, or no access), there is
     /// no stress tile.
