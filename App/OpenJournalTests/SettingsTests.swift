@@ -261,7 +261,8 @@ struct SettingsTests {
         let video = VideoModel(
             assetId: UUID().uuidString,
             media: FakeMedia(
-                picture: .failure(URLError(.notConnectedToInternet)), video: URL(string: "https://example.test/v")!))
+                picture: .failure(URLError(.notConnectedToInternet)), video: URL(string: "https://example.test/v")!),
+            statuses: VideoModel.steady)
         model.videoPlayback.add(video)
         await video.load()
         guard case .ready(let player) = video.state else {
@@ -339,7 +340,6 @@ struct SettingsTests {
         #expect(Appearance.light.userInterfaceStyle == .light)
         #expect(Appearance.system.userInterfaceStyle == .unspecified)
         #expect(Appearance.allCases.map { SettingsCopy.appearance($0) } == ["Same as iPhone", "Light", "Dark"])
-
 
         model.appearance = .system
         #expect(rig.stored.appearance == .system)

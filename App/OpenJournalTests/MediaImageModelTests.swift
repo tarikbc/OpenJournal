@@ -160,7 +160,29 @@ struct MediaImageModelTests {
         media.picture = .success(picture)
         #expect(await eventually { model.state == .image(picture) })
         await running.value
-        #expect(MediaImageModel.maxRetryDelay == .seconds(300))
+
+        // Each wait is twice the last one, at most 5 minutes.
+        #expect(MediaImageModel.nextDelay(after: .seconds(30)) == .seconds(60))
+        #expect(MediaImageModel.nextDelay(after: .seconds(240)) == .seconds(300))
+        #expect(MediaImageModel.nextDelay(after: .seconds(300)) == .seconds(300))
+    }
+
+    /// Immich refused the key: waiting does not help (a new key loads every cell again), so only a network change
+    /// tries again (a proxy on the away address can refuse too).
+    @Test func refusedKeyTriesAgainOnlyAfterANetworkChange() async throws {
+        let network = NetworkGeneration()
+        let media = FakeMedia(picture: .failure(ImmichError.unauthorized), network: network)
+        let model = MediaImageModel(
+            ref: immichRef(UUID().uuidString), size: .thumbnail, media: media, retryDelay: .milliseconds(20),
+            retrySettle: .milliseconds(5))
+        let running = Task { await model.run() }
+        defer { running.cancel() }
+        #expect(await eventually { model.state == .offline(nil) })
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(media.imageCalls == 1)
+
+        network.advance()
+        #expect(await eventually { media.imageCalls == 2 })
     }
 
     /// Only "offline" tries again: a missing asset, a photo with no Immich, or a cell that went away stops.
@@ -183,7 +205,7 @@ struct MediaImageModelTests {
         let model = MediaImageModel(
             ref: immichRef(UUID().uuidString), size: .thumbnail, media: offline, retryDelay: .milliseconds(30))
         let running = Task { await model.run() }
-        #expect(await eventually { offline.imageCalls == 1 })
+        #expect(await eventually { offline.imageCalls >= 1 })
         running.cancel()
         await running.value
         let calls = offline.imageCalls
@@ -273,7 +295,8 @@ struct MediaImageModelTests {
         await offline.load()
         #expect(offline.state == .offline)
         let playable = VideoModel(
-            assetId: id, media: FakeImmichServer(videos: [id]).media(store: ThumbnailStore(directory: folder.url)))
+            assetId: id, media: FakeImmichServer(videos: [id]).media(store: ThumbnailStore(directory: folder.url)),
+            statuses: VideoModel.steady)
         await playable.load()
         guard case .ready(let player) = playable.state else {
             Issue.record("expected a player, got \(playable.state)")

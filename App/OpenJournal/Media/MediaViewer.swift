@@ -143,10 +143,21 @@ final class VideoModel {
     @ObservationIgnored private var generation = 0
     /// Watches the player item's status for a failure; a teardown stops it.
     @ObservationIgnored private var watching: Task<Void, Never>?
+    /// The status of a player item, now and after each change (`statuses(of:)`; tests give their own).
+    @ObservationIgnored private let statuses: (AVPlayerItem) -> AsyncStream<AVPlayerItem.Status>
 
-    init(assetId: String, media: (any MediaLoading)?) {
+    init(
+        assetId: String, media: (any MediaLoading)?,
+        statuses: @escaping (AVPlayerItem) -> AsyncStream<AVPlayerItem.Status> = VideoModel.statuses(of:)
+    ) {
         self.assetId = assetId
         self.media = media
+        self.statuses = statuses
+    }
+
+    isolated deinit {
+        watching?.cancel()
+        building?.cancel()
     }
 
     /// The URL the player streams now, or nil.
@@ -177,9 +188,10 @@ final class VideoModel {
         }
     }
 
-    /// The network changed: stop now, then build again on the address the selector picks now.
+    /// The network changed: stop now, then build again on the address the selector picks now. A missing video, or one
+    /// that cannot play, is not built again.
     func networkChanged() {
-        if case .missing = state { return }
+        if state == .missing || state == .unplayable { return }
         tearDown()
         startBuild()
     }
@@ -263,11 +275,14 @@ final class VideoModel {
     /// Follows the item's status: when it fails, the player stops and drops its item (no more requests), and the page
     /// shows why. A network error is offline (the next network change builds the player again); otherwise Immich says
     /// whether the asset is still there: missing, else the video cannot play.
+    /// The task holds the model, the player and the item weakly: it never keeps a player alive.
     private func watch(_ item: AVPlayerItem, of player: AVPlayer, generation: Int) {
         watching?.cancel()
-        watching = Task { [weak self] in
-            for await status in Self.statuses(of: item) where status == .failed {
-                await self?.failed(item, of: player, generation: generation)
+        let statuses = statuses(item)
+        watching = Task { [weak self, weak item, weak player] in
+            for await status in statuses where status == .failed {
+                guard let self, let item, let player else { return }
+                await failed(item, of: player, generation: generation)
                 return
             }
         }
@@ -275,7 +290,9 @@ final class VideoModel {
 
     private func failed(_ item: AVPlayerItem, of player: AVPlayer, generation: Int) async {
         guard generation == self.generation, player.currentItem === item else { return }
-        // A rebuilt player that never played keeps the point where the first one stopped.
+        // The next player (after a network change) goes on from here, paused. A rebuilt player that never played
+        // keeps the point where the first one stopped.
+        if resumePoint == nil { resumePoint = ResumePoint(time: player.currentTime(), wasPlaying: false) }
         player.pause()
         player.replaceCurrentItem(with: nil)
         if Self.isNetworkError(item.error) {
@@ -300,7 +317,7 @@ final class VideoModel {
     /// Seeks a rebuilt player to where the old one stopped once it can, and plays on if it played.
     private func resume(_ player: AVPlayer, at point: ResumePoint, generation: Int) async {
         guard let item = player.currentItem else { return }
-        for await status in Self.statuses(of: item) {
+        for await status in statuses(item) {
             if status == .readyToPlay { break }
             if status == .failed { return }
         }
@@ -388,7 +405,7 @@ private struct VideoPage: View {
                 }
             }
         }
-        .task(id: VideoKey(assetId: assetId, hasMedia: media != nil)) {
+        .task(id: VideoKey(assetId: assetId, media: media.map { ObjectIdentifier($0) })) {
             let model = VideoModel(assetId: assetId, media: media)
             playback?.add(model)
             self.model = model
@@ -400,9 +417,10 @@ private struct VideoPage: View {
         .onDisappear { model?.tearDown() }
     }
 
+    /// The media layer itself, not only whether there is one: a new Immich key makes a new one.
     private struct VideoKey: Equatable {
         let assetId: String
-        let hasMedia: Bool
+        let media: ObjectIdentifier?
     }
 }
 

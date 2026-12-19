@@ -619,7 +619,8 @@ struct AppModelTests {
         let video = VideoModel(
             assetId: UUID().uuidString,
             media: FakeMedia(
-                picture: .failure(URLError(.notConnectedToInternet)), video: URL(string: "https://example.test/v")!))
+                picture: .failure(URLError(.notConnectedToInternet)), video: URL(string: "https://example.test/v")!),
+            statuses: VideoModel.steady)
         model.videoPlayback.add(video)
         await video.load()
         guard case .ready(let player) = video.state else {

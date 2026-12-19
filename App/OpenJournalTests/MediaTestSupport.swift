@@ -135,6 +135,14 @@ final class FakeMedia: MediaLoading, @unchecked Sendable {
     }
 }
 
+extension VideoModel {
+    /// A player item status that never changes: tests whose players stream from hosts that do not exist (AVFoundation
+    /// does not use the stub) never see their items fail.
+    static let steady: (AVPlayerItem) -> AsyncStream<AVPlayerItem.Status> = { _ in
+        AsyncStream { $0.yield(.unknown) }
+    }
+}
+
 /// Polls `condition` on the main actor until it holds, for up to two seconds.
 @MainActor func eventually(_ condition: () -> Bool) async -> Bool {
     for _ in 0..<400 {

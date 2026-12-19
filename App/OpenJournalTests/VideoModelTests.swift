@@ -34,7 +34,7 @@ struct VideoModelTests {
             session: StubURLProtocol.session())
         #expect(media.network === network)
 
-        let model = VideoModel(assetId: id, media: media)
+        let model = VideoModel(assetId: id, media: media, statuses: VideoModel.steady)
         let running = Task { await model.run() }
         defer { running.cancel() }
         #expect(await eventually { model.streamURL != nil })
@@ -78,7 +78,7 @@ struct VideoModelTests {
         defer { folder.cleanUp() }
         let id = UUID().uuidString.lowercased()
         let media = FakeImmichServer(videos: [id]).media(store: ThumbnailStore(directory: folder.url))
-        let model = VideoModel(assetId: id, media: media)
+        let model = VideoModel(assetId: id, media: media, statuses: VideoModel.steady)
         await model.load()
         guard case .ready(let player) = model.state else {
             Issue.record("expected a player, got \(model.state)")
@@ -100,7 +100,7 @@ struct VideoModelTests {
     @Test func tearDownStopsForGood() async throws {
         let media = FakeMedia(
             picture: .failure(URLError(.notConnectedToInternet)), video: URL(string: "https://example.test/v")!)
-        let model = VideoModel(assetId: UUID().uuidString, media: media)
+        let model = VideoModel(assetId: UUID().uuidString, media: media, statuses: VideoModel.steady)
         await model.load()
         guard case .ready(let player) = model.state else {
             Issue.record("expected a player, got \(model.state)")
@@ -153,5 +153,27 @@ struct VideoModelTests {
         #expect(!VideoModel.isNetworkError(NSError(domain: AVFoundationErrorDomain, code: -11828)))
         #expect(!VideoModel.isNetworkError(nil))
     }
-}
 
+    /// A failed item keeps the point where the video was, so the player that the next network change builds goes on
+    /// from there. A video that cannot play is not built again after a network change.
+    @Test func failureKeepsThePointAndUnplayableStays() async throws {
+        let (statuses, status) = AsyncStream<AVPlayerItem.Status>.makeStream()
+        let media = FakeMedia(
+            picture: .failure(URLError(.notConnectedToInternet)), video: URL(string: "https://example.test/v")!)
+        let model = VideoModel(assetId: UUID().uuidString, media: media, statuses: { _ in statuses })
+        await model.load()
+        guard case .ready(let player) = model.state else {
+            Issue.record("expected a player, got \(model.state)")
+            return
+        }
+        #expect(model.resumePoint == nil)
+        status.yield(.failed)
+        #expect(await eventually { model.state == .unplayable })
+        #expect(player.currentItem == nil)
+        #expect(model.resumePoint != nil)
+
+        model.networkChanged()
+        #expect(model.state == .unplayable)
+        #expect(model.building == nil)
+    }
+}

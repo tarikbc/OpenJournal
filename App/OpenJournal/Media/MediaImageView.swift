@@ -84,9 +84,16 @@ final class MediaImageModel {
     @ObservationIgnored private let retryDelay: Duration
     /// After a network change, the wait for the path to settle before the next try.
     @ObservationIgnored private let retrySettle: Duration
+    /// The last try failed because Immich refused the key (401, 403).
+    @ObservationIgnored private var keyRefused = false
 
     /// The longest wait between two tries while Immich cannot give the picture.
     static let maxRetryDelay: Duration = .seconds(300)
+
+    /// The wait after `delay`: twice as long, at most `maxRetryDelay`.
+    static func nextDelay(after delay: Duration) -> Duration {
+        min(delay * 2, maxRetryDelay)
+    }
 
     init(
         ref: MediaRef, size: ImmichMediaSize, fill: PixelSize? = nil, media: (any MediaLoading)?,
@@ -122,9 +129,10 @@ final class MediaImageModel {
     }
 
     /// Loads, then, while Immich cannot give the picture (`.offline`), tries again: after each network change (once
-    /// the path settled, `retrySettle`), and after `retryDelay`, each wait twice as long up to `maxRetryDelay`. The
-    /// offline picture stays while it tries. It ends with any other state, without Immich, or when the cell goes away
-    /// (its task is cancelled).
+    /// the path settled, `retrySettle`), and after `retryDelay`, each wait twice as long up to `maxRetryDelay`. A key
+    /// that Immich refused is tried again only after a network change (a new key loads every cell again). The offline
+    /// picture stays while it tries. It ends with any other state, without Immich, or when the cell goes away (its
+    /// task is cancelled).
     func run() async {
         guard case .immich(let id) = ref.link else {
             await load()
@@ -135,19 +143,21 @@ final class MediaImageModel {
             let seen = media?.network?.value
             await loadImmich(id)
             guard case .offline = state, let media, !Task.isCancelled else { return }
-            await Self.waitForRetry(after: delay, settle: retrySettle, network: media.network, seen: seen)
+            if keyRefused, media.network == nil { return }
+            await Self.waitForRetry(
+                after: keyRefused ? nil : delay, settle: retrySettle, network: media.network, seen: seen)
             guard !Task.isCancelled else { return }
-            delay = min(delay * 2, Self.maxRetryDelay)
+            delay = Self.nextDelay(after: delay)
         }
     }
 
-    /// Returns after `delay`, or `settle` after the first network change since `seen` (at once when the network
-    /// changed during the last try), or when the task is cancelled.
+    /// Returns after `delay` (never when nil), or `settle` after the first network change since `seen` (at once when
+    /// the network changed during the last try), or when the task is cancelled.
     private nonisolated static func waitForRetry(
-        after delay: Duration, settle: Duration, network: NetworkGeneration?, seen: Int?
+        after delay: Duration?, settle: Duration, network: NetworkGeneration?, seen: Int?
     ) async {
         await withTaskGroup(of: Void.self) { group in
-            group.addTask { try? await Task.sleep(for: delay) }
+            if let delay { group.addTask { try? await Task.sleep(for: delay) } }
             if let network, let seen {
                 group.addTask {
                     await network.waitForChange(after: seen)
@@ -182,6 +192,7 @@ final class MediaImageModel {
                     state = .missing
                     return
                 case .offline:
+                    keyRefused = (error as? ImmichError).map { $0 == .unauthorized || $0 == .forbidden } ?? false
                     // Offline full screen still shows the thumbnail when this iPhone has it.
                     let fallback = size == .preview ? await media.storedImage(id: id, size: .thumbnail) : nil
                     guard !Task.isCancelled else { return }
