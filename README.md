@@ -75,6 +75,9 @@ copy of every photo inside the journal. OpenJournal does neither.
 - A bedtime check through Shortcuts: the "Check today's journal" action, run by a Sleep Focus (or
   charger) automation, reminds you only when today has no entry
 - An optional daily reminder at a time you choose. Reminders show the date, never your text
+- Widgets: **Today** (Home Screen, small) shows whether today has an entry and your streak, **Last 7
+  days** (medium) shows the last seven journal days, and **Streak** sits on the Lock Screen. A tap
+  opens today's entry, or a new one, after Face ID. Widgets never show your text
 
 **Places**
 - Add a place by Apple Maps search, by your current location (asked only when you tap it), or from
@@ -165,7 +168,7 @@ what the snapshot is missing.
 
 ## Requirements
 
-- An **Immich 3** server, and an Immich API key with the `asset.read` and `asset.view` permissions
+- An **Immich 3 or 4** server, and an Immich API key with the `asset.read` and `asset.view` permissions
 - A machine that runs **Docker** for the OpenJournal server (it is small: the example compose file
   limits it to 128 MB of memory), and a TLS reverse proxy, such as Caddy or nginx, for the away address
 - An **iPhone with iOS 26** or later, with a passcode and Face ID turned on
@@ -248,6 +251,8 @@ OJ_BUNDLE_ID = org.example.openjournal
 ```
 
 `Local.xcconfig` is git-ignored. Use your own team id and a bundle id that your team can sign.
+The app and its widgets share the App Group `group.<your bundle id>`; Xcode registers it for your
+team when it signs the app (automatic signing).
 
 **2. Generate the project and run.**
 
@@ -286,7 +291,10 @@ Its [README](Tools/openjournal-migrate/README.md) has the full procedure and its
   see how many entries there are, their sizes and when they change, but not what they say.
 - **On your iPhone:** the journal key in the Keychain (Face ID, this device only), the encrypted
   entries, and a cache of Immich thumbnails. Decrypted entries, the search index and map pictures
-  are kept in memory only, and the lock drops them.
+  are kept in memory only, and the lock drops them. One small file is not encrypted, so that the
+  bedtime check and the widgets work while the journal is locked: which of the last seven journal
+  days have an entry, the day of the last reminder, and your current streak (one number). It holds
+  no text, titles, places or photos, and the widgets show nothing else.
 - **To Immich:** day searches, checksum searches for photos still on the iPhone, and requests for
   thumbnails, previews and photo locations. All of them only read.
 - **To Apple Maps:** the words of a place search, the points that need a place name or a map

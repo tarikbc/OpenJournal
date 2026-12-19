@@ -60,7 +60,7 @@ struct CheckTodaysJournalIntent: AppIntent {
     static let authenticationPolicy: IntentAuthenticationPolicy = .alwaysAllowed
 
     func perform() async throws -> some IntentResult & ReturnsValue<Bool> {
-        let result = await BedtimeCheck.run(marker: HabitMarker(), center: SystemNotifications(), now: Date())
+        let result = await BedtimeCheck.run(marker: .app(), center: SystemNotifications(), now: Date())
         return .result(value: result == .hasEntry)
     }
 }

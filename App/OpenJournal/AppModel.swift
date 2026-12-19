@@ -3,6 +3,7 @@ import Observation
 import OpenJournalCore
 import SwiftUI
 import UIKit
+import WidgetKit
 
 /// The app's top-level state: which screen shows, the lock, and the journal repository.
 ///
@@ -24,6 +25,10 @@ final class AppModel {
     private(set) var repository: JournalRepository?
     /// True whenever the app is not active: the root view hides everything for the app switcher snapshot.
     private(set) var isCovered = true
+    /// The scene is `.active` (`scenePhase`). A day asked for while it is not (a widget link or a reminder tap that
+    /// arrives before `.active`) waits until the lock decided at `.active`. Until the first scene phase it counts as
+    /// active: at launch the journal is locked, so such a day waits for Face ID anyway.
+    @ObservationIgnored private var sceneIsActive = true
     /// The last `sync()` error, or `nil` after a good sync. Drives `syncNote`.
     private(set) var lastSyncError: Error?
     /// When the last sync with no error ended (`currentDate`), for Settings' "Synced …". Nil before the first one.
@@ -108,7 +113,8 @@ final class AppModel {
     private(set) var habitRoute: JournalRoute?
     /// The day of `habitRoute`: the lock turns a route not yet shown back into a waiting day.
     @ObservationIgnored private var habitRouteDay: DayRequest?
-    /// A day asked for while the journal was locked: it opens after the unlock, on the same journal day only.
+    /// A day asked for while the journal was locked or the app was not active: it opens at `.active` while the journal
+    /// is still open, else after the unlock; on the same journal day only.
     @ObservationIgnored private var pendingDay: DayRequest?
     /// The wall clock for journal days (today, a new entry's day, Today's photos, the calendar, the reminders). `now`
     /// is the lock's.
@@ -124,8 +130,11 @@ final class AppModel {
     private(set) var stats: StatsModel?
     /// The iPhone's local notifications (a fake in tests).
     @ObservationIgnored let notifications: any NotificationScheduling
-    /// The plain day marker that the bedtime check reads. The lock never deletes it.
+    /// The plain day marker that the bedtime check and the widgets read (journal days and the streak, no entry
+    /// content). The lock never deletes it.
     @ObservationIgnored let marker: HabitMarker
+    /// Asks WidgetKit for new widget timelines (`WidgetCenter`; a counter in tests).
+    @ObservationIgnored private let reloadWidgets: @MainActor () -> Void
     /// The latest reschedule of the reminders (`entriesChanged()`). Each one runs after the one before it.
     @ObservationIgnored private(set) var reminderTask: Task<Void, Never>?
     /// A Keychain read threw in `route()` (the iPhone was not unlocked yet after a restart, for example in a background
@@ -179,7 +188,8 @@ final class AppModel {
         currentDate: @escaping () -> Date = Date.init,
         notificationCenter: NotificationCenter = .default,
         notifications: any NotificationScheduling = SystemNotifications(),
-        marker: HabitMarker = HabitMarker(),
+        marker: HabitMarker = .app(),
+        reloadWidgets: @escaping @MainActor () -> Void = { WidgetCenter.shared.reloadAllTimelines() },
         exportDirectory: URL = FileManager.default.temporaryDirectory,
         exportPause: @escaping @Sendable () async throws -> Void = {},
         openPause: (@Sendable () async -> Void)? = nil
@@ -193,6 +203,7 @@ final class AppModel {
         self.currentDate = currentDate
         self.notifications = notifications
         self.marker = marker
+        self.reloadWidgets = reloadWidgets
         self.config = config
         appearance = config.appearance
         self.storeDirectory = storeDirectory
@@ -362,13 +373,8 @@ final class AppModel {
             photoPositions = PhotoPositions(source: media?.endpoint)
             screen = .journal
             observeEntries(of: repository)
-            entriesChanged()
-            // A waiting day opens only on the journal day it was asked on (a reminder tap from last night does not
-            // start an entry on yesterday the next morning).
-            if let waiting = pendingDay {
-                pendingDay = nil
-                if waiting.askedOn == journalDay() { open(day: waiting.day) }
-            }
+            entriesChanged(unlocking: true)
+            openWaitingDay()
             startSync()
         } catch {
             lock.lock()
@@ -457,6 +463,7 @@ final class AppModel {
 
     func scenePhase(_ phase: ScenePhase) {
         isCovered = phase != .active
+        sceneIsActive = phase == .active
         if phase != .active { saveOpenDraft() }
         switch phase {
         case .background:
@@ -469,6 +476,9 @@ final class AppModel {
             if lock.state == .locked, screen == .journal { lockNow() }
             if needsRoute, screen == .locked, repository == nil { route() }
             calendar?.refreshToday()
+            // A day asked for while the app was not active opens now, after the lock decision: at once while the
+            // journal is still open, after Face ID when it just locked.
+            openWaitingDay()
             if wasBackgrounded {
                 wasBackgrounded = false
                 // Locked: Face ID is asked again. Still open (back before `lockAfter`): sync now (2a M13).
@@ -650,20 +660,40 @@ final class AppModel {
         EntryDay.journalDay(for: currentDate())
     }
 
-    /// Opens journal day `day` (a calendar tap, a day to fill): a new entry when it is empty, its entry, or the list of
-    /// its entries (`CalendarModel.route(for:entries:today:)`). The timeline shows `habitRoute` when no sheet is up.
-    /// While the journal is locked the day waits and opens after the unlock. A string that is not a day, or an empty
-    /// future day, opens nothing.
+    /// Opens journal day `day` (a calendar tap, a day to fill, a reminder tap, a widget link): a new entry when it is
+    /// empty, its entry, or the list of its entries (`CalendarModel.route(for:entries:today:)`). The timeline shows
+    /// `habitRoute` when no sheet is up. While the journal is locked the day waits and opens after the unlock. While
+    /// the app is not active (a tap that brings it back from the background) the day waits too: nothing is routed or
+    /// opened under the privacy cover before `.active` decides the lock (`scenePhase`). A string that is not a day, or
+    /// an empty future day, opens nothing.
     func open(day: String) {
         guard let target = CalendarDay(day) else { return }
         let request = DayRequest(day: target.text, askedOn: journalDay())
-        guard let repository, lock.state == .unlocked else {
+        guard let repository, lock.state == .unlocked, sceneIsActive else {
             pendingDay = request
             return
         }
         pendingDay = nil
         habitRoute = CalendarModel.route(for: target.text, entries: repository.entries, today: request.askedOn)
         habitRouteDay = habitRoute == nil ? nil : request
+    }
+
+    /// A widget's link (`JournalLink.today`, `openjournal://today`): opens today's journal day like a reminder tap
+    /// (`open(day:)`): its entry, or a new entry; after Face ID while the journal is locked. A link that comes while an
+    /// editor is open is ignored: the user is already writing, and a route kept for later would open a second new entry
+    /// after the save. Any other link opens nothing.
+    func open(url: URL) {
+        guard JournalLink.isToday(url), openDraft == nil else { return }
+        open(day: journalDay())
+    }
+
+    /// Opens the waiting day (`pendingDay`) while the journal is open and the app is active. A waiting day opens only
+    /// on the journal day it was asked on (a reminder tap from last night does not start an entry on yesterday the
+    /// next morning).
+    private func openWaitingDay() {
+        guard let waiting = pendingDay, repository != nil, lock.state == .unlocked, sceneIsActive else { return }
+        pendingDay = nil
+        if waiting.askedOn == journalDay() { open(day: waiting.day) }
     }
 
     /// A journal day to open, and the journal day it was asked on.
@@ -675,14 +705,17 @@ final class AppModel {
     // MARK: Reminders
 
     /// The entries changed (or the reminder settings did): while the journal is open, the day marker gets the journal
-    /// days with an entry, and the daily reminders are scheduled again. It runs after the unlock, after every change of
-    /// `repository.entries` (a save, a delete, a move, a sync), and when `RemindersModel` changes a setting. The marker
-    /// and the notifications get journal days only, never entry content.
-    func entriesChanged() {
+    /// days with an entry and the current streak, and the daily reminders are scheduled again. It runs after the
+    /// unlock, after every change of `repository.entries` (a save, a delete, a move, a sync), and when `RemindersModel`
+    /// changes a setting. The marker and the notifications get journal days and the streak only, never entry content.
+    /// The widgets reload when the marker changed, and at each unlock (`unlocking`).
+    func entriesChanged(unlocking: Bool = false) {
         guard let repository, lock.state == .unlocked else { return }
         let days = Set(repository.entries.map(\.day))
-        let today = journalDay()
-        try? marker.update(daysWithEntries: days, today: today)
+        let today = EntryDay.journalCalendarDay(for: currentDate())
+        let streak = HabitStats(entries: repository.entries, today: today).currentStreak
+        let changed = (try? marker.update(daysWithEntries: days, today: today.text, streak: streak)) ?? false
+        if changed || unlocking { reloadWidgets() }
         let reminded = marker.read().lastNudgedDay.map { Set([$0]) } ?? []
         let settings = config.reminderSettings
         let now = currentDate()

@@ -2,8 +2,9 @@ import Foundation
 import Observation
 import OpenJournalCore
 
-/// Settings › Change Immich key: checks a new key with Immich the way setup does (Immich 3, then an asset search with
-/// the key), stores it in the Keychain only when it works, then calls `onSaved` (the app makes its media layer again).
+/// Settings › Change Immich key: checks a new key with Immich the way setup does (Immich 3 or 4, then an asset search
+/// with the key), stores it in the Keychain only when it works, then calls `onSaved` (the app makes its media layer
+/// again).
 ///
 /// The check only reads from Immich. The key goes to the Keychain only: never to UserDefaults, a log or a message.
 @MainActor @Observable

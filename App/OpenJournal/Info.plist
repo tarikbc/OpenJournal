@@ -18,6 +18,17 @@
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
 	<string>1.0</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>$(OJ_BUNDLE_ID)</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>openjournal</string>
+			</array>
+		</dict>
+	</array>
 	<key>CFBundleVersion</key>
 	<string>1</string>
 	<key>NSAppTransportSecurity</key>
@@ -33,6 +44,8 @@
 	<string>OpenJournal adds your current place to an entry when you ask.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>OpenJournal shows your recent photos so you can add them to an entry. It never uploads them.</string>
+	<key>OJAppGroup</key>
+	<string>group.$(OJ_BUNDLE_ID)</string>
 	<key>PHPhotoLibraryPreventAutomaticLimitedAccessAlert</key>
 	<true/>
 	<key>UILaunchScreen</key>
