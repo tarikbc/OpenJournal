@@ -128,6 +128,12 @@ final class AppModel {
     private(set) var photoPositions: PhotoPositions?
     /// The Stats page's numbers, in memory only. Made at unlock; the lock clears it and drops it.
     private(set) var stats: StatsModel?
+    /// The calendar's "Week in review" card, in memory only. Made at unlock (and again by `refreshWeekReview()`); the
+    /// lock clears it (also for a page that still holds it) and drops it.
+    private(set) var weekReview: WeekReviewModel?
+    /// The templates for new entries, read from `templates.oj` in the store folder (sealed with the journal key). Made
+    /// and read at unlock; the lock clears it (also for a Settings page that still holds it) and drops it.
+    private(set) var templates: TemplatesModel?
     /// The iPhone's local notifications (a fake in tests).
     @ObservationIgnored let notifications: any NotificationScheduling
     /// The plain day marker that the bedtime check and the widgets read (journal days and the streak, no entry
@@ -173,6 +179,17 @@ final class AppModel {
     @ObservationIgnored private let dayPlaces: (any DayPlaceFinding)?
     /// The last "Your day" card made, while an editor holds it: its editor's closing and the lock clear it.
     @ObservationIgnored private weak var yourDay: YourDayModel?
+    /// Speech to text for the editor's voice panel: one for the life of the app (one run at a time). Nil: no
+    /// microphone button (by default where `SpeechTranscriber` does not run on this iPhone).
+    @ObservationIgnored private let transcriber: (any VoiceTranscribing)?
+    /// The voice panel's language menu, and its permission prompt (asked at the first tap on the microphone button).
+    @ObservationIgnored private let voiceLanguages: VoiceLanguages
+    @ObservationIgnored private let voicePermissions: @Sendable () async -> Bool
+    /// Where the voice panel hears of audio interruptions.
+    @ObservationIgnored private let notificationCenter: NotificationCenter
+    /// The last voice panel made, while an editor holds it: the lock, the iPhone's lock and the editor's closing stop
+    /// it at once (nothing more goes into the entry); leaving the foreground stops it as Stop does.
+    @ObservationIgnored private weak var voicePanel: VoicePanelModel?
 
     init(
         vault: KeyVault,
@@ -208,9 +225,16 @@ final class AppModel {
         health: (any HealthReading)? = HealthKitReader.available(),
         calendarEvents: (any CalendarReading)? = EventKitReader(),
         dayPlaces: (any DayPlaceFinding)? = nil,
-        moodWriter: (any MoodHealthWriting)? = nil
+        moodWriter: (any MoodHealthWriting)? = nil,
+        transcriber: (any VoiceTranscribing)? = SpeechAnalyzerTranscriber.available(),
+        voiceLanguages: VoiceLanguages = .speech,
+        voicePermissions: @escaping @Sendable () async -> Bool = { await VoicePermissions.request() }
     ) {
         self.vault = vault
+        self.transcriber = transcriber
+        self.voiceLanguages = voiceLanguages
+        self.voicePermissions = voicePermissions
+        self.notificationCenter = notificationCenter
         self.health = health
         // Nil: the reader writes too (`HealthKitReader` is both), so the app keeps one `HKHealthStore`.
         self.moodWriter = moodWriter ?? (health as? any MoodHealthWriting)
@@ -377,10 +401,14 @@ final class AppModel {
             guard let store else { return }
             let repository = JournalRepository(store: store, engine: engine, key: key)
             try await repository.load()
+            // The templates are read before the journal shows, so a new entry opened at once starts with the default.
+            let templates = TemplatesModel(directory: storeDirectory, key: key, config: config)
+            await templates.load()
             if let openPause { await openPause() }
             // A lock during the load wins.
             guard lock.state == .unlocked, self.repository == nil else {
                 repository.close()
+                templates.clear()
                 return
             }
             self.repository = repository
@@ -391,6 +419,8 @@ final class AppModel {
             search = SearchModel(repository: repository)
             stats = StatsModel(
                 repository: repository, habitStart: { [weak self] in self?.calendar?.habitStart }, now: currentDate)
+            weekReview = makeWeekReview(repository)
+            self.templates = templates
             photoPositions = PhotoPositions(source: media?.endpoint)
             screen = .journal
             observeEntries(of: repository)
@@ -407,6 +437,8 @@ final class AppModel {
     /// that save at most `draftSaveTimeout`; with nothing to save, it locks at once. The wait holds background time
     /// from iOS, so a suspension cannot leave the key in memory; if iOS ends that time first, the journal locks then.
     func deviceWillLock() {
+        // The microphone goes off now, and nothing more goes into the entry while it saves.
+        voicePanel?.close()
         guard pendingLock == nil else { return }
         guard let draft = openDraft, draft.hasChangesToKeep, repository != nil, lock.state == .unlocked else {
             lockNow()
@@ -429,6 +461,10 @@ final class AppModel {
     }
 
     func lockNow() {
+        // Listening stops first, without a wait: the transcriber's stop turns the microphone off, and the panel puts
+        // nothing more into the entry, not even a phrase that finishes after this.
+        voicePanel?.close()
+        voicePanel = nil
         pendingLock = nil
         pendingLockID = nil
         // The editor goes away with the journal; its entry opens again after the unlock. A second lock with no editor
@@ -460,6 +496,12 @@ final class AppModel {
         // The stats go too, also from a page that still holds the model.
         stats?.clear()
         stats = nil
+        // The week in review goes too, also from a page that still holds the model.
+        weekReview?.clear()
+        weekReview = nil
+        // The templates and the key in their model go too, also from a Settings page that still holds it.
+        templates?.clear()
+        templates = nil
         // The photo points go too, also from a page that still holds the store.
         photoPositions?.clear()
         photoPositions = nil
@@ -488,6 +530,9 @@ final class AppModel {
     func scenePhase(_ phase: ScenePhase) {
         isCovered = phase != .active
         sceneIsActive = phase == .active
+        // The microphone is never on in the background. As with Stop, the last finished phrase still goes in: before
+        // the save below, which waits for it.
+        if phase == .background { voicePanel?.stopWithoutWaiting() }
         if phase != .active { saveOpenDraft() }
         switch phase {
         case .background:
@@ -616,14 +661,15 @@ final class AppModel {
 
     // MARK: Editor
 
-    /// Makes the editor's draft (`entry` nil: a new entry, with the picks of Today's photos in `start`) and registers it
-    /// as the open editor. Nil while the journal is locked.
+    /// Makes the editor's draft (`entry` nil: a new entry, with the picks of Today's photos in `start` and the default
+    /// template's body) and registers it as the open editor. Nil while the journal is locked.
     func openEditor(entry: Entry?, start: TodaySelection? = nil, now: Date? = nil) -> EditorDraft? {
         guard let repository, lock.state == .unlocked else { return nil }
         let draft = EditorDraft(
             repository: repository, entry: entry, now: now ?? currentDate(), day: start?.day,
             media: start?.media ?? [],
-            places: start?.places ?? [])
+            places: start?.places ?? [],
+            body: entry == nil ? templates?.defaultTemplate?.body : nil)
         editorOpened(draft)
         return draft
     }
@@ -634,13 +680,16 @@ final class AppModel {
     }
 
     /// The app leaves the foreground: the open editor's draft is saved as a normal local edit, with background time
-    /// from iOS so a suspension does not stop the write halfway. A blank draft is not saved.
+    /// from iOS so a suspension does not stop the write halfway. A voice panel's stop that still waits for its last
+    /// phrase goes first, so the save has it. A blank draft is not saved.
     @discardableResult
     func saveOpenDraft() -> Task<Void, Never>? {
-        guard let draft = openDraft, draft.hasChangesToKeep, repository != nil else { return nil }
+        let panel = voicePanel?.isFinishing == true ? voicePanel : nil
+        guard let draft = openDraft, draft.hasChangesToKeep || panel != nil, repository != nil else { return nil }
         let hold = BackgroundHold(backgroundTime, name: "OpenJournal: save the open entry") {}
         let task = Task {
-            try? await draft.save()
+            await panel?.waitForStop()
+            if draft.hasChangesToKeep { try? await draft.save() }
             hold.end()
         }
         draftSaveTask = task
@@ -655,6 +704,9 @@ final class AppModel {
         // One editor is open at a time, and it makes its card when it shows: the last card made is this editor's.
         yourDay?.clear()
         yourDay = nil
+        // Its voice panel too.
+        voicePanel?.close()
+        voicePanel = nil
         if resolveAfterEditorCloses {
             resolveAfterEditorCloses = false
             resolvePending()
@@ -673,14 +725,32 @@ final class AppModel {
     }
 
     /// What the editor uses: the library, Immich through the media layer, places, the location, Today's photos, the
-    /// "Your day" card, and the mood check-in's write to Apple Health (nil while "Save moods to Apple Health" is off).
+    /// "Your day" card, the mood check-in's write to Apple Health (nil while "Save moods to Apple Health" is off), the
+    /// templates for the Template menu, and the voice panel (nil without a transcriber: no microphone button).
     func editorServices() -> EditorServices {
         EditorServices(
             library: library, immichSearch: media?.endpoint, immichLookup: media?.endpoint, placeNames: placeNames,
             placeSearch: placeSearch, location: location,
             makeTodayPhotos: { [unowned self] day in self.makeTodayPhotosModel(day: day, purpose: .addToEntry) },
             makeYourDay: { [unowned self] day in self.makeYourDay(day: day) },
-            saveMood: makeSaveMood())
+            saveMood: makeSaveMood(), templates: templates,
+            makeVoicePanel: transcriber == nil ? nil : { [unowned self] insert in self.makeVoicePanel(insert: insert) })
+    }
+
+    // MARK: Voice
+
+    /// The editor's voice panel on the app's one transcriber; `insert` puts each finished phrase into the entry. Nil
+    /// while the journal is locked and without a transcriber. Making it asks nothing: the permissions are asked at its
+    /// first start. The lock stops the last one made.
+    func makeVoicePanel(insert: @escaping @MainActor (String) -> Void) -> VoicePanelModel? {
+        guard let transcriber, repository != nil, lock.state == .unlocked else { return nil }
+        // One editor is open at a time: a panel from before stops.
+        voicePanel?.close()
+        let panel = VoicePanelModel(
+            transcriber: transcriber, insert: insert, permissions: voicePermissions, languages: voiceLanguages,
+            notificationCenter: notificationCenter)
+        voicePanel = panel
+        return panel
     }
 
     // MARK: Mood check-in
@@ -869,6 +939,44 @@ final class AppModel {
         TodayPhotosModel(
             day: day, purpose: purpose, library: library, immich: media?.endpoint, placeNames: placeNames,
             now: currentDate())
+    }
+
+    // MARK: Week in review
+
+    /// The week in review for today's journal day, on the app's one Health reader. Health is read only while the
+    /// "Your day" card is on, and never asked.
+    private func makeWeekReview(_ repository: JournalRepository) -> WeekReviewModel {
+        WeekReviewModel(
+            repository: repository, health: health, choiceOn: config.yourDay == .on, today: journalDay())
+    }
+
+    /// The calendar shows, or the timeline checks the journal day: while the journal is open, a week in review made for
+    /// another journal day (05:00 passed) or another "Your day" choice is cleared and made again.
+    func refreshWeekReview() {
+        guard let repository, lock.state == .unlocked, let review = weekReview,
+            review.today != journalDay() || review.choiceOn != (config.yourDay == .on)
+        else { return }
+        review.clear()
+        weekReview = makeWeekReview(repository)
+    }
+
+    /// "Write the weekly review": the editor's draft of a new entry on the Sunday `day`, titled and filled from the
+    /// week in review (`WeekReview.title`, `WeekReview.body` with the facts of the entries now), registered as the open
+    /// editor. Health's lines come from the card's last read, only while the "Your day" card is still on. The title and
+    /// the body alone are nothing to keep: nothing is saved until the user changes something and saves. Nil while the
+    /// journal is locked, and for a day that is not a Sunday or is after today.
+    func openReview(day: String) -> EditorDraft? {
+        guard let repository, lock.state == .unlocked, let sunday = CalendarDay(day), WeekReview.isReviewDay(day),
+            sunday <= EntryDay.journalCalendarDay(for: currentDate())
+        else { return nil }
+        let facts = WeekReview.facts(entries: repository.entries, endingOn: sunday.text)
+        let health = weekReview.flatMap { $0.today == sunday.text && config.yourDay == .on ? $0 : nil }
+        let draft = EditorDraft(
+            repository: repository, entry: nil, now: currentDate(), day: sunday.text,
+            body: WeekReview.body(facts, sleepAverage: health?.sleepAverage, healthWorkouts: health?.healthWorkouts),
+            title: WeekReview.title(facts, locale: .current))
+        editorOpened(draft)
+        return draft
     }
 
     // MARK: Network

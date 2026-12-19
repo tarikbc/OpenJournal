@@ -270,6 +270,7 @@ struct JournalListView: View {
         let day = model.journalDay()
         if day != today { today = day }
         model.calendar?.refreshToday()
+        model.refreshWeekReview()
     }
 
     // MARK: Pages
@@ -288,7 +289,11 @@ struct JournalListView: View {
             }
         case .calendar:
             if let calendar = model.calendar {
-                CalendarView(model: calendar, open: open, showDaysToFill: { path.append(.daysToFill) })
+                CalendarView(
+                    model: calendar, review: { model.weekReview }, open: open,
+                    showDaysToFill: { path.append(.daysToFill) }
+                )
+                .onAppear { model.refreshWeekReview() }
             }
         case .day(let day):
             if let calendar = model.calendar {
@@ -314,12 +319,14 @@ struct JournalListView: View {
     }
 
     /// A calendar tap: the entry or the list of the day opens on top of the calendar; an empty day goes through the
-    /// app (`AppModel.open(day:)`), which opens Today's photos on it, then the editor.
+    /// app (`AppModel.open(day:)`), which opens Today's photos on it, then the editor. "Write the weekly review" opens
+    /// the editor at once.
     private func open(_ route: JournalRoute) {
         switch route {
         case .newEntry(let day): model.open(day: day)
         case .entry(let id): path.append(.entry(id))
         case .day(let day): path.append(.day(day))
+        case .review(let day): editorSheet.openReview(day: day, model: model)
         }
     }
 
@@ -332,6 +339,7 @@ struct JournalListView: View {
         case .newEntry(let day): newEntry(on: day)
         case .entry(let id): if path.last != .entry(id) { path.append(.entry(id)) }
         case .day(let day): if path.last != .day(day) { path.append(.day(day)) }
+        case .review(let day): editorSheet.openReview(day: day, model: model)
         }
     }
 
@@ -411,6 +419,14 @@ struct EditorSheet {
     mutating func open(_ entry: Entry?, start: TodaySelection? = nil, model: AppModel) {
         guard canOpen, let draft = model.openEditor(entry: entry, start: start) else { return }
         target = Target(draft: draft, isNew: entry == nil)
+        isPresented = true
+    }
+
+    /// Opens an editor on a new review entry on the Sunday `day` (`AppModel.openReview(day:)`) when no editor sheet is
+    /// up or still closing. Nothing opens while the journal is locked.
+    mutating func openReview(day: String, model: AppModel) {
+        guard canOpen, let draft = model.openReview(day: day) else { return }
+        target = Target(draft: draft, isNew: true)
         isPresented = true
     }
 

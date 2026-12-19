@@ -48,7 +48,7 @@ struct AppModelTests {
             backgroundTime: (any BackgroundTime)? = nil, mediaSession: URLSession? = nil,
             currentDate: @escaping () -> Date = Date.init, health: (any HealthReading)? = nil,
             calendarEvents: (any CalendarReading)? = nil, dayPlaces: (any DayPlaceFinding)? = nil,
-            moodWriter: (any MoodHealthWriting)? = nil
+            moodWriter: (any MoodHealthWriting)? = nil, transcriber: (any VoiceTranscribing)? = nil
         ) -> AppModel {
             let api = api
             let clock = clock
@@ -58,7 +58,8 @@ struct AppModelTests {
                 mediaSession: mediaSession, now: { clock.instant },
                 biometryLockedOut: { false }, currentDate: currentDate, notificationCenter: notificationCenter,
                 notifications: notifications, marker: marker, health: health, calendarEvents: calendarEvents,
-                dayPlaces: dayPlaces, moodWriter: moodWriter)
+                dayPlaces: dayPlaces, moodWriter: moodWriter, transcriber: transcriber,
+                voiceLanguages: .fixed([Locale(identifier: "en_US")]), voicePermissions: { true })
         }
     }
 
@@ -701,6 +702,86 @@ struct AppModelTests {
         #expect(stats.state == .idle)
     }
 
+    /// The templates are read from `templates.oj` in the store folder at unlock; the lock empties the model, also for a
+    /// Settings page that still holds it, and drops it. The next unlock reads the file again.
+    @Test func lockDropsTemplates() async throws {
+        let rig = try Rig()
+        let model = rig.model()
+        #expect(model.templates == nil)
+        await model.unlock()
+        let templates = try #require(model.templates)
+        #expect(templates.templates == JournalTemplate.builtIns)
+        let evening = JournalTemplate(id: UUID(), name: "Evening", body: "**Wins**\n- ")
+        try await templates.save(evening)
+        #expect(FileManager.default.fileExists(atPath: rig.directory.appendingPathComponent("templates.oj").path))
+
+        model.lockNow()
+        #expect(model.templates == nil)
+        #expect(templates.templates.isEmpty)
+        // The page that still holds the model reads and writes nothing more.
+        await templates.load()
+        #expect(templates.templates.isEmpty)
+        await #expect(throws: TemplatesError.locked) { try await templates.save(evening) }
+
+        await model.unlock()
+        let next = try #require(model.templates)
+        #expect(next !== templates)
+        #expect(next.templates == JournalTemplate.builtIns + [evening])
+    }
+
+    /// A new entry starts with the default template's body (Topics, one empty bullet, unless Settings chose another);
+    /// the title stays the day's default, and the starting body alone is nothing to keep. An opened entry keeps its own
+    /// text. An unknown default is Topics.
+    @Test func defaultTemplateStartsNewEntry() async throws {
+        let rig = try Rig()
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .current
+        let now = calendar.date(from: DateComponents(year: 2026, month: 12, day: 18, hour: 21)) ?? Date()
+        let model = rig.model(currentDate: { now })
+        await model.unlock()
+        await model.syncTask?.value
+        let repository = try #require(model.repository)
+        let templates = try #require(model.templates)
+        #expect(model.editorServices().templates === templates)
+
+        let topics = try #require(model.openEditor(entry: nil))
+        #expect(topics.text == "- ")
+        #expect(topics.canApplyTemplate)
+        model.editorClosed(topics)
+
+        let evening = JournalTemplate(id: UUID(), name: "Evening", body: "**Wins**\n- ")
+        try await templates.save(evening)
+        templates.defaultID = evening.id
+        let draft = try #require(model.openEditor(entry: nil))
+        #expect(draft.text == "**Wins**\n- ")
+        #expect(EntryDay.isDefaultTitle(draft.title, of: "2026-12-18"))
+        #expect(draft.canApplyTemplate)
+        #expect(!draft.canFinish)
+        #expect(!draft.hasChangesToKeep)
+        #expect(draft.cancel() == .close)
+        // With Today's photos' picks too.
+        let start = TodaySelection(day: "2026-12-17", media: [], places: [])
+        let picked = try #require(model.openEditor(entry: nil, start: start))
+        #expect(picked.text == "**Wins**\n- ")
+        model.editorClosed(picked)
+
+        // An opened entry keeps its own text, and offers no template.
+        let saved = try await repository.save(self.draft("Snow"), original: nil)
+        let edit = try #require(model.openEditor(entry: saved))
+        #expect(edit.text == "Snow")
+        #expect(!edit.canApplyTemplate)
+        model.editorClosed(edit)
+
+        // A default that is not a template (deleted, or from another journal's file): Topics.
+        try await templates.delete(evening.id)
+        #expect(try #require(model.openEditor(entry: nil)).text == "- ")
+        templates.defaultID = UUID()
+        #expect(try #require(model.openEditor(entry: nil)).text == "- ")
+        // Topics deleted too: still one empty bullet, as before templates.
+        try await templates.delete(JournalTemplate.topicsID)
+        #expect(try #require(model.openEditor(entry: nil)).text == "- ")
+    }
+
     /// The "Your day" card lives while the journal is open: the lock clears the last card made, also for an editor
     /// that still holds it, and no card is made while the journal is locked.
     @Test func lockClearsYourDay() async throws {
@@ -753,6 +834,191 @@ struct AppModelTests {
         await load.value
         #expect(running.phase == .cleared)
         #expect(running.items.isEmpty && running.places.isEmpty && running.prompts.isEmpty)
+    }
+
+    // MARK: Voice
+
+    /// The lock while the voice panel listens (Review Focus 1): the panel shows it stopped at once, the transcriber's
+    /// stop (the microphone off first) is asked for without a wait, and nothing more goes into the entry: not the
+    /// phrase that the transcriber still finishes at its stop, not a phrase after it. No panel while locked.
+    @Test func lockStopsListening() async throws {
+        let rig = try Rig()
+        let transcriber = ScriptedTranscriber(lastEvents: [.phrase("Finished at the stop")])
+        let model = rig.model(transcriber: transcriber)
+        #expect(model.makeVoicePanel { _ in } == nil)
+        await model.unlock()
+        await model.syncTask?.value
+        let entry = VoicePanelModelTests.Entry()
+        let panel = try #require(model.makeVoicePanel { entry.phrases.append($0) })
+        await panel.start(locale: Locale(identifier: "en_US"))
+        transcriber.send(.phrase("Went to the gym"))
+        #expect(await eventually { entry.phrases == ["Went to the gym"] })
+        transcriber.send(.volatile("Lunch with"))
+        #expect(await eventually { panel.volatileText == "Lunch with" })
+
+        model.lockNow()
+        #expect(panel.state == .idle)
+        #expect(panel.volatileText.isEmpty)
+        // A cancel, not a stop: nothing is finalized.
+        #expect(await eventually { transcriber.cancels == 1 })
+        #expect(transcriber.stops == 0)
+        transcriber.send(.phrase("Sent after the lock"))
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(entry.phrases == ["Went to the gym"])
+        #expect(model.makeVoicePanel { _ in } == nil)
+        // A view that still holds the closed panel cannot start it again.
+        #expect(panel.isClosed)
+        await panel.toggle()
+        #expect(panel.state == .idle)
+        #expect(transcriber.starts.count == 1)
+    }
+
+    /// The iPhone locks while the panel listens and the editor has text to save: the panel stops at once, before the
+    /// save that the lock waits for, so nothing more goes into the entry while it saves.
+    @Test func deviceLockStopsListeningBeforeTheSave() async throws {
+        let rig = try Rig()
+        let transcriber = ScriptedTranscriber(lastEvents: [.phrase("Finished at the stop")])
+        let model = rig.model(backgroundTime: FakeBackgroundTime(), transcriber: transcriber)
+        await model.unlock()
+        await model.syncTask?.value
+        let draft = try #require(model.openEditor(entry: nil))
+        draft.text = "- Gym"
+        let entry = VoicePanelModelTests.Entry()
+        let panel = try #require(model.makeVoicePanel { entry.phrases.append($0) })
+        await panel.start(locale: Locale(identifier: "en_US"))
+
+        model.deviceWillLock()
+        #expect(model.pendingLock != nil)
+        #expect(panel.state == .idle)
+        #expect(await eventually { transcriber.cancels == 1 })
+        #expect(transcriber.stops == 0)
+        await model.pendingLock?.value
+        #expect(model.screen == .locked)
+        #expect(entry.phrases.isEmpty)
+    }
+
+    /// The editor's sheet closes: its panel stops, and nothing more goes in. Without a transcriber there is no
+    /// microphone button (no panel maker).
+    @Test func editorCloseStopsListening() async throws {
+        let rig = try Rig()
+        let transcriber = ScriptedTranscriber(lastEvents: [.phrase("Finished at the stop")])
+        let model = rig.model(transcriber: transcriber)
+        await model.unlock()
+        await model.syncTask?.value
+        let draft = try #require(model.openEditor(entry: nil))
+        let entry = VoicePanelModelTests.Entry()
+        let made = model.editorServices().makeVoicePanel?({ entry.phrases.append($0) })
+        let panel = try #require(made)
+        await panel.start(locale: Locale(identifier: "en_US"))
+
+        model.editorClosed(draft)
+        #expect(panel.state == .idle)
+        #expect(await eventually { transcriber.cancels == 1 })
+        #expect(transcriber.stops == 0)
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(entry.phrases.isEmpty)
+
+        let silent = try Rig().model()
+        await silent.unlock()
+        #expect(silent.editorServices().makeVoicePanel == nil)
+        #expect(silent.makeVoicePanel { _ in } == nil)
+    }
+
+    /// The app leaves the foreground: listening stops (the microphone is never on in the background). As with Stop,
+    /// the phrase that the transcriber still finishes goes in, and the background save waits for it, so the saved
+    /// entry has it.
+    @Test func leavingTheForegroundStopsListening() async throws {
+        let rig = try Rig()
+        let transcriber = ScriptedTranscriber(lastEvents: [.phrase("Lunch with Ana")], holdsStop: true)
+        let model = rig.model(backgroundTime: FakeBackgroundTime(), transcriber: transcriber)
+        await model.unlock()
+        await model.syncTask?.value
+        let repository = try #require(model.repository)
+        let draft = try #require(model.openEditor(entry: nil))
+        draft.text = "- Gym"
+        let panel = try #require(model.makeVoicePanel { draft.text += "\n- " + $0 })
+        await panel.start(locale: Locale(identifier: "en_US"))
+
+        model.scenePhase(.inactive)
+        await model.draftSaveTask?.value
+        #expect(panel.state == .listening)
+        model.scenePhase(.background)
+        #expect(panel.state == .idle)
+        #expect(await eventually { transcriber.isStopHeld })
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(repository.entries.first?.body == "- Gym")
+        transcriber.releaseStop()
+        await model.draftSaveTask?.value
+        #expect(transcriber.stops == 1)
+        #expect(repository.entries.count == 1)
+        #expect(repository.entries.first?.body == "- Gym\n- Lunch with Ana")
+    }
+
+    /// Stop, then Done while the stop still waits for the transcriber, then a second Done: Done is not allowed while
+    /// the panel finishes; the save waits for the last phrase; the second Done is ignored (one save, one "saved").
+    @Test func doneWaitsForTheLastDictatedPhrase() async throws {
+        let rig = try Rig()
+        let transcriber = ScriptedTranscriber(lastEvents: [.phrase("Lunch with Ana")], holdsStop: true)
+        let model = rig.model(transcriber: transcriber)
+        await model.unlock()
+        await model.syncTask?.value
+        let repository = try #require(model.repository)
+        let draft = try #require(model.openEditor(entry: nil))
+        draft.text = "- Gym"
+        let panel = try #require(model.makeVoicePanel { draft.text += "\n- " + $0 })
+        await panel.start(locale: Locale(identifier: "en_US"))
+        let services = model.editorServices()
+
+        let stopping = Task { await panel.stop() }
+        #expect(await eventually { transcriber.isStopHeld })
+        #expect(panel.isFinishing)
+        let first = Task { await services.finish(draft, voice: panel) }
+        #expect(await eventually { !draft.canFinish })
+        let second = Task { await services.finish(draft, voice: panel) }
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(repository.entries.isEmpty)
+
+        transcriber.releaseStop()
+        let results = [await first.value, await second.value]
+        await stopping.value
+        #expect(results.filter { $0 == .saved }.count == 1)
+        #expect(results.filter { $0 == .ignored }.count == 1)
+        #expect(repository.entries.count == 1)
+        #expect(repository.entries.first?.body == "- Gym\n- Lunch with Ana")
+        #expect(transcriber.stops == 1)
+    }
+
+    /// Cancel stops listening at once, before "Discard changes?" shows. As with Stop, the phrase that the transcriber
+    /// still finishes goes in (Keep editing keeps it); the transcriber is stopped, never cancelled. A panel that does not
+    /// listen, and no panel, change nothing.
+    @Test func cancelStopsListening() async throws {
+        let rig = try Rig()
+        let transcriber = ScriptedTranscriber(lastEvents: [.phrase("Lunch with Ana")], holdsStop: true)
+        let model = rig.model(transcriber: transcriber)
+        await model.unlock()
+        await model.syncTask?.value
+        let repository = try #require(model.repository)
+        let draft = try #require(model.openEditor(entry: nil))
+        draft.text = "- Gym"
+        let panel = try #require(model.makeVoicePanel { draft.text += "\n- " + $0 })
+        await panel.start(locale: Locale(identifier: "en_US"))
+        let services = model.editorServices()
+
+        #expect(services.cancel(draft, voice: panel) == .askToDiscard)
+        #expect(panel.state == .idle)
+        #expect(!panel.isListening)
+        #expect(await eventually { transcriber.isStopHeld })
+        transcriber.releaseStop()
+        await panel.waitForStop()
+        #expect(draft.text == "- Gym\n- Lunch with Ana")
+        #expect(transcriber.stops == 1)
+        #expect(transcriber.cancels == 0)
+
+        // Stopped already: a second Cancel stops nothing more.
+        #expect(services.cancel(draft, voice: panel) == .askToDiscard)
+        #expect(transcriber.stops == 1)
+        let blank = EditorDraft(repository: repository, entry: nil)
+        #expect(services.cancel(blank, voice: nil) == .close)
     }
 
     /// Settings' switch: off makes no card.
