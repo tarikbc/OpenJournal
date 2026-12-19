@@ -4,7 +4,7 @@ import SwiftUI
 /// "Suggest moods" (from Stats › Moods and Settings › Journal): what the run does and Start; while it runs, the
 /// progress and Stop; then the result and the review list (after Stop, Start goes on with the entries not read). Each row shows the entry's day, title and the proposed
 /// mood, with Accept, Change (the mood sheet, with the suggestion picked) and Skip. A row whose entry changed since the
-/// list says so, then goes. With Apple Intelligence unavailable the page only says how to turn it on.
+/// list says so (VoiceOver reads it out), then goes. With Apple Intelligence unavailable the page only says how to turn it on.
 /// The lock clears the run (the page shows nothing more) and closes the page with the timeline or Settings.
 struct MoodSuggestionsView: View {
     let run: MoodSuggestionRun
@@ -138,6 +138,8 @@ private struct ReviewRow: View {
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .accessibilityIdentifier("reviewChanged-\(item.id.uuidString)")
+                    // VoiceOver says it before the row goes.
+                    .onAppear { AccessibilityNotification.Announcement(MoodSuggestionsCopy.changedSince).post() }
             } else {
                 HStack(spacing: 8) {
                     Button("Accept", action: accept)
