@@ -2,12 +2,19 @@ import Foundation
 import HealthKit
 import OpenJournalCore
 
+/// A heart value Health averages per day: the resting heart rate. (HRV comes from its samples: `SampleMetric`.)
 enum HeartMetric: Sendable {
-    case hrv, resting
+    case resting
 }
 
 enum MovementMetric: Sendable {
     case steps, exerciseMinutes, daylightMinutes
+}
+
+/// The samples the stress estimate reads one by one: HRV (SDNN) in ms, the wrist temperature during sleep in °C, and
+/// the breathing rate per minute.
+enum SampleMetric: Sendable {
+    case hrv, wristTemperature, breathing
 }
 
 /// What the "Your day" card reads from Apple Health. Read only (the mood check-in writes through `MoodHealthWriting`),
@@ -22,10 +29,9 @@ protocol HealthReading: Sendable {
     func requestAccess() async
     /// The sleep samples that overlap `interval`.
     func sleepSamples(in interval: DateInterval) async throws -> [SleepSample]
-    /// The average of each of the `days` days from `start` (one-day buckets from `start`), keyed by "yyyy-MM-dd": HRV
-    /// by journal day (05:00 to 05:00 in `timeZone`, `start` at 05:00), resting heart rate by calendar day (`start` at
-    /// 00:00), because the Watch writes one resting sample per calendar day, just after midnight. A day with no
-    /// samples has no key.
+    /// The average of each of the `days` days from `start` (one-day buckets from `start`, at 00:00 in `timeZone`),
+    /// keyed by "yyyy-MM-dd": the resting heart rate by calendar day, because the Watch writes one resting sample per
+    /// calendar day, just after midnight. A day with no samples has no key.
     func dailyAverages(_ metric: HeartMetric, from start: Date, days: Int, timeZone: TimeZone) async throws
         -> [String: Double]
     /// The total over `interval` (steps, or minutes); nil when Health has none.
@@ -35,6 +41,9 @@ protocol HealthReading: Sendable {
     /// The State of Mind of the samples that start in `interval`: the last daily mood, else the last momentary
     /// emotion; nil when there is none.
     func stateOfMind(in interval: DateInterval) async throws -> MoodCheckIn?
+    /// The samples of `metric` that overlap `interval`, each with its start, by start: HRV in ms, wrist temperature in
+    /// °C, breathing rate per minute.
+    func samples(_ metric: SampleMetric, in interval: DateInterval) async throws -> [(date: Date, value: Double)]
 }
 
 /// Whether OpenJournal may write State of Mind to Apple Health.
@@ -71,13 +80,15 @@ struct HealthKitReader: HealthReading {
     var isAvailable: Bool { HKHealthStore.isHealthDataAvailable() }
 
     /// Everything the card reads. The card's request shares (writes) nothing; `requestWrite()` asks only to write State
-    /// of Mind (`writeShareTypes`). A workout's distance needs the distance types too.
+    /// of Mind (`writeShareTypes`). A workout's distance needs the distance types too; the stress estimate needs the
+    /// wrist temperature during sleep and the breathing rate.
     static var readTypes: Set<HKObjectType> {
         [
             HKCategoryType(.sleepAnalysis), HKQuantityType(.heartRateVariabilitySDNN),
             HKQuantityType(.restingHeartRate), HKQuantityType(.stepCount), HKQuantityType(.appleExerciseTime),
             HKQuantityType(.timeInDaylight), HKObjectType.workoutType(), HKQuantityType(.distanceWalkingRunning),
             HKQuantityType(.distanceCycling), HKQuantityType(.distanceSwimming), HKSampleType.stateOfMindType(),
+            HKQuantityType(.appleSleepingWristTemperature), HKQuantityType(.respiratoryRate),
         ]
     }
 
@@ -113,20 +124,16 @@ struct HealthKitReader: HealthReading {
         var result: [String: Double] = [:]
         for statistics in try await descriptor.result(for: store).statistics() {
             guard let average = statistics.averageQuantity() else { continue }
-            let key = Self.dayKey(metric, start: statistics.startDate, end: statistics.endDate, timeZone: timeZone)
+            let key = Self.dayKey(start: statistics.startDate, end: statistics.endDate, timeZone: timeZone)
             result[key] = average.doubleValue(for: unit)
         }
         return result
     }
 
-    /// The day a bucket of `dailyAverages` counts for: the day of its middle, so a daylight saving change that moves
-    /// the bucket's ends by an hour does not move its day. Resting heart rate: the calendar day; HRV: the journal day.
-    static func dayKey(_ metric: HeartMetric, start: Date, end: Date, timeZone: TimeZone) -> String {
-        let middle = start.addingTimeInterval(end.timeIntervalSince(start) / 2)
-        return switch metric {
-        case .resting: EntryDay.string(from: middle, timeZone: timeZone)
-        case .hrv: EntryDay.journalDay(for: middle, timeZone: timeZone)
-        }
+    /// The calendar day a bucket of `dailyAverages` counts for: the day of its middle, so a daylight saving change
+    /// that moves the bucket's ends by an hour does not move its day.
+    static func dayKey(start: Date, end: Date, timeZone: TimeZone) -> String {
+        EntryDay.string(from: start.addingTimeInterval(end.timeIntervalSince(start) / 2), timeZone: timeZone)
     }
 
     func total(_ metric: MovementMetric, in interval: DateInterval) async throws -> Double? {
@@ -164,6 +171,16 @@ struct HealthKitReader: HealthReading {
         let descriptor = HKSampleQueryDescriptor(
             predicates: [.stateOfMind(startsInside)], sortDescriptors: [SortDescriptor(\.startDate)])
         return Self.dayMood(try await descriptor.result(for: store)).map(Self.checkIn)
+    }
+
+    func samples(_ metric: SampleMetric, in interval: DateInterval) async throws -> [(date: Date, value: Double)] {
+        let (type, unit) = Self.quantity(metric)
+        let descriptor = HKSampleQueryDescriptor(
+            predicates: [.quantitySample(type: type, predicate: Self.overlapping(interval))],
+            sortDescriptors: [SortDescriptor(\.startDate)])
+        return try await descriptor.result(for: store).map {
+            (date: $0.startDate, value: $0.quantity.doubleValue(for: unit))
+        }
     }
 
     /// The day's mood: the last daily mood, else the last momentary emotion (by date). Nil without either.
@@ -218,8 +235,15 @@ struct HealthKitReader: HealthReading {
 
     private static func quantity(_ metric: HeartMetric) -> (HKQuantityType, HKUnit) {
         switch metric {
-        case .hrv: (HKQuantityType(.heartRateVariabilitySDNN), .secondUnit(with: .milli))
         case .resting: (HKQuantityType(.restingHeartRate), .count().unitDivided(by: .minute()))
+        }
+    }
+
+    private static func quantity(_ metric: SampleMetric) -> (HKQuantityType, HKUnit) {
+        switch metric {
+        case .hrv: (HKQuantityType(.heartRateVariabilitySDNN), .secondUnit(with: .milli))
+        case .wristTemperature: (HKQuantityType(.appleSleepingWristTemperature), .degreeCelsius())
+        case .breathing: (HKQuantityType(.respiratoryRate), .count().unitDivided(by: .minute()))
         }
     }
 

@@ -11,21 +11,6 @@ public struct SleepFact: Sendable, Equatable {
     }
 }
 
-/// The day's heart numbers: HRV (ms) and resting heart rate (bpm), each with its trend against the usual.
-public struct HeartFact: Sendable, Equatable {
-    public var hrv: Double?
-    public var hrvTrend: Trend?
-    public var resting: Double?
-    public var restingTrend: Trend?
-
-    public init(hrv: Double? = nil, hrvTrend: Trend? = nil, resting: Double? = nil, restingTrend: Trend? = nil) {
-        self.hrv = hrv
-        self.hrvTrend = hrvTrend
-        self.resting = resting
-        self.restingTrend = restingTrend
-    }
-}
-
 /// The day's movement totals.
 public struct MovementFact: Sendable, Equatable {
     public var steps: Int?
@@ -82,7 +67,8 @@ public struct EventFact: Sendable, Equatable, Identifiable {
 public struct DayFacts: Sendable, Equatable {
     public var day: String
     public var sleep: SleepFact?
-    public var heart: HeartFact?
+    /// The day's stress estimate from Apple Health (`StressModel.estimate`). An estimate, not a medical value.
+    public var stress: StressEstimate?
     /// The day's State of Mind from Apple Health (`.dailyMood`, else the last `.momentaryEmotion`).
     public var mood: MoodCheckIn?
     public var movement: MovementFact?
@@ -92,12 +78,12 @@ public struct DayFacts: Sendable, Equatable {
     public var events: [EventFact]
 
     public init(
-        day: String, sleep: SleepFact? = nil, heart: HeartFact? = nil, mood: MoodCheckIn? = nil,
+        day: String, sleep: SleepFact? = nil, stress: StressEstimate? = nil, mood: MoodCheckIn? = nil,
         movement: MovementFact? = nil, workouts: [WorkoutFact] = [], weekWorkouts: Int = 0, events: [EventFact] = []
     ) {
         self.day = day
         self.sleep = sleep
-        self.heart = heart
+        self.stress = stress
         self.mood = mood
         self.movement = movement
         self.workouts = workouts

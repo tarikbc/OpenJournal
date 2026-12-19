@@ -52,6 +52,20 @@ import Testing
         #expect(MoodSuggestionText.cut("short text", to: 2000) == "short text")
     }
 
+    /// The live suggestion's context: the day's stress level on a line of its own after the entry's text; without a
+    /// level the text stays as it is.
+    @Test func stressContextLine() {
+        #expect(
+            MoodSuggestionText.withStressContext(longText, level: .elevated)
+                == longText + "\n\nContext: stress level Elevated.")
+        #expect(
+            MoodSuggestionText.withStressContext(longText, level: .low) == longText + "\n\nContext: stress level Low.")
+        #expect(MoodSuggestionText.withStressContext(longText, level: nil) == longText)
+        for level in StressLevel.allCases {
+            #expect(MoodSuggestionText.stressContext(level) == "Context: stress level \(level.title).")
+        }
+    }
+
     @Test func candidatesSkipEntriesWithoutText() {
         let photo = MediaRef(link: .immich(assetId: "a"), type: .photo)
         let old = entry(day: "2026-01-01", body: longText)

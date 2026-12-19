@@ -1,22 +1,25 @@
 import Foundation
 
 public enum DayItemKind: String, Sendable, Equatable {
-    case sleep, heart, mood, steps, workout, event
+    case sleep, stress, mood, steps, workout, event
 }
 
-/// One tile of the card. Tapping it adds `extra` to the entry (or removes it again).
+/// One tile of the card. Tapping it adds `extra` to the entry (or removes it again). An item without an extra (a
+/// stress estimate without a level) cannot be added.
 public struct DayItem: Sendable, Equatable, Identifiable {
     public let id: String
     public let kind: DayItemKind
     public let title: String
+    /// Empty when there is nothing to say under the title.
     public let detail: String
-    public let extra: Extra
+    /// What a tap adds to the entry. Nil: the item cannot be added.
+    public let extra: Extra?
     /// The text of the "add as a bullet" button, for a workout or an event.
     public let bullet: String?
     public let accessibilityText: String
 
     public init(
-        id: String, kind: DayItemKind, title: String, detail: String, extra: Extra, bullet: String?,
+        id: String, kind: DayItemKind, title: String, detail: String, extra: Extra?, bullet: String?,
         accessibilityText: String
     ) {
         self.id = id
@@ -32,12 +35,13 @@ public struct DayItem: Sendable, Equatable, Identifiable {
 public enum DayItems {
     public static let maxEvents = 8
 
-    /// The tiles for `facts`, in this order: sleep, heart, mood, steps, workouts by start, events (all-day first, then
-    /// by start, at most `maxEvents`). A part with no data has no tile.
+    /// The tiles for `facts`, in this order: sleep, stress, mood, steps, workouts by start, events (all-day first, then
+    /// by start, at most `maxEvents`). A part with no data has no tile: no stress tile when the days before have no
+    /// HRV at all (no Apple Watch, or no access to it).
     public static func items(_ facts: DayFacts, locale: Locale, timeZone: TimeZone) -> [DayItem] {
         var result: [DayItem] = []
         if let sleep = facts.sleep, let item = sleepItem(sleep, locale: locale, timeZone: timeZone) { result.append(item) }
-        if let heart = facts.heart, let item = heartItem(heart) { result.append(item) }
+        if let stress = facts.stress, stress != .notEnoughData(hrvDays: 0) { result.append(stressItem(stress)) }
         if let mood = facts.mood { result.append(moodItem(mood)) }
         if let movement = facts.movement, let item = stepsItem(movement, locale: locale) { result.append(item) }
         for workout in facts.workouts.sorted(by: { $0.start < $1.start }) {
@@ -54,21 +58,25 @@ public enum DayItems {
         return result
     }
 
-    /// Sleep, heart, mood and steps are one item a day: any extra of that kind counts (any mood, also the mood sheet's
-    /// or an import's). A workout or an event counts when an extra has the same kind and text.
+    /// Sleep, stress, mood and steps are one item a day: any extra of that kind counts (any mood, also the mood
+    /// sheet's or an import's). A workout or an event counts when an extra has the same kind and text. An item without
+    /// an extra never counts as added.
     public static func isAdded(_ item: DayItem, in extras: [Extra]) -> Bool {
         extras.contains { matches(item, $0) }
     }
 
-    /// Removes every extra that counts as `item`, or, when there is none, appends `item.extra`.
+    /// Removes every extra that counts as `item`, or, when there is none, appends `item.extra`. An item without an
+    /// extra changes nothing.
     public static func toggled(_ item: DayItem, in extras: [Extra]) -> [Extra] {
-        isAdded(item, in: extras) ? extras.filter { !matches(item, $0) } : extras + [item.extra]
+        guard let extra = item.extra else { return extras }
+        return isAdded(item, in: extras) ? extras.filter { !matches(item, $0) } : extras + [extra]
     }
 
     private static func matches(_ item: DayItem, _ extra: Extra) -> Bool {
-        switch item.kind {
-        case .sleep, .heart, .mood, .steps: extra.kind == item.extra.kind
-        case .workout, .event: extra == item.extra
+        guard let own = item.extra else { return false }
+        return switch item.kind {
+        case .sleep, .stress, .mood, .steps: extra.kind == own.kind
+        case .workout, .event: extra == own
         }
     }
 
@@ -92,39 +100,25 @@ public enum DayItems {
             accessibilityText: "Sleep: \(lead), \(bedtime) to \(wake)")
     }
 
-    private static func heartItem(_ fact: HeartFact) -> DayItem? {
-        func word(_ trend: Trend?, lower: String, higher: String) -> String? {
-            trend.map { $0 == .lower ? lower : higher }
+    /// The stress estimate: "Stress: Elevated" with the reason that drives the level as the detail
+    /// (`StressModel.leadingFactor`) and `StressModel.extra` to add; or, without a level, why there is none (no detail,
+    /// and nothing to add).
+    private static func stressItem(_ estimate: StressEstimate) -> DayItem {
+        let title: String
+        var detail = ""
+        switch estimate {
+        case .level(let level, _, _, _):
+            title = "Stress: \(level.title)"
+            detail = StressModel.leadingFactor(estimate)?.text ?? ""
+        case .notEnoughData:
+            title = "Stress: not enough Watch data yet"
+        case .noHRVForDay:
+            title = "Stress: no HRV for this day"
         }
-        var parts: [String] = []
-        let hrv = fact.hrv.flatMap { $0.isFinite ? Int($0.rounded()) : nil }
-        let resting = fact.resting.flatMap { $0.isFinite ? Int($0.rounded()) : nil }
-        if let hrv {
-            parts.append("HRV \(hrv) ms" + (word(fact.hrvTrend, lower: ", lower than usual", higher: ", higher than usual") ?? ""))
-        }
-        if let resting {
-            parts.append(
-                "Resting heart rate \(resting) bpm"
-                    + (word(fact.restingTrend, lower: ", lower than usual", higher: ", higher than usual") ?? ""))
-        }
-        guard !parts.isEmpty else { return nil }
-        let title = hrv.map { "HRV \($0) ms" } ?? "\(resting ?? 0) bpm resting"
-        let detail: String
-        if hrv != nil, let text = word(fact.hrvTrend, lower: "HRV lower than usual", higher: "HRV higher than usual") {
-            detail = text
-        } else if resting != nil,
-            let text = word(
-                fact.restingTrend, lower: "Resting heart rate lower than usual",
-                higher: "Resting heart rate higher than usual")
-        {
-            detail = text
-        } else {
-            detail = "Heart"
-        }
-        let text = parts.joined(separator: " · ")
+        let extra = StressModel.extra(estimate)
         return DayItem(
-            id: "heart", kind: .heart, title: title, detail: detail, extra: Extra(kind: "heart", text: text),
-            bullet: nil, accessibilityText: "Heart: \(text)")
+            id: "stress", kind: .stress, title: title, detail: detail, extra: extra, bullet: nil,
+            accessibilityText: extra == nil ? title : "\(title), an estimate")
     }
 
     /// The day's State of Mind from Health: the title is the label part of the mood text (the labels, or the valence

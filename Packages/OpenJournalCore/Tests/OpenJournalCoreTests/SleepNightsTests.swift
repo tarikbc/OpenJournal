@@ -116,13 +116,6 @@ import Testing
         #expect(DayBaseline.median([1, 2, 3, 4, 5, 6]) == nil)
         #expect(DayBaseline.median([1, 2, 3, 4, 5, 6, 7]) == 4)
         #expect(DayBaseline.sleepTrend(4 * 3_600, history: Array(repeating: 8 * 3_600, count: 6)) == nil)
-        #expect(DayBaseline.hrvTrend(10, history: Array(repeating: 50, count: 6)) == nil)
-        #expect(DayBaseline.restingTrend(90, history: Array(repeating: 60, count: 6)) == nil)
-    }
-
-    @Test func noHRVTrendWithoutAPositiveUsual() {
-        #expect(DayBaseline.hrvTrend(10, history: Array(repeating: 0, count: 10)) == nil)
-        #expect(DayBaseline.hrvTrend(10, history: Array(repeating: -5, count: 10)) == nil)
     }
 
     @Test func trendRules() {
@@ -131,16 +124,6 @@ import Testing
         #expect(DayBaseline.sleepTrend(7.5 * hour, history: sleep) == .lower)
         #expect(DayBaseline.sleepTrend(7.5 * hour + 60, history: sleep) == nil)
         #expect(DayBaseline.sleepTrend(8.5 * hour, history: sleep) == .higher)
-
-        let hrv = Array(repeating: 50.0, count: 10)
-        #expect(DayBaseline.hrvTrend(42.5, history: hrv) == .lower)
-        #expect(DayBaseline.hrvTrend(42.6, history: hrv) == nil)
-        #expect(DayBaseline.hrvTrend(57.5, history: hrv) == .higher)
-
-        let resting = Array(repeating: 60.0, count: 10)
-        #expect(DayBaseline.restingTrend(63, history: resting) == .higher)
-        #expect(DayBaseline.restingTrend(62.9, history: resting) == nil)
-        #expect(DayBaseline.restingTrend(57, history: resting) == .lower)
 
         #expect(DayBaseline.median([3, 1, 2, 10, 9, 4, 5, 6]) == 4.5)
         #expect(DayBaseline.median([1, 2, 3, 4, 5, 6, 7, .nan]) == 4)

@@ -1,3 +1,4 @@
+import OpenJournalCore
 import Testing
 @testable import OpenJournal
 
@@ -8,6 +9,9 @@ struct YourDayCardTests {
     @Test func extraRowKinds() {
         #expect(ExtraRow.systemImage("sleep") == "bed.double")
         #expect(ExtraRow.title("sleep") == "Sleep")
+        #expect(ExtraRow.systemImage("stress") == "waveform.path.ecg")
+        #expect(ExtraRow.title("stress") == "Stress")
+        // The heart extras of older entries still show as they were.
         #expect(ExtraRow.systemImage("heart") == "heart")
         #expect(ExtraRow.title("heart") == "Heart")
         #expect(ExtraRow.systemImage("steps") == "figure.walk")
@@ -40,5 +44,25 @@ struct YourDayCardTests {
 
         let inside = "I read \"3 workouts this week. How was today's run?\" and smiled"
         #expect(YourDayCard.shownPrompts(prompts, text: inside).map(\.element) == prompts)
+    }
+
+    /// VoiceOver reads the stress tile's label ("Stress: Elevated, an estimate"), then its reason as the value, and
+    /// "Added" when the sheet added the estimate. A tile without a level has no reason.
+    @Test func stressTileValueIsItsReason() {
+        let level = StressEstimate.level(
+            .elevated,
+            factors: [
+                StressFactor(kind: .hrv, value: 47.5, usual: 50, z: 0.34, text: "HRV as usual"),
+                StressFactor(kind: .resting, value: 66, usual: 60, z: 2.02, text: "resting heart rate +6 bpm"),
+            ],
+            baselineFrom: "2026-11-19", baselineTo: "2026-12-18")
+        let tile = DayItems.items(DayFacts(day: "2026-12-19", stress: level), locale: .current, timeZone: .current)[0]
+        #expect(tile.accessibilityText == "Stress: Elevated, an estimate")
+        #expect(YourDayCard.stressValue(tile, isAdded: false) == "resting heart rate +6 bpm")
+        #expect(YourDayCard.stressValue(tile, isAdded: true) == "resting heart rate +6 bpm, Added")
+
+        let none = DayItems.items(
+            DayFacts(day: "2026-12-19", stress: .noHRVForDay), locale: .current, timeZone: .current)[0]
+        #expect(YourDayCard.stressValue(none, isAdded: false) == "")
     }
 }

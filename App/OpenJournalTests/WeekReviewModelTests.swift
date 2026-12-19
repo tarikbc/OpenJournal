@@ -126,6 +126,11 @@ struct WeekReviewModelTests {
             calls.withLock { $0.other += 1 }
             return nil
         }
+
+        func samples(_ metric: SampleMetric, in interval: DateInterval) async throws -> [(date: Date, value: Double)] {
+            calls.withLock { $0.other += 1 }
+            return []
+        }
     }
 
     /// A wall clock that a test can move (`AppModel.currentDate`).

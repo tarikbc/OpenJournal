@@ -10,7 +10,7 @@ enum YourDayNote: Sendable, Equatable {
     case noHealthData
 }
 
-/// The editor's "Your day" card for one journal day: its tiles (sleep, heart, mood, movement, workouts, events), the
+/// The editor's "Your day" card for one journal day: its tiles (sleep, stress, mood, movement, workouts, events), the
 /// places of its photos, and the prompts they suggest.
 ///
 /// It asks nothing until the user taps "Show my day" or turns the card on in Settings: then the first load asks Health
@@ -19,10 +19,10 @@ enum YourDayNote: Sendable, Equatable {
 /// for it (nothing is asked twice). A day change and `clear()` drop a load that still runs: its parts never show. A
 /// cancelled load stops: it asks and shows nothing more.
 ///
-/// What it reads lives in memory only: nothing is logged, stored, sent or written to UserDefaults (only the two flags
-/// `AppConfig.yourDay` and `AppConfig.yourDayExpanded`). The card never changes the draft: the editor adds only what
-/// the user taps. The app keeps the last card it made: the editor's closing and the lock call `clear()`, also while a
-/// view still holds it.
+/// What it reads lives in memory only, the stress estimate made from it too: nothing is logged, stored, sent or written
+/// to UserDefaults (only the two flags `AppConfig.yourDay` and `AppConfig.yourDayExpanded`). The card never changes the
+/// draft: the editor adds only what the user taps. The app keeps the last card it made: the editor's closing and the
+/// lock call `clear()`, also while a view still holds it.
 @MainActor @Observable
 final class YourDayModel: Identifiable {
     enum Phase: Equatable {
@@ -45,6 +45,9 @@ final class YourDayModel: Identifiable {
     private(set) var places: [PhotoPlace] = []
     private(set) var prompts: [String] = []
     private(set) var notes: [YourDayNote] = []
+    /// The day's stress estimate (`HealthDay.stress`), for the stress tile's sheet and the live mood suggestion's
+    /// context. In memory only; a day change and the lock clear it.
+    private(set) var stress: StressEstimate?
     /// The card is open. Remembered for every entry (`AppConfig.yourDayExpanded`). Collapsed, it reads nothing.
     var isExpanded: Bool {
         didSet { config.yourDayExpanded = isExpanded }
@@ -193,15 +196,31 @@ final class YourDayModel: Identifiable {
     /// The tiles, prompts and notes from what the load read so far.
     private func publish() {
         let facts = DayFacts(
-            day: day, sleep: healthDay?.sleep, heart: healthDay?.heart, mood: healthDay?.mood,
+            day: day, sleep: healthDay?.sleep, stress: healthDay?.stress, mood: healthDay?.mood,
             movement: healthDay?.movement, workouts: healthDay?.workouts ?? [],
             weekWorkouts: healthDay?.weekWorkouts ?? 0, events: events)
         items = DayItems.items(facts, locale: locale, timeZone: timeZone)
+        stress = healthDay?.stress
         prompts = DayPrompts.prompts(facts, placeCount: places.count, isToday: day == today)
         var notes: [YourDayNote] = []
         if calendarOff { notes.append(.calendarOff) }
         if healthDay?.isEmpty == true { notes.append(.noHealthData) }
         self.notes = notes
+    }
+
+    // MARK: Stress
+
+    /// The day's stress level, when the estimate has one: the live mood suggestion's context (`AppModel`).
+    var stressLevel: StressLevel? {
+        guard case .level(let level, _, _, _)? = stress else { return nil }
+        return level
+    }
+
+    /// What the stress tile's sheet shows: the estimate and its tile. Nil without a stress tile (no estimate, no HRV at
+    /// all, or the card was cleared).
+    var stressDetail: StressDetail? {
+        guard let stress, let item = items.first(where: { $0.kind == .stress }) else { return nil }
+        return StressDetail(estimate: stress, item: item)
     }
 
     // MARK: Day and lock
@@ -233,6 +252,7 @@ final class YourDayModel: Identifiable {
         events = []
         calendarOff = false
         items = []
+        stress = nil
         places = []
         prompts = []
         notes = []

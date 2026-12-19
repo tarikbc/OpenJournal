@@ -95,6 +95,11 @@ struct YourDayModelTests {
             counts.withLock { $0.reads += 1 }
             return try await inner.stateOfMind(in: interval)
         }
+
+        func samples(_ metric: SampleMetric, in interval: DateInterval) async throws -> [(date: Date, value: Double)] {
+            counts.withLock { $0.reads += 1 }
+            return try await inner.samples(metric, in: interval)
+        }
     }
 
     /// The steps of each journal day and nothing else. The steps of `heldDay` (of every day when nil) wait until
@@ -152,6 +157,10 @@ struct YourDayModelTests {
         func workouts(in interval: DateInterval) async throws -> [WorkoutFact] { [] }
 
         func stateOfMind(in interval: DateInterval) async throws -> MoodCheckIn? { nil }
+
+        func samples(_ metric: SampleMetric, in interval: DateInterval) async throws -> [(date: Date, value: Double)] {
+            []
+        }
     }
 
     /// `access` until the request, `afterRequest` after it. Counts the calls and records every window read.
@@ -311,16 +320,16 @@ struct YourDayModelTests {
         #expect(suite.config().yourDay == .on)
         #expect(health.calls.requestAccess == 1)
         #expect(calendar.calls.requestAccess == 1)
-        // The demo Health's mood ("Calm · Work") shows after heart.
+        // The demo Health's stress estimate shows where the heart tile was, and its mood ("Calm · Work") after it.
         #expect(
             model.items.map(\.id)
-                == ["sleep", "heart", "mood", "steps", "workout-demo-run", "event-lunch", "event-dentist"])
+                == ["sleep", "stress", "mood", "steps", "workout-demo-run", "event-lunch", "event-dentist"])
         #expect(model.items.first { $0.id == "mood" }?.extra == Extra(kind: "mood", text: "Calm · Work"))
         #expect(model.places == Self.parks)
         #expect(
             model.prompts == [
                 "You slept 6 h 5 min, less than usual. How did the day feel?",
-                "Your HRV was lower than usual. That may mean stress. How did you feel?",
+                "Your stress looks elevated today. What weighed on you?",
                 "3 workouts this week. How was today's run?",
             ])
         #expect(model.notes.isEmpty)
@@ -357,8 +366,8 @@ struct YourDayModelTests {
         #expect(!next.isExpanded)
     }
 
-    /// A denied calendar shows one note and reads no events; Health with no data for the day shows one note; no
-    /// Health on this iPhone shows none.
+    /// A denied calendar shows one note and reads no events; Health with no data for the day shows one note (and no
+    /// stress tile: no HRV at all); no Health on this iPhone shows none.
     @Test func notesForDeniedCalendarAndNoHealth() async {
         let suite = Suite()
         defer { suite.cleanUp() }
@@ -383,6 +392,7 @@ struct YourDayModelTests {
         await iPad.load()
         #expect(iPad.notes.isEmpty)
         #expect(unavailable.askedDays.isEmpty)
+        #expect(iPad.items.isEmpty)
     }
 
     /// The events are those of the journal day: 05:00 to 05:00 the next morning.
@@ -559,6 +569,30 @@ struct YourDayModelTests {
         #expect(reading.notes == [.noHealthData])
         #expect(reading.places == Self.parks)
         #expect(reading.phase == .ready)
+    }
+
+    /// The demo Health has 30 days of HRV, resting heart rate, sleep, wrist temperature and breathing rate: the demo
+    /// day's estimate is "Elevated", with all five reasons, and the card shows it in the stress tile.
+    @Test func demoDayIsElevated() async throws {
+        let read = await HealthDayLoader.load(day: Self.day, reader: DemoHealth(), timeZone: .current)
+        guard case .level(let level, let factors, _, _)? = read.stress else {
+            Issue.record("no level: \(String(describing: read.stress))")
+            return
+        }
+        #expect(level == .elevated)
+        #expect(factors.map(\.kind) == [.hrv, .resting, .sleep, .wristTemperature, .breathing])
+
+        let suite = Suite()
+        defer { suite.cleanUp() }
+        let model = Self.make(suite.config(.on), health: DemoHealth(), calendar: nil, places: nil, timeZone: .current)
+        await model.load()
+        let item = try #require(model.items.first { $0.id == "stress" })
+        #expect(item.title == "Stress: Elevated")
+        #expect(item.detail == "HRV 12% below your normal")
+        #expect(
+            item.extra
+                == Extra(kind: "stress", text: "Elevated · HRV \u{2212}12% · resting HR +3 bpm · sleep 6 h 5 min"))
+        #expect(item.accessibilityText == "Stress: Elevated, an estimate")
     }
 
     /// The card's choice changes with "Not now" and "Show my day" (the view observes it), and stays in step with the

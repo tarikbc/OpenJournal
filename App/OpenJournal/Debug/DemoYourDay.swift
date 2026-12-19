@@ -44,9 +44,11 @@ private final class DemoMoodWrites: Sendable {
     func save(_ checkIn: MoodCheckIn, at date: Date) { state.withLock { $0.saved.append((checkIn, date)) } }
 }
 
-/// Health: a short night against 30 nights of 7 h 30 min, lower HRV, a "Calm · Work" mood, steps and one run. The
-/// asked day is the last day of each read (the loader reads the 30 days before it with it). `-uitest-no-health` makes
-/// it hold no data at all. As a mood writer it allows writing once asked, and records each write in memory.
+/// Health: a short night against 30 nights of 7 h 30 min, lower HRV, a higher resting heart rate, a warmer wrist and
+/// faster breathing than on the 30 days before (the stress estimate is "Elevated"), a "Calm · Work" mood, steps and
+/// one run. The asked day is the last day of each read (the loader reads the 30 days before it with it).
+/// `-uitest-no-health` makes it hold no data at all. As a mood writer it allows writing once asked, and records each
+/// write in memory.
 struct DemoHealth: HealthReading {
     private let asked = DemoAsked()
     private let writes = DemoMoodWrites()
@@ -99,15 +101,33 @@ struct DemoHealth: HealthReading {
         else { return [:] }
         var averages: [String: Double] = [:]
         for index in 0..<days {
-            let isLast = index == days - 1
-            let value: Double =
-                switch metric {
-                case .hrv: isLast ? 38 : 52
-                case .resting: isLast ? 57 : 56
-                }
-            averages[first.adding(days: index).text] = value
+            // Resting heart rate: 54, 56 and 58 bpm in turn (usually 56), 59 on the day.
+            averages[first.adding(days: index).text] = index == days - 1 ? 59 : [54, 56, 58][index % 3]
         }
         return averages
+    }
+
+    /// One sample at 03:00 of each morning, during that night's sleep. The interval ends at 05:00 after the asked day.
+    func samples(_ metric: SampleMetric, in interval: DateInterval) async throws -> [(date: Date, value: Double)] {
+        if Self.isEmpty { return [] }
+        var samples: [(date: Date, value: Double)] = []
+        for back in 0...31 {
+            let date = DemoClock.time(3, 0, on: interval.end, days: -1 - back)
+            guard date >= interval.start, date < interval.end else { continue }
+            samples.append((date: date, value: Self.sample(metric, daysBefore: back)))
+        }
+        return samples.sorted { $0.date < $1.date }
+    }
+
+    /// The asked day (0 days before): HRV 46 ms, wrist temperature 35.3 °C, breathing 15.4 per minute. The days before
+    /// take three values in turn, around a usual 52 ms, 35.2 °C and 15 per minute.
+    private static func sample(_ metric: SampleMetric, daysBefore: Int) -> Double {
+        let turn = daysBefore % 3
+        return switch metric {
+        case .hrv: daysBefore == 0 ? 46 : [48, 52, 56][turn]
+        case .wristTemperature: daysBefore == 0 ? 35.3 : [35.1, 35.2, 35.3][turn]
+        case .breathing: daysBefore == 0 ? 15.4 : [14.6, 15.0, 15.4][turn]
+        }
     }
 
     func total(_ metric: MovementMetric, in interval: DateInterval) async throws -> Double? {

@@ -59,10 +59,15 @@ copy of every photo inside the journal. OpenJournal does neither.
 - Templates for new entries, edited in Settings, kept encrypted on this iPhone only
 - Add photos and videos from Immich or from the iPhone, drag them into order, and add places
 - Each entry belongs to a journal day: until 5 a.m., a new entry still counts for the evening before
-- A **Your day** card in the editor shows the entry's day: sleep, heart, mood, movement and workouts
-  (with their distance) from Apple Health, the day's calendar events, and the places of the day's
-  photos, with up to three questions to start from. Tap an item to add it to the entry, or a question
-  to put it in the text. Nothing is added by itself, and Settings can turn the card off
+- A **Your day** card in the editor shows the entry's day: sleep, a stress estimate, mood, movement
+  and workouts (with their distance) from Apple Health, the day's calendar events, and the places of
+  the day's photos, with up to three questions to start from. Tap an item to add it to the entry, or
+  a question to put it in the text. Nothing is added by itself, and Settings can turn the card off
+- The **stress estimate** compares the day's heart rate variability, resting heart rate, sleep,
+  wrist temperature and breathing rate from an Apple Watch with your own usual values from the 30
+  days before, as Low, Normal, Elevated or High. Tap its tile to see the reasons; "Add to entry"
+  adds it. It needs 14 days of HRV first, and it is an estimate for your journal, not a medical
+  value
 - A **mood check-in** from the editor's toolbar, as in the Health app: how the day felt, the words
   for the feeling, and what had the biggest impact. It goes into the entry (Stats counts it), and to
   Apple Health as State of Mind only if you turn on "Save moods to Apple Health" in Settings
@@ -325,24 +330,27 @@ Its [README](Tools/openjournal-migrate/README.md) has the full procedure and its
   picture, and the map tiles of the maps on screen. These include the maps around the places where
   your photos were taken. Apple says that Maps does not link these requests to your Apple Account.
 - **Your day:** the editor's card reads Apple Health (sleep, heart rate variability, resting heart
-  rate, steps, exercise minutes, workouts, distance, time in daylight and State of Mind) and your
-  calendars. It asks for access only from the card, after you tap "Show my day" or turn the card on
-  in Settings, and it never writes to Health or the calendars. On Sundays the calendar's Week in
-  review also reads the week's sleep and workouts, only while the card is on, and never asks for
-  access. What it reads stays on the iPhone, in memory only: it is not sent, stored or logged. Only
-  what you tap goes into an entry, which is end-to-end encrypted like every entry.
+  rate, wrist temperature during sleep, breathing rate, steps, exercise minutes, workouts, distance,
+  time in daylight and State of Mind) and your calendars. It asks for access only from the card,
+  after you tap "Show my day" or turn the card on in Settings, and it never writes to Health or the
+  calendars. On Sundays the calendar's Week in review also reads the week's sleep and workouts, only
+  while the card is on, and never asks for access. What it reads stays on the iPhone, in memory
+  only, and so does the stress estimate made from it: they are not sent, stored or logged, and the
+  lock clears them. Only what you tap goes into an entry, which is end-to-end encrypted like every
+  entry.
 - **Mood check-in:** a mood you check in goes into the entry, encrypted. It goes to Apple Health as
   State of Mind only when "Save moods to Apple Health" is on in Settings › Your day (off by default;
   turning it on asks Health first), and only when you finish the entry with Done (or Keep changes
   after Cancel): Discard never writes. Words that are not Apple's stay in the entry only. Moods are
   not stored anywhere else or logged.
 - **Mood suggestions:** entry text is read only by Apple's on-device model on this iPhone; nothing
-  is sent anywhere to suggest a mood. "Suggest moods" saves the sure suggestions into their entries
-  without a tap, and lists the others for you to check. A suggestion that is saved goes into the
-  entry, encrypted like the rest. Moods saved by "Suggest moods" or by "Add" after Done are never
-  written to Apple Health. A suggestion that you save in the mood sheet is your own check-in, as
-  above. While the "Suggest moods" page shows a run, the screen stays on. Suggestions that are not
-  saved are not stored or logged, and the lock clears them.
+  is sent anywhere to suggest a mood. While you write, the model also reads the day's stress level
+  from the Your day card, when it has one; "Suggest moods" does not. "Suggest moods" saves the sure
+  suggestions into their entries without a tap, and lists the others for you to check. A suggestion
+  that is saved goes into the entry, encrypted like the rest. Moods saved by "Suggest moods" or by
+  "Add" after Done are never written to Apple Health. A suggestion that you save in the mood sheet
+  is your own check-in, as above. While the "Suggest moods" page shows a run, the screen stays on.
+  Suggestions that are not saved are not stored or logged, and the lock clears them.
 - **Dictation:** the microphone is on only while you dictate in the editor, and the permission is
   asked at the first tap on the microphone button. Speech is turned into text on the iPhone. The
   audio is not saved, sent or logged, and only the finished text goes into the entry, encrypted like

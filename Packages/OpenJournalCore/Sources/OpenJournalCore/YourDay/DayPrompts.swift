@@ -1,13 +1,13 @@
 import Foundation
 
-/// Writing prompts the day's facts suggest. They never say more than the facts: the word "stress" appears in one
-/// prompt only.
+/// Writing prompts the day's facts suggest. They never say more than the facts: the stress prompts say "looks" or
+/// "looked", because the level is an estimate.
 public enum DayPrompts {
     public static let maxPrompts = 3
 
-    /// At most `maxPrompts`, in this order: sleep, HRV or resting heart rate, the day's last workout, many places, the
-    /// first event that is not all-day (else the first all-day event). An event without a title gets no prompt. With
-    /// none of them, one general prompt.
+    /// At most `maxPrompts`, in this order: sleep, the stress level (elevated or high, or low; none for normal), the
+    /// day's last workout, many places, the first event that is not all-day (else the first all-day event). An event
+    /// without a title gets no prompt. With none of them, one general prompt.
     public static func prompts(_ facts: DayFacts, placeCount: Int, isToday: Bool) -> [String] {
         var result: [String] = []
         if let sleep = facts.sleep, let trend = sleep.trend, let asleep = DayText.duration(sleep.night.asleep) {
@@ -16,11 +16,18 @@ public enum DayPrompts {
                     ? "You slept \(asleep), less than usual. How did the day feel?"
                     : "You slept \(asleep), more than usual. Did you feel rested?")
         }
-        if let heart = facts.heart {
-            if heart.hrvTrend == .lower {
-                result.append("Your HRV was lower than usual. That may mean stress. How did you feel?")
-            } else if heart.restingTrend == .higher {
-                result.append("Your resting heart rate was higher than usual. How was your energy?")
+        if case .level(let level, _, _, _)? = facts.stress {
+            switch level {
+            case .elevated, .high:
+                result.append(
+                    isToday
+                        ? "Your stress looks elevated today. What weighed on you?"
+                        : "Your stress looked elevated that day. What weighed on you?")
+            case .low:
+                result.append(
+                    isToday ? "Your stress looks low today. What helped?" : "Your stress looked low that day. What helped?")
+            case .normal:
+                break
             }
         }
         if let workout = facts.workouts.max(by: { $0.start < $1.start }) {

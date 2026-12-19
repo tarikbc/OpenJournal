@@ -36,6 +36,9 @@ struct EditorServices {
     /// The mood sheet showed the model's mood for the entry with this id: Done offers no line for it
     /// (`AppModel.markMoodOffered`).
     var moodOffered: (@MainActor (UUID) -> Void)?
+    /// The open editor's "Your day" card's stress level for a journal day ("yyyy-MM-dd"), nil when it has none for that
+    /// day (`AppModel.cardStressLevel`): the mood sheet's suggestion reads it as context.
+    var stressLevel: (@MainActor (String) -> StressLevel?)?
 
     /// Done: stops the voice panel and waits for its last phrase (also a stop that already runs), then saves the draft
     /// (`EditorDraft.finish`: a second Done meanwhile is ignored). Once it is saved, the app may offer a mood for it
@@ -53,14 +56,16 @@ struct EditorServices {
 
     /// The mood sheet for the editor's Mood button: the entry's mood. For an entry with no mood and enough text
     /// (`EditorDraft.moodSuggestionText`), while Apple Intelligence can run, a new check-in that asks the model and
-    /// picks its mood; a model error gives no answer, and its text is never shown or kept. Once the sheet showed the
-    /// model's mood, the entry counts as offered (`moodOffered`), also when the user cancels the sheet. Otherwise an
-    /// empty new check-in.
+    /// picks its mood; a model error gives no answer, and its text is never shown or kept. When the card has a stress
+    /// level for the entry's day (`stressLevel`), the model reads it after the text, as one context line
+    /// (`MoodSuggestionText.withStressContext`). Once the sheet showed the model's mood, the entry counts as offered
+    /// (`moodOffered`), also when the user cancels the sheet. Otherwise an empty new check-in.
     func moodSheet(for draft: EditorDraft) -> MoodSheetModel {
         let mood = draft.mood
-        guard mood == nil, let inferrer = moodInferrer, let text = draft.moodSuggestionText,
+        guard mood == nil, let inferrer = moodInferrer, let entryText = draft.moodSuggestionText,
             inferrer.availability() == .available
         else { return MoodSheetModel(current: mood) }
+        let text = MoodSuggestionText.withStressContext(entryText, level: stressLevel?(draft.journalDay))
         let id = draft.entryID
         let moodOffered = moodOffered
         return MoodSheetModel(
@@ -119,6 +124,8 @@ struct EditorView: View {
     /// closes (`AppModel.editorClosed`) and at the lock.
     @State private var yourDay: YourDayModel?
     @State private var madeYourDay = false
+    /// The card's stress tile opened its sheet (`StressDetailSheet`). The sheet reads the card's model, never a copy.
+    @State private var showsStress = false
     /// The voice panel, made at the first tap on the microphone button (the permissions are asked then). The app keeps
     /// only a weak link to stop it at the lock and when the sheet closes.
     @State private var voice: VoicePanelModel?
@@ -167,7 +174,8 @@ struct EditorView: View {
                             editor.focus()
                         },
                         onBullet: { bullet in draft.insertBullet(bullet) },
-                        onHide: { self.yourDay = nil }
+                        onHide: { self.yourDay = nil },
+                        onStress: { showsStress = true }
                     )
                     .padding(.horizontal, 20)
                     .padding(.top, 12)
@@ -207,6 +215,11 @@ struct EditorView: View {
             }
             .sheet(item: $moodSheet) { model in
                 MoodSheet(model: model, onSave: { draft.setMood($0) }, onRemove: { draft.removeMood() })
+            }
+            .sheet(isPresented: $showsStress) {
+                if let yourDay {
+                    StressDetailSheet(model: yourDay, draft: draft)
+                }
             }
             .fullScreenCover(item: $viewer) { target in
                 MediaViewer(media: target.media, selection: target.index)
@@ -743,9 +756,10 @@ struct EditorView: View {
         await yourDay.load()
     }
 
-    /// Today's photos, the place picker, the mood sheet or the full-screen viewer is open over the editor.
+    /// Today's photos, the place picker, the mood sheet, the stress sheet or the full-screen viewer is open over the
+    /// editor.
     private var isCovered: Bool {
-        todayPhotos != nil || placePicker != nil || moodSheet != nil || viewer != nil
+        todayPhotos != nil || placePicker != nil || moodSheet != nil || showsStress || viewer != nil
     }
 
     /// Dictation stops before "Discard changes?" shows (`EditorServices.cancel`).
