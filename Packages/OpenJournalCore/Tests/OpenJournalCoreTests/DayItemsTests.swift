@@ -60,7 +60,7 @@ import Testing
         #expect(item.id == "sleep")
         #expect(item.kind == .sleep)
         #expect(item.title == "7 h 15 min")
-        #expect(item.detail == "Sleep · less than usual")
+        #expect(item.detail == "23:40–07:05 · less than usual")
         #expect(
             item.extra.text
                 == "7 h 15 min asleep, less than usual · 23:40–07:05 · Deep 1 h 2 min · REM 1 h 40 min · Core 4 h 33 min")
@@ -74,11 +74,11 @@ import Testing
         plain.night.rem = 20
         plain.night.core = nil
         let other = try #require(items(DayFacts(day: "2026-12-19", sleep: plain)).first)
-        #expect(other.detail == "Sleep")
+        #expect(other.detail == "23:40–07:05")
         #expect(other.extra.text == "7 h 15 min asleep · 23:40–07:05")
         plain.trend = .higher
         let higher = try #require(items(DayFacts(day: "2026-12-19", sleep: plain)).first)
-        #expect(higher.detail == "Sleep · more than usual")
+        #expect(higher.detail == "23:40–07:05 · more than usual")
     }
 
     @Test func heartAndStepsItems() throws {
@@ -135,13 +135,13 @@ import Testing
         #expect(result.map(\.id) == ["workout-w1", "workout-w2", "event-e2", "event-e1"])
         let r = result[0]
         #expect(r.title == "Running")
-        #expect(r.detail == "5.2 km · 31 min")
+        #expect(r.detail == "07:00 · 5.2 km · 31 min")
         #expect(r.extra == Extra(kind: "workout", text: "Running · 5.2 km · 31 min"))
         #expect(r.bullet == "Running 5.2 km")
         #expect(r.accessibilityText == "Workout: Running · 5.2 km · 31 min")
         let y = result[1]
         #expect(y.bullet == "Yoga 45 min")
-        #expect(y.detail == "45 min")
+        #expect(y.detail == "18:00 · 45 min")
         #expect(y.extra.text == "Yoga · 45 min")
         let h = result[2]
         #expect(h.detail == "All day")

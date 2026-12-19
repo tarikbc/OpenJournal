@@ -10,7 +10,7 @@ struct EditorDraftExtrasTests {
     static let evening = Date(timeIntervalSince1970: 1_797_714_000)
 
     static let sleepItem = DayItem(
-        id: "sleep", kind: .sleep, title: "6 h 5 min", detail: "Sleep · less than usual",
+        id: "sleep", kind: .sleep, title: "6 h 5 min", detail: "23:55–06:20 · less than usual",
         extra: Extra(kind: "sleep", text: "6 h 5 min asleep, less than usual · 23:55–06:20"), bullet: nil,
         accessibilityText: "Sleep: 6 h 5 min asleep, less than usual, 23:55 to 06:20")
 

@@ -40,7 +40,7 @@ public enum DayItems {
         if let heart = facts.heart, let item = heartItem(heart) { result.append(item) }
         if let movement = facts.movement, let item = stepsItem(movement, locale: locale) { result.append(item) }
         for workout in facts.workouts.sorted(by: { $0.start < $1.start }) {
-            result.append(workoutItem(workout, locale: locale))
+            result.append(workoutItem(workout, locale: locale, timeZone: timeZone))
         }
         let events = facts.events.enumerated().sorted { a, b in
             if a.element.isAllDay != b.element.isAllDay { return a.element.isAllDay }
@@ -73,18 +73,20 @@ public enum DayItems {
 
     // MARK: Items
 
+    /// The tile's detail is the bedtime and the wake time, then the trend word ("23:55–06:20 · less than usual").
     private static func sleepItem(_ fact: SleepFact, locale: Locale, timeZone: TimeZone) -> DayItem? {
         guard let asleep = DayText.duration(fact.night.asleep) else { return nil }
         let bedtime = DayText.time(fact.night.bedtime, locale: locale, timeZone: timeZone)
         let wake = DayText.time(fact.night.wake, locale: locale, timeZone: timeZone)
         let word = fact.trend.map { $0 == .lower ? "less than usual" : "more than usual" }
         let lead = "\(asleep) asleep" + (word.map { ", \($0)" } ?? "")
-        var parts = [lead, "\(bedtime)–\(wake)"]
+        let times = "\(bedtime)–\(wake)"
+        var parts = [lead, times]
         for (label, total) in [("Deep", fact.night.deep), ("REM", fact.night.rem), ("Core", fact.night.core)] {
             if let total, total >= 60, let text = DayText.duration(total) { parts.append("\(label) \(text)") }
         }
         return DayItem(
-            id: "sleep", kind: .sleep, title: asleep, detail: word.map { "Sleep · \($0)" } ?? "Sleep",
+            id: "sleep", kind: .sleep, title: asleep, detail: times + (word.map { " · \($0)" } ?? ""),
             extra: Extra(kind: "sleep", text: parts.joined(separator: " · ")), bullet: nil,
             accessibilityText: "Sleep: \(lead), \(bedtime) to \(wake)")
     }
@@ -139,13 +141,16 @@ public enum DayItems {
             extra: Extra(kind: "steps", text: text), bullet: nil, accessibilityText: "Movement: \(text)")
     }
 
-    private static func workoutItem(_ workout: WorkoutFact, locale: Locale) -> DayItem {
+    /// The tile's detail is the start, the distance and the duration ("07:10 · 5.2 km · 31 min"); the extra and the
+    /// bullet leave out the start.
+    private static func workoutItem(_ workout: WorkoutFact, locale: Locale, timeZone: TimeZone) -> DayItem {
+        let start = DayText.time(workout.start, locale: locale, timeZone: timeZone)
         let distance = workout.distance.flatMap { DayText.distance($0, locale: locale) }
         let duration = DayText.duration(workout.duration)
         let text = ([workout.name, distance, duration] as [String?]).compactMap { $0 }.joined(separator: " · ")
         return DayItem(
             id: "workout-\(workout.id)", kind: .workout, title: workout.name,
-            detail: ([distance, duration] as [String?]).compactMap { $0 }.joined(separator: " · "),
+            detail: ([start, distance, duration] as [String?]).compactMap { $0 }.joined(separator: " · "),
             extra: Extra(kind: "workout", text: text),
             bullet: ([workout.name, distance ?? duration] as [String?]).compactMap { $0 }.joined(separator: " "),
             accessibilityText: "Workout: \(text)")
