@@ -3,6 +3,7 @@ import Security
 import SwiftUI
 import Testing
 import UIKit
+import UserNotifications
 import OpenJournalCore
 @testable import OpenJournal
 
@@ -392,6 +393,14 @@ struct AppModelTests {
         #expect(model.openEditorDay == "2026-12-17")
         model.editorClosed(editor)
         #expect(model.openEditorDay == nil)
+
+        // The request as the notification center gives it: its id and the day in its userInfo.
+        let content = UNMutableNotificationContent()
+        content.userInfo = [NotificationRouter.dayKey: "2026-12-17"]
+        let request = UNNotificationRequest(
+            identifier: ReminderPlan.id(for: "2026-12-17"), content: content, trigger: nil)
+        #expect(NotificationRouter.presentation(for: request, editorDay: "2026-12-17") == [.list])
+        #expect(NotificationRouter.presentation(for: request, editorDay: nil) == [.banner, .list])
 
         let daily = ReminderPlan.id(for: "2026-12-17")
         #expect(NotificationRouter.presentation(id: daily, day: "2026-12-17", editorDay: nil) == [.banner, .list])

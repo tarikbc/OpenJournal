@@ -112,12 +112,19 @@ final class NotificationRouter: NSObject, UNUserNotificationCenterDelegate {
         return [.banner, .list]
     }
 
+    /// `presentation(id:day:editorDay:)` for a request as the notification center gives it.
+    nonisolated static func presentation(
+        for request: UNNotificationRequest, editorDay: String?
+    ) -> UNNotificationPresentationOptions {
+        presentation(
+            id: request.identifier, day: request.content.userInfo[dayKey] as? String, editorDay: editorDay)
+    }
+
     nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter, willPresent notification: UNNotification
     ) async -> UNNotificationPresentationOptions {
-        let id = notification.request.identifier
-        let day = notification.request.content.userInfo[Self.dayKey] as? String
+        let request = notification.request
         let editorDay = await model?.openEditorDay
-        return Self.presentation(id: id, day: day, editorDay: editorDay)
+        return Self.presentation(for: request, editorDay: editorDay)
     }
 }

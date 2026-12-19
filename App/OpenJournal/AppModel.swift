@@ -602,7 +602,6 @@ final class AppModel {
         return draft
     }
 
-    /// Registers `draft` as the open editor. One editor is open at a time.
     /// The journal day of the open editor, while the journal is open; nil otherwise. The bedtime reminder shows no
     /// banner for that day (`NotificationRouter.presentation`).
     var openEditorDay: String? {
@@ -610,6 +609,7 @@ final class AppModel {
         return openDraft?.journalDay
     }
 
+    /// Registers `draft` as the open editor. One editor is open at a time.
     func editorOpened(_ draft: any OpenEditorDraft) {
         openDraft = draft
     }
