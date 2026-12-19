@@ -12,7 +12,9 @@ private let liveKey = ProcessInfo.processInfo.environment["IMMICH_API_KEY"]
 
     @Test func liveRoundTrip() async throws {
         let c = client()
-        #expect(try await c.serverVersion().hasPrefix("3."))
+        // Immich 3 or 4: the API OpenJournal uses is the same in both.
+        let major = try await c.serverVersion().split(separator: ".").first.flatMap { Int($0) }
+        #expect(major.map { (3...4).contains($0) } == true)
 
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")

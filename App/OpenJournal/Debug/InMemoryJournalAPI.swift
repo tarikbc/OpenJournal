@@ -120,12 +120,15 @@ extension AppModel {
             cacheFile: FileManager.default.temporaryDirectory
                 .appendingPathComponent("oj-uitest-checksums-\(UUID().uuidString).json"))
         // Reminders: in-memory notifications (no system prompt; "-uitest-notifications-off" = denied) and a marker in
-        // a temporary folder.
+        // a temporary folder. "-uitest-widget-marker": the real marker in the App Group instead, so the widgets show
+        // the demo journal's days and streak (for screenshots).
         let notifications = DemoNotifications(
             status: arguments.contains("-uitest-notifications-off") ? .denied : .authorized)
-        let marker = HabitMarker(
-            directory: FileManager.default.temporaryDirectory
-                .appendingPathComponent("oj-uitest-reminders-\(UUID().uuidString)", isDirectory: true))
+        let marker = arguments.contains("-uitest-widget-marker")
+            ? HabitMarker.app()
+            : HabitMarker(
+                directory: FileManager.default.temporaryDirectory
+                    .appendingPathComponent("oj-uitest-reminders-\(UUID().uuidString)", isDirectory: true))
         // Settings' Immich check and the Immich key check go to the demo Immich too.
         let immichSession = DemoImmich.session()
         // Settings › Export as Markdown: "-uitest-export-hold" waits 5 seconds before the zip (to see "Preparing

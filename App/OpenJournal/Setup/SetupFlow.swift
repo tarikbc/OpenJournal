@@ -41,7 +41,7 @@ final class SetupFlow {
     }
 
     static let vaultMessage = "Could not save the key on this iPhone. Turn on a passcode and Face ID."
-    nonisolated static let immichVersionMessage = "This Immich version is not supported. OpenJournal needs Immich 3."
+    nonisolated static let immichVersionMessage = "This Immich version is not supported. OpenJournal needs Immich 3 or 4."
     nonisolated static let immichRefusedMessage = "Immich refused the key. Check that it has asset.read and asset.view."
     nonisolated static let immichUnreachableMessage = "Could not reach Immich."
     nonisolated static let serverMessage = "Could not reach the server."
@@ -213,11 +213,11 @@ final class SetupFlow {
         step = .choose(hasKeyring: hasKeyring)
     }
 
-    /// Checks an Immich key before it is stored (setup, and Settings › Change Immich key): Immich 3, then a real asset
-    /// search with the key. Both calls only read. Nil when the key works, else the message to show.
+    /// Checks an Immich key before it is stored (setup, and Settings › Change Immich key): Immich 3 or 4, then a real
+    /// asset search with the key. Both calls only read. Nil when the key works, else the message to show.
     nonisolated static func immichKeyProblem(_ immich: FailoverEndpoint<any ImmichProbe>) async -> String? {
         do {
-            guard try await immich.perform({ try await $0.serverVersion() }).hasPrefix("3.") else {
+            guard isSupportedImmich(try await immich.perform({ try await $0.serverVersion() })) else {
                 return immichVersionMessage
             }
             try await immich.perform { try await $0.checkAccess() }
@@ -227,6 +227,14 @@ final class SetupFlow {
         } catch {
             return immichUnreachableMessage
         }
+    }
+
+    /// The Immich majors whose API OpenJournal uses unchanged: 3 and 4 ("4.0.0"). 2 and below, 5 and up, and a
+    /// version without a number are refused.
+    nonisolated static func isSupportedImmich(_ version: String) -> Bool {
+        guard let major = version.split(separator: ".", omittingEmptySubsequences: false).first.flatMap({ Int($0) })
+        else { return false }
+        return (3...4).contains(major)
     }
 
     // MARK: Journal
