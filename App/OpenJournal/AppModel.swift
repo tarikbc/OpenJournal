@@ -3,6 +3,7 @@ import Observation
 import OpenJournalCore
 import SwiftUI
 import UIKit
+import WidgetKit
 
 /// The app's top-level state: which screen shows, the lock, and the journal repository.
 ///
@@ -124,8 +125,11 @@ final class AppModel {
     private(set) var stats: StatsModel?
     /// The iPhone's local notifications (a fake in tests).
     @ObservationIgnored let notifications: any NotificationScheduling
-    /// The plain day marker that the bedtime check reads. The lock never deletes it.
+    /// The plain day marker that the bedtime check and the widgets read (journal days and the streak, no entry
+    /// content). The lock never deletes it.
     @ObservationIgnored let marker: HabitMarker
+    /// Asks WidgetKit for new widget timelines (`WidgetCenter`; a counter in tests).
+    @ObservationIgnored private let reloadWidgets: @MainActor () -> Void
     /// The latest reschedule of the reminders (`entriesChanged()`). Each one runs after the one before it.
     @ObservationIgnored private(set) var reminderTask: Task<Void, Never>?
     /// A Keychain read threw in `route()` (the iPhone was not unlocked yet after a restart, for example in a background
@@ -179,7 +183,8 @@ final class AppModel {
         currentDate: @escaping () -> Date = Date.init,
         notificationCenter: NotificationCenter = .default,
         notifications: any NotificationScheduling = SystemNotifications(),
-        marker: HabitMarker = HabitMarker(),
+        marker: HabitMarker = .app(),
+        reloadWidgets: @escaping @MainActor () -> Void = { WidgetCenter.shared.reloadAllTimelines() },
         exportDirectory: URL = FileManager.default.temporaryDirectory,
         exportPause: @escaping @Sendable () async throws -> Void = {},
         openPause: (@Sendable () async -> Void)? = nil
@@ -193,6 +198,7 @@ final class AppModel {
         self.currentDate = currentDate
         self.notifications = notifications
         self.marker = marker
+        self.reloadWidgets = reloadWidgets
         self.config = config
         appearance = config.appearance
         self.storeDirectory = storeDirectory
@@ -362,7 +368,7 @@ final class AppModel {
             photoPositions = PhotoPositions(source: media?.endpoint)
             screen = .journal
             observeEntries(of: repository)
-            entriesChanged()
+            entriesChanged(unlocking: true)
             // A waiting day opens only on the journal day it was asked on (a reminder tap from last night does not
             // start an entry on yesterday the next morning).
             if let waiting = pendingDay {
@@ -666,6 +672,14 @@ final class AppModel {
         habitRouteDay = habitRoute == nil ? nil : request
     }
 
+    /// A widget's link (`JournalLink.today`, `openjournal://today`): opens today's journal day like a reminder tap
+    /// (`open(day:)`): its entry, or a new entry; after Face ID while the journal is locked. Any other link opens
+    /// nothing.
+    func open(url: URL) {
+        guard JournalLink.isToday(url) else { return }
+        open(day: journalDay())
+    }
+
     /// A journal day to open, and the journal day it was asked on.
     private struct DayRequest {
         let day: String
@@ -675,14 +689,17 @@ final class AppModel {
     // MARK: Reminders
 
     /// The entries changed (or the reminder settings did): while the journal is open, the day marker gets the journal
-    /// days with an entry, and the daily reminders are scheduled again. It runs after the unlock, after every change of
-    /// `repository.entries` (a save, a delete, a move, a sync), and when `RemindersModel` changes a setting. The marker
-    /// and the notifications get journal days only, never entry content.
-    func entriesChanged() {
+    /// days with an entry and the current streak, and the daily reminders are scheduled again. It runs after the
+    /// unlock, after every change of `repository.entries` (a save, a delete, a move, a sync), and when `RemindersModel`
+    /// changes a setting. The marker and the notifications get journal days and the streak only, never entry content.
+    /// The widgets reload when the marker changed, and at each unlock (`unlocking`).
+    func entriesChanged(unlocking: Bool = false) {
         guard let repository, lock.state == .unlocked else { return }
         let days = Set(repository.entries.map(\.day))
-        let today = journalDay()
-        try? marker.update(daysWithEntries: days, today: today)
+        let today = EntryDay.journalCalendarDay(for: currentDate())
+        let streak = HabitStats(entries: repository.entries, today: today).currentStreak
+        let changed = (try? marker.update(daysWithEntries: days, today: today.text, streak: streak)) ?? false
+        if changed || unlocking { reloadWidgets() }
         let reminded = marker.read().lastNudgedDay.map { Set([$0]) } ?? []
         let settings = config.reminderSettings
         let now = currentDate()

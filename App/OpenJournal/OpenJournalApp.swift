@@ -55,6 +55,8 @@ struct RootView: View {
         // Settings › Appearance, for every screen: the lock screen, setup and every sheet.
         .background(WindowAppearance(appearance: model.appearance).allowsHitTesting(false).accessibilityHidden(true))
         .onChange(of: scenePhase, initial: true) { _, phase in model.scenePhase(phase) }
+        // A widget's link (`openjournal://today`): today's entry or a new one, after Face ID like a reminder tap.
+        .onOpenURL { model.open(url: $0) }
         .onChange(of: model.appearance, initial: true) { _, appearance in
             PrivacyWindow.shared.appearance = appearance
         }

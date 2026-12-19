@@ -32,9 +32,10 @@ enum EntryDay {
         return String(format: "%04d-%02d-%02d", c.year ?? 1970, c.month ?? 1, c.day ?? 1)
     }
 
-    /// The hour a journal day ends. An entry is about a day, not about the moment it is written: an entry started
-    /// before this hour belongs to the day before, because it is the evening entry written after midnight.
-    static let dayEndsAtHour = 5
+    /// The hour a journal day ends (`JournalClock.dayEndsAtHour`, the rule the widgets use too). An entry is about a
+    /// day, not about the moment it is written: an entry started before this hour belongs to the day before, because it
+    /// is the evening entry written after midnight.
+    static let dayEndsAtHour = JournalClock.dayEndsAtHour
 
     /// The day a new entry started at `now` is about (see `dayEndsAtHour`).
     static func journalDay(for now: Date) -> String {
@@ -43,12 +44,7 @@ enum EntryDay {
 
     /// The journal day at `now` on a clock in `timeZone`.
     static func journalDay(for now: Date, timeZone: TimeZone) -> String {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = timeZone
-        let moment = calendar.component(.hour, from: now) < dayEndsAtHour
-            ? calendar.date(byAdding: .day, value: -1, to: now) ?? now : now
-        let c = calendar.dateComponents([.year, .month, .day], from: moment)
-        return String(format: "%04d-%02d-%02d", c.year ?? 1970, c.month ?? 1, c.day ?? 1)
+        JournalClock.journalDay(for: now, timeZone: timeZone).text
     }
 
     /// Whole days from `day` to `today` (positive: `day` is in the past). Nil when either is not a day.
@@ -143,10 +139,7 @@ enum EntryDay {
 
     /// Today's journal day (`journalDay(for:)`) as a calendar day.
     static func journalCalendarDay(for now: Date) -> CalendarDay {
-        guard let day = CalendarDay(journalDay(for: now)) else {
-            preconditionFailure("journalDay(for:) always gives yyyy-MM-dd")
-        }
-        return day
+        JournalClock.journalDay(for: now)
     }
 
     /// The time the entry was written ("18:42"), in its own time zone, when that moment fits its journal day: on that
