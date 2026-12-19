@@ -1205,6 +1205,30 @@ struct AppModelTests {
         #expect(missing.model().screen == .setup)
     }
 
+    /// Before the first unlock, UserDefaults reads as empty too: a process started then (a background launch for the
+    /// bedtime check) read "Lock after" and "Appearance" as their defaults. Once the iPhone was unlocked, they come from
+    /// what is stored.
+    @Test func backgroundLaunchReadsSettingsAgainAfterFirstUnlock() async throws {
+        let rig = try Rig()
+        rig.vault.secretFailure = KeyVaultError.keychain(errSecInteractionNotAllowed)
+        let model = rig.model()
+        #expect(model.lock.lockAfter == 60)
+        #expect(model.appearance == .system)
+
+        // The iPhone was unlocked: the stored settings can be read now.
+        var stored = rig.config
+        stored.lockAfter = 0
+        stored.appearance = .dark
+        rig.vault.secretFailure = nil
+        model.scenePhase(.background)
+        model.scenePhase(.active)
+        #expect(model.lock.lockAfter == 0)
+        #expect(model.appearance == .dark)
+        await model.unlock()
+        #expect(model.screen == .journal)
+        #expect(model.lock.lockAfter == 0)
+    }
+
     @Test func waitingDayExpiresWhenTheJournalDayChanges() async throws {
         let rig = try Rig()
         let wall = WallClock(RemindersTests.at("2026-12-18 23:00"))

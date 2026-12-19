@@ -266,6 +266,10 @@ final class AppModel {
             screen = .locked
             return
         }
+        // The Keychain reads, so the iPhone was unlocked since its restart and UserDefaults reads too: a process that
+        // started before (a background launch) read these as their defaults.
+        lock.lockAfter = Self.clampedLockAfter(config.lockAfter)
+        if appearance != config.appearance { appearance = config.appearance }
         let hasToken = token.map { !$0.isEmpty } ?? false
         let hasImmichKey = immichKey.map { !$0.isEmpty } ?? false
         let start: SetupFlow.Step?
