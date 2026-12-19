@@ -30,6 +30,18 @@ struct VoiceTextTests {
         #expect(text == "Today I went to the gym. Then lunch with Ana.")
     }
 
+    /// Outside a list, after a space the phrase goes in without one more: never two spaces. In a list it is still a new
+    /// bullet.
+    @Test func noDoubleSpaceAfterASpace() {
+        var text = "Today I "
+        text += VoiceText.insertion("went to the gym.", inList: false, atLineStart: false, afterSpace: true)
+        #expect(text == "Today I went to the gym.")
+        #expect(VoiceText.insertion("  Lunch \n", inList: false, atLineStart: false, afterSpace: true) == "Lunch")
+        #expect(VoiceText.insertion("Lunch", inList: true, atLineStart: false, afterSpace: true) == "\nLunch")
+        #expect(VoiceText.insertion("Lunch", inList: false, atLineStart: true, afterSpace: true) == "Lunch")
+        #expect(VoiceText.insertion(" ", inList: false, atLineStart: false, afterSpace: true) == "")
+    }
+
     @Test func emptyPhraseAddsNothing() {
         for phrase in ["", " ", "\n", "\t \n  "] {
             for inList in [true, false] {

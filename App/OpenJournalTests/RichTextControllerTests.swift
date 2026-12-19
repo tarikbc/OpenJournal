@@ -394,6 +394,18 @@ struct RichTextControllerTests {
         #expect(spaced.markdown == "Slow day")
     }
 
+    /// Outside a list, a phrase after a space (the user typed "Today I ") goes in without one more: never two spaces.
+    @Test func phraseAfterASpaceAddsNoSecondSpace() throws {
+        let line = try Rig("Today I ")
+        line.place(8)
+        line.controller.insertPhrase("went to the gym")
+        #expect(line.markdown == "Today I went to the gym")
+        line.controller.insertPhrase("with Ana")
+        #expect(line.markdown == "Today I went to the gym with Ana")
+        #expect(line.textView.selectedRange == NSRange(location: 32, length: 0))
+        #expect(!line.markdown.contains("  "))
+    }
+
     /// Text that the keyboard still composes (marked text) is committed first, and the line is read after the commit:
     /// the composed word stays the bullet's text, and the phrase becomes the next bullet.
     @Test func markedTextIsCommittedBeforeThePhrase() throws {

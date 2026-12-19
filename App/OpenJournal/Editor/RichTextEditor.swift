@@ -406,15 +406,18 @@ final class RichTextController: NSObject, UITextViewDelegate {
     // MARK: Dictation
 
     /// A finished dictated phrase at the cursor (`VoiceText.insertion`): on an empty bullet it becomes the bullet's
-    /// text, on a bullet with text the next bullet after it; on a normal line it joins the line with one space. An
-    /// empty phrase adds nothing. Text that the keyboard still composes is committed first, so the line is read with it.
+    /// text, on a bullet with text the next bullet after it; on a normal line it joins the line with one space (none
+    /// after a space that is already there). An empty phrase adds nothing. Text that the keyboard still composes is
+    /// committed first, so the line is read with it.
     func insertPhrase(_ phrase: String) {
         if textView.markedTextRange != nil { textView.unmarkText() }
         keepSelectionInText()
         let location = textView.selectedRange.location
         let line = lineRange(at: location)
         let inList = isBullet(line)
-        let text = VoiceText.insertion(phrase, inList: inList, atLineStart: isAtLineStart(location, line: line))
+        let text = VoiceText.insertion(
+            phrase, inList: inList, atLineStart: isAtLineStart(location, line: line),
+            afterSpace: isAfterSpace(location, line: line))
         insertAtCursor(text, asBullet: inList)
     }
 
@@ -454,6 +457,12 @@ final class RichTextController: NSObject, UITextViewDelegate {
     /// Nothing but spaces before `location` on `line`: the cursor is at the start of the line's text.
     private func isAtLineStart(_ location: Int, line: NSRange) -> Bool {
         lineText(NSRange(location: line.location, length: location - line.location)).allSatisfy(\.isWhitespace)
+    }
+
+    /// A space right before `location` on `line`.
+    private func isAfterSpace(_ location: Int, line: NSRange) -> Bool {
+        guard location > line.location else { return false }
+        return lineText(NSRange(location: location - 1, length: 1)).allSatisfy(\.isWhitespace)
     }
 
     /// A character that is not a space right after `location` on `line`.
