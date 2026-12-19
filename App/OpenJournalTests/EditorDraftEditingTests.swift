@@ -905,4 +905,24 @@ struct EditorDraftEditingTests {
         #expect(
             repository.entries.first { $0.id == review.entryID }?.body == "- Days written: 2 of 7\n\n**Best moment**")
     }
+
+    /// The weekly review's starting title with spaces around it is still untouched: nothing to keep.
+    @Test func startingTitleIgnoresSpaces() async throws {
+        let journal = try TestJournal()
+        defer { journal.cleanUp() }
+        let repository = journal.repository
+        try await repository.load()
+        let evening = try Self.local("2026-12-18", 21)
+        let review = EditorDraft(
+            repository: repository, entry: nil, now: evening, locale: Self.british, body: "- Facts\n- ",
+            title: "Week in review")
+        for spaced in ["Week in review ", " Week in review", "Week in review\n"] {
+            review.title = spaced
+            #expect(!review.canFinish, "\(spaced.debugDescription)")
+            #expect(!review.hasChangesToKeep && !review.hasUnsavedChanges)
+            #expect(review.cancel() == .close)
+        }
+        review.title = "Week in review, cold"
+        #expect(review.canFinish && review.cancel() == .askToDiscard)
+    }
 }

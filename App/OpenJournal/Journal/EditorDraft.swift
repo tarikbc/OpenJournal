@@ -374,9 +374,14 @@ final class EditorDraft: OpenEditorDraft {
         isTextBlank && media.isEmpty && places.isEmpty && extras.isEmpty && isTitleUntouched
     }
 
-    /// The title is still the day's default, or the starting title as it was.
+    /// The title is still the day's default, or the starting title as it was (spaces around it do not count).
     private var isTitleUntouched: Bool {
-        if let startingTitle, title == startingTitle { return true }
+        if let startingTitle,
+            title.trimmingCharacters(in: .whitespacesAndNewlines)
+                == startingTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        {
+            return true
+        }
         return EntryDay.isDefaultTitle(title, of: EntryDay.string(from: day), locale: locale)
     }
 
