@@ -19,8 +19,9 @@ import OpenJournalCore
 /// skipped). Start after Stop goes on with the candidates not in `done`; Start after a run that ended is a new run. The
 /// candidates still to read (`queue`) go at Stop, at the end and at the lock.
 ///
-/// While a run is active the screen does not lock by itself (`keepAwake`), so the journal stays open; that ends with the
-/// run, at Stop and at the lock. The review list, the counts and every answer live in memory only: nothing here writes
+/// While a run is active and its page shows (`pageAppeared()`, `pageDisappeared()`), the screen does not lock by itself
+/// (`keepAwake`), so the journal stays open; that ends when the page goes (the run goes on), with the run, at Stop and
+/// at the lock, and comes back when the page shows again while the run still runs. The review list, the counts and every answer live in memory only: nothing here writes
 /// to disk or UserDefaults, logs, or writes to Apple Health. The app makes this model at unlock; the lock calls `clear()`
 /// and drops it, so a page that still holds it shows nothing, and nothing more is read, asked or saved.
 @MainActor @Observable
@@ -78,6 +79,8 @@ final class MoodSuggestionRun {
     /// list belong to one run.
     @ObservationIgnored private var listGeneration = 0
     @ObservationIgnored private var isAwake = false
+    /// The suggestions pages that show now: the screen stays awake only while one shows a run.
+    @ObservationIgnored private var shownPages = 0
     @ObservationIgnored private var savedCount = 0
     @ObservationIgnored private var skippedCount = 0
     /// The ids of the candidates this run is done with: read (saved, listed, skipped after the answer) or skipped before
@@ -113,6 +116,18 @@ final class MoodSuggestionRun {
 
     var isRunning: Bool {
         if case .running = state { true } else { false }
+    }
+
+    /// The suggestions page shows: while a run is active, the screen does not lock by itself.
+    func pageAppeared() {
+        shownPages += 1
+        updateAwake()
+    }
+
+    /// The suggestions page went: the screen may lock by itself again; the run goes on.
+    func pageDisappeared() {
+        shownPages = max(shownPages - 1, 0)
+        updateAwake()
     }
 
     /// The page opened, or the app came back: whether Apple Intelligence can run now. Before a run it shows how to
@@ -156,7 +171,7 @@ final class MoodSuggestionRun {
         total = done.count + candidates.count
         queue = candidates
         state = .running(done: done.count, total: total)
-        setAwake(true)
+        updateAwake()
         let mine = generation
         runTask = Task { [weak self] in
             await self?.run(in: repository, generation: mine)
@@ -376,6 +391,11 @@ final class MoodSuggestionRun {
         case .finished: showFinished()
         case .idle, .unavailable, .running, .nothingToRead: break
         }
+    }
+
+    /// Awake while a run is active and its page shows.
+    private func updateAwake() {
+        setAwake(isRunning && shownPages > 0)
     }
 
     private func setAwake(_ on: Bool) {

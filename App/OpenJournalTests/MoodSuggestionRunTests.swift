@@ -199,6 +199,7 @@ struct MoodSuggestionRunTests {
         let awake = Awake()
         let run = make(journal, inferrer: inferrer, awake: awake)
         #expect(run.state == .idle)
+        run.pageAppeared()
 
         run.start()
         #expect(run.state == .running(done: 0, total: 3))
@@ -332,6 +333,7 @@ struct MoodSuggestionRunTests {
         let awake = Awake()
         let held = inferrer.hold("gym")
         let run = make(journal, inferrer: inferrer, awake: awake)
+        run.pageAppeared()
         run.start()
         await held.arrived.wait()
         let task = run.runTask
@@ -513,14 +515,16 @@ struct MoodSuggestionRunTests {
         #expect(run.state == .finished(saved: 1, review: 1, skipped: 1))
     }
 
-    /// The screen stays awake only while a run is active: on at Start; off at the end, at Stop and at the lock. With
-    /// Apple Intelligence off the run shows how to turn it on and does nothing else. After the lock nothing starts.
+    /// The screen stays awake only while a run is active (its page shows): on at Start; off at the end, at Stop and at
+    /// the lock. With Apple Intelligence off the run shows how to turn it on and does nothing else. After the lock
+    /// nothing starts.
     @Test func keepAwakeOnlyWhileRunning() async throws {
         let (journal, _) = try await journal([gym, tired])
         defer { journal.cleanUp() }
         let inferrer = TestInferrer(availability: .notEnabled)
         let awake = Awake()
         let run = make(journal, inferrer: inferrer, awake: awake)
+        run.pageAppeared()
         let off = "Turn on Apple Intelligence in Settings › Apple Intelligence & Siri to suggest moods."
         run.refreshAvailability()
         #expect(run.state == .unavailable(off))
@@ -563,6 +567,45 @@ struct MoodSuggestionRunTests {
         run.refreshAvailability()
         #expect(run.state == .idle)
         #expect(awake.calls.count == 6)
+    }
+
+    /// The screen stays awake only while the suggestions page shows a run: off when the page goes (the run goes on), on
+    /// again when the page comes back while the run still runs. A run with no page showing never keeps it awake.
+    @Test(.timeLimit(.minutes(1))) func keepAwakeOnlyWhilePageShows() async throws {
+        let (journal, _) = try await journal([gym, tired, calm])
+        defer { journal.cleanUp() }
+        let inferrer = TestInferrer()
+        let awake = Awake()
+        let run = make(journal, inferrer: inferrer, awake: awake)
+        run.pageAppeared()
+        #expect(awake.calls.isEmpty)
+
+        let held = inferrer.hold("tired")
+        run.start()
+        await held.arrived.wait()
+        #expect(awake.calls == [true])
+        run.pageDisappeared()
+        #expect(run.isRunning)
+        #expect(awake.calls == [true, false])
+        run.pageAppeared()
+        #expect(awake.calls == [true, false, true])
+        run.pageDisappeared()
+        #expect(awake.calls == [true, false, true, false])
+        held.release.open()
+        await run.runTask?.value
+        #expect(run.state == .finished(saved: 1, review: 2, skipped: 0))
+        #expect(awake.calls == [true, false, true, false])
+
+        // A new run while no page shows: the screen may lock; the page comes back while it runs: awake again.
+        let again = inferrer.hold("river")
+        run.start()
+        await again.arrived.wait()
+        #expect(awake.calls.count == 4)
+        run.pageAppeared()
+        #expect(awake.calls == [true, false, true, false, true])
+        again.release.open()
+        await run.runTask?.value
+        #expect(awake.calls == [true, false, true, false, true, false])
     }
 
     /// A rerun builds the review list again from the entries as they are now: entries that got a mood (saved by the
@@ -630,8 +673,10 @@ struct MoodSuggestionRunTests {
         let poolSaved = try await repository.save(poolEntry, original: nil)
         let held = inferrer.hold("pool")
         let run = try #require(model.moodSuggestions)
+        run.pageAppeared()
         run.start()
         await held.arrived.wait()
+        #expect(awake.isOn)
         #expect(run.review.map(\.id) == [tiredSaved.id])
         #expect(repository.entries.first { $0.id == gymSaved.id }?.extras == [Self.happy.extra])
         let task = run.runTask

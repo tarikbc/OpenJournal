@@ -32,7 +32,12 @@ struct MoodSuggestionsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .accessibilityIdentifier("moodSuggestionsPage")
         .animation(.snappy, value: run.review.map(\.id))
-        .onAppear { run.refreshAvailability() }
+        .onAppear {
+            run.pageAppeared()
+            run.refreshAvailability()
+        }
+        // The screen stays awake for a run only while this page shows.
+        .onDisappear { run.pageDisappeared() }
         // Back from the Settings app, Apple Intelligence may be on now.
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { run.refreshAvailability() }

@@ -210,7 +210,8 @@ final class AppModel {
     @ObservationIgnored private weak var voicePanel: VoicePanelModel?
     /// Apple's on-device model for mood suggestions (a fake in tests and UI tests). Nil: no "Suggest moods".
     @ObservationIgnored private let moodInferrer: (any MoodInferring)?
-    /// Keeps the screen from locking by itself while a mood suggestion run is active (`isIdleTimerDisabled`).
+    /// Keeps the screen from locking by itself while a mood suggestion run is active and its page shows
+    /// (`isIdleTimerDisabled`).
     @ObservationIgnored private let keepAwake: @MainActor (Bool) -> Void
 
     init(
