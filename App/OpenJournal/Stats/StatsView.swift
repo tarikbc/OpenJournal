@@ -41,7 +41,8 @@ struct StatsView: View {
                         StatsWritingTimeSection(content: stats.content)
                         StatsWordsSection(content: stats.content, today: stats.today, model: model)
                         StatsPlacesSection(places: stats.content.topPlaces)
-                        if !stats.content.topMoods.isEmpty {
+                        // With no moods yet, the section shows only "Suggest moods" (when the app can suggest).
+                        if !stats.content.topMoods.isEmpty || canSuggestMoods {
                             StatsMoodsSection(content: stats.content, canSuggestMoods: canSuggestMoods)
                         }
                         StatsPhotosSection(content: stats.content)

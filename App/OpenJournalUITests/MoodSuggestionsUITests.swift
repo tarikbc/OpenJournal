@@ -256,6 +256,47 @@ final class MoodSuggestionsUITests: XCTestCase {
         XCTAssertFalse(card(app, "gym").label.contains("Mood:"), card(app, "gym").label)
     }
 
+    /// A journal with no moods: Stats still shows the Moods section, with only "Suggest moods". A new run with no entry
+    /// left to read says so.
+    @MainActor
+    func testStatsWithNoMoods() {
+        let app = XCUIApplication()
+        app.launchArguments += [
+            "-uitest-memory", "-uitest-mood-ai", "-uitest-now", String(Self.evening.timeIntervalSince1970),
+            "-AppleLanguages", "(en)", "-AppleLocale", "en_GB",
+        ]
+        app.launch()
+        newEntry(app, text: "A slow walk by the river in the evening with nothing much to think about.")
+        app.buttons["doneButton"].tap()
+        let line = app.descendants(matching: .any)["moodDoneLine"]
+        XCTAssertTrue(line.waitForExistence(timeout: 10))
+        app.buttons["moodDoneDismiss"].tap()
+        XCTAssertTrue(line.waitForNonExistence(timeout: 5))
+
+        let calendarButton = app.buttons["calendarButton"]
+        XCTAssertTrue(calendarButton.waitForExistence(timeout: 10))
+        calendarButton.tap()
+        let statsButton = app.buttons["statsButton"]
+        XCTAssertTrue(statsButton.waitForExistence(timeout: 10))
+        statsButton.tap()
+        XCTAssertTrue(app.navigationBars["Stats"].waitForExistence(timeout: 10))
+        let suggest = app.buttons["suggestMoodsButton"]
+        XCTAssertTrue(suggest.waitForExistence(timeout: 10))
+        for _ in 0..<12 where !suggest.isHittable { app.swipeUp() }
+        XCTAssertTrue(app.descendants(matching: .any)["statsMoods"].exists)
+        XCTAssertFalse(app.descendants(matching: .any)["statsMoodRow"].exists)
+        XCTAssertFalse(app.staticTexts["From your moods and Apple Journal's mood data."].exists)
+        suggest.tap()
+        XCTAssertTrue(app.navigationBars["Suggest moods"].waitForExistence(timeout: 10))
+
+        app.buttons["suggestMoodsStart"].tap()
+        waitForSummary(app, "0 saved · 1 to check · 0 skipped")
+        app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'reviewAccept-'")).firstMatch.tap()
+        waitForSummary(app, "1 saved · 0 to check · 0 skipped")
+        app.buttons["suggestMoodsStart"].tap()
+        waitForSummary(app, "Every entry has a mood.")
+    }
+
     /// "+", Skip in Today's photos, then `text` in the new entry's body.
     @MainActor
     private func newEntry(_ app: XCUIApplication, text: String) {
