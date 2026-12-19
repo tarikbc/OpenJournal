@@ -6,10 +6,11 @@ import SwiftUI
 ///
 /// "Save moods to Apple Health" (only where Health is): on asks Health to allow writing State of Mind (the switch shows
 /// on, dimmed, while Health asks), and the mood check-ins saved with Done then go to Health too. When Health does not
-/// allow it, the switch goes back off and the footer says so.
+/// allow it, the switch goes back off and the footer says so. The same when the screen opens with the switch on but
+/// Health no longer allows it (changed in the Health app).
 struct YourDaySettingsView: View {
     let model: AppModel
-    /// Health did not allow writing moods the last time the switch was turned on.
+    /// Health did not allow writing moods: the last time the switch was turned on, or when the screen opened.
     @State private var healthDenied = false
     /// The switch was turned on and Health is asking: it shows on until the answer.
     @State private var askingHealth = false
@@ -36,6 +37,9 @@ struct YourDaySettingsView: View {
         }
         .navigationTitle("Your day")
         .navigationBarTitleDisplayMode(.inline)
+        .task {
+            if model.turnOffMoodToHealthIfDenied() { healthDenied = true }
+        }
     }
 
     static let footer =

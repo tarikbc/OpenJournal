@@ -713,6 +713,14 @@ final class AppModel {
         return status
     }
 
+    /// Settings › Your day on appear: the switch is on, but Health no longer allows writing State of Mind (the user
+    /// changed it in the Health app). The switch goes off; true, so Settings shows the note. Health is not asked.
+    func turnOffMoodToHealthIfDenied() -> Bool {
+        guard moodToHealth, let moodWriter, moodWriter.writeStatus() == .denied else { return false }
+        moodToHealth = false
+        return true
+    }
+
     /// The editor's write of a check-in for journal day `day`, at `moodSampleDate`. Errors are ignored: the mood is in
     /// the entry anyway. Nil while the switch is off or without Health; the switch is read again when it writes, so
     /// turned off after the editor opened, nothing is written.

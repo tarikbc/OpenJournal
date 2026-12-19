@@ -966,6 +966,32 @@ struct AppModelTests {
         #expect(rig.config.moodToHealth)
     }
 
+    /// Settings › Your day on appear: the switch is on but Health no longer allows writing (changed in the Health app),
+    /// so the switch goes off and Settings shows the note. Allowed, or the switch off: nothing changes. Health is not
+    /// asked again.
+    @Test func settingsTurnsTheSwitchOffWhenHealthDenies() async throws {
+        let rig = try Rig()
+        let writer = FakeMoodWriter(status: .allowed)
+        let model = rig.model(moodWriter: writer)
+        #expect(!model.turnOffMoodToHealthIfDenied())
+        #expect(await model.setMoodToHealth(true) == .allowed)
+        #expect(!model.turnOffMoodToHealthIfDenied())
+        #expect(model.moodToHealth)
+
+        writer.set(.denied)
+        #expect(model.turnOffMoodToHealthIfDenied())
+        #expect(!model.moodToHealth)
+        #expect(!rig.config.moodToHealth)
+        #expect(!model.turnOffMoodToHealthIfDenied())
+        #expect(writer.requests == 1)
+
+        // The switch off and Health denied: nothing to turn off, no note.
+        let off = rig.model(moodWriter: FakeMoodWriter(status: .denied))
+        #expect(!off.turnOffMoodToHealthIfDenied())
+        // No Health on this iPhone: nothing.
+        #expect(!rig.model().turnOffMoodToHealthIfDenied())
+    }
+
     /// The editor's write reads the switch when it writes: turned off after the editor opened, Done writes nothing.
     @Test func switchTurnedOffAfterOpenNeverWrites() async throws {
         var rig = try Rig()
