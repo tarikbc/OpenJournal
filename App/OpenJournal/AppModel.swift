@@ -140,8 +140,8 @@ final class AppModel {
     private(set) var moodSuggestions: MoodSuggestionRun?
     /// The Done line on the timeline: the model's mood for the entry that Done just saved; nil when none shows.
     private(set) var moodDoneLine: MoodDoneOffer?
-    /// The entries the Done line asked the model about since the unlock (`offerMood(after:)`): each one at most once.
-    /// In memory only; the lock clears it.
+    /// The entries the Done line asked the model about since the unlock (`offerMood(after:)`), and the ones the mood
+    /// sheet showed a suggestion for (`markMoodOffered`): each one at most once. In memory only; the lock clears it.
     @ObservationIgnored private(set) var offeredMoodEntries: Set<UUID> = []
     /// The Done line's question to the model, while it runs (tests wait for it). Only one runs: a new Done's question,
     /// an editor that opens and the lock cancel it.
@@ -782,6 +782,7 @@ final class AppModel {
         if let moodInferrer {
             services.moodInferrer = moodInferrer
             services.offerMood = { [weak self] draft in self?.offerMood(after: draft) }
+            services.moodOffered = { [weak self] id in self?.markMoodOffered(id) }
         }
         return services
     }
@@ -855,6 +856,13 @@ final class AppModel {
             guard repository.entries.first(where: { $0.id == entry.id }) == entry else { return }
             self.showDoneLine(MoodDoneOffer(shown: entry, suggestion: suggestion))
         }
+    }
+
+    /// The mood sheet showed the model's mood for the entry `id`: it counts as offered, so Done shows no line for it
+    /// (also after a Cancel in the sheet). In memory only; the lock clears it.
+    func markMoodOffered(_ id: UUID) {
+        guard repository != nil, lock.state == .unlocked else { return }
+        offeredMoodEntries.insert(id)
     }
 
     /// The line shows for `moodDoneLineTime` (`moodDoneLineVoiceOverTime` while VoiceOver runs), unless it is tapped,

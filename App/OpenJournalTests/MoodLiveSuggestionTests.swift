@@ -176,13 +176,70 @@ struct MoodLiveSuggestionTests {
         #expect(writer.saves == [Self.happy])
         #expect(model.repository?.entries.first?.extras == [Self.happy.extra])
         #expect(model.moodDoneLine == nil)
-        #expect(model.offeredMoodEntries.isEmpty)
+        // The sheet showed the suggestion: the entry counts as offered.
+        #expect(model.offeredMoodEntries == [draft.entryID])
         #expect(inferrer.texts.count == 1)
 
         // The entry has a mood now: the sheet opens on it and asks nothing.
         let again = services.moodSheet(for: draft)
         #expect(again.hasMood)
         #expect(!again.isSuggesting)
+    }
+
+    /// The mood sheet showed the model's mood: the entry counts as offered, so Done asks nothing more and shows no line,
+    /// also when the sheet was cancelled. A sheet whose answer did not show (a word picked first) does not count.
+    @Test func sheetSuggestionCountsAsOffered() async throws {
+        var shown = 0
+        let sheet = MoodSheetModel(
+            current: nil, suggestion: { MoodSuggestion(checkIn: Self.happy, confidence: .high) },
+            onSuggestionShown: { shown += 1 })
+        await sheet.suggest()
+        #expect(sheet.result == Self.happy)
+        #expect(shown == 1)
+        let picked = MoodSheetModel(
+            current: nil, suggestion: { MoodSuggestion(checkIn: Self.happy, confidence: .high) },
+            onSuggestionShown: { shown += 1 })
+        picked.toggle(.calm)
+        await picked.suggest()
+        #expect(shown == 1)
+        let empty = MoodSheetModel(current: nil, suggestion: { nil }, onSuggestionShown: { shown += 1 })
+        await empty.suggest()
+        #expect(shown == 1)
+
+        let rig = try Rig()
+        defer { rig.cleanUp() }
+        let inferrer = TestInferrer()
+        let model = rig.model(inferrer: inferrer)
+        await model.unlock()
+        await model.syncTask?.value
+        let services = model.editorServices()
+
+        // The sheet shows the suggestion, then Cancel: no mood, and Done asks nothing more.
+        let draft = try #require(model.openEditor(entry: nil))
+        draft.text = Self.gymText
+        let open = services.moodSheet(for: draft)
+        await open.suggest()
+        #expect(open.result == Self.happy)
+        #expect(model.offeredMoodEntries == [draft.entryID])
+        #expect(await services.finish(draft) == .saved)
+        model.editorClosed(draft)
+        #expect(model.moodDoneTask == nil)
+        #expect(model.moodDoneLine == nil)
+        #expect(inferrer.texts == [Self.gymText])
+        #expect(model.repository?.entries.first { $0.id == draft.entryID }?.extras == [])
+
+        // A word picked before the answer came: the suggestion did not show, so Done offers the line.
+        let other = try #require(model.openEditor(entry: nil))
+        other.text = Self.tiredText
+        let otherSheet = services.moodSheet(for: other)
+        otherSheet.toggle(.calm)
+        await otherSheet.suggest()
+        #expect(model.offeredMoodEntries == [draft.entryID])
+        #expect(await services.finish(other) == .saved)
+        model.editorClosed(other)
+        await model.moodDoneTask?.value
+        #expect(model.moodDoneLine?.text == "Add mood: Drained · Work?")
+        #expect(model.offeredMoodEntries == [draft.entryID, other.entryID])
     }
 
     /// Apple Intelligence off: the sheet opens empty with no message, nothing is asked, and Done shows no line. A model

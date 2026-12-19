@@ -179,9 +179,10 @@ final class MoodSuggestionsUITests: XCTestCase {
     }
 
     /// While writing, on an empty journal with the slow fake model (each answer after 3 seconds). The mood sheet of an
-    /// entry with no mood says "Suggesting a mood…", then shows the model's mood picked; Cancel keeps no mood. After
-    /// Done the timeline offers it: "×" takes the line away and adds nothing, and the same entry, edited and Done again,
-    /// is not offered again. "Add" on another entry's line saves its mood, and its card shows it.
+    /// entry with no mood says "Suggesting a mood…", then shows the model's mood picked; Cancel keeps no mood, and the
+    /// entry counts as offered: Done shows no line for it. Another entry, with no sheet, is offered after Done: "×"
+    /// takes the line away and adds nothing, and the same entry, edited and Done again, is not offered again. "Add" on a
+    /// third entry's line saves its mood, and its card shows it.
     @MainActor
     func testSheetAndDoneLine() {
         let app = XCUIApplication()
@@ -207,10 +208,18 @@ final class MoodSuggestionsUITests: XCTestCase {
         XCTAssertTrue(app.sliders["moodValenceSlider"].waitForNonExistence(timeout: 5))
         XCTAssertEqual(moodButton.value as? String ?? "", "")
 
+        // The sheet showed its suggestion: Done offers no line (the slow model would answer in 3 seconds).
         app.buttons["doneButton"].tap()
+        XCTAssertTrue(app.buttons["newEntryButton"].waitForExistence(timeout: 10))
         let line = app.descendants(matching: .any)["moodDoneLine"]
+        XCTAssertFalse(line.waitForExistence(timeout: 6))
+        let gym = card(app, "gym")
+        XCTAssertFalse(gym.label.contains("Mood:"), gym.label)
+
+        newEntry(app, text: "So tired after the meetings that ran late again at the office.")
+        app.buttons["doneButton"].tap()
         XCTAssertTrue(line.waitForExistence(timeout: 10))
-        XCTAssertTrue(line.staticTexts["Add mood: Happy · Fitness?"].exists)
+        XCTAssertTrue(line.staticTexts["Add mood: Drained · Work?"].exists)
         XCTAssertEqual(app.buttons["moodDoneAdd"].label, "Add")
         let dismiss = app.buttons["moodDoneDismiss"]
         XCTAssertEqual(dismiss.label, "Dismiss")
@@ -218,31 +227,32 @@ final class MoodSuggestionsUITests: XCTestCase {
         XCTAssertGreaterThanOrEqual(dismiss.frame.height, 44)
         dismiss.tap()
         XCTAssertTrue(line.waitForNonExistence(timeout: 5))
-        let gym = card(app, "gym")
-        XCTAssertFalse(gym.label.contains("Mood:"), gym.label)
+        let tired = card(app, "tired")
+        XCTAssertFalse(tired.label.contains("Mood:"), tired.label)
 
         // The same entry, edited and Done again: no second line.
-        gym.tap()
+        tired.tap()
         let edit = app.buttons["editEntryButton"]
         XCTAssertTrue(edit.waitForExistence(timeout: 10))
         edit.tap()
         let body = app.textViews["entryBodyEditor"]
         XCTAssertTrue(body.waitForExistence(timeout: 5))
         body.tap()
-        body.typeText(" Then a swim.")
+        body.typeText(" Then home.")
         app.buttons["doneButton"].tap()
         XCTAssertTrue(edit.waitForExistence(timeout: 10))
         app.navigationBars.buttons.element(boundBy: 0).tap()
         XCTAssertTrue(app.buttons["newEntryButton"].waitForExistence(timeout: 10))
-        XCTAssertFalse(line.waitForExistence(timeout: 3))
+        XCTAssertFalse(line.waitForExistence(timeout: 6))
 
-        newEntry(app, text: "So tired after the meetings that ran late again at the office.")
+        newEntry(app, text: "A slow walk by the river in the evening with nothing much to think about.")
         app.buttons["doneButton"].tap()
         XCTAssertTrue(line.waitForExistence(timeout: 10))
-        XCTAssertTrue(line.staticTexts["Add mood: Drained · Work?"].exists)
+        XCTAssertTrue(line.staticTexts["Add mood: Calm?"].exists)
         app.buttons["moodDoneAdd"].tap()
         XCTAssertTrue(line.waitForNonExistence(timeout: 5))
-        XCTAssertTrue(card(app, "tired").label.contains("Mood: Drained"), card(app, "tired").label)
+        XCTAssertTrue(card(app, "river").label.contains("Mood: Calm"), card(app, "river").label)
+        XCTAssertFalse(card(app, "tired").label.contains("Mood:"), card(app, "tired").label)
         XCTAssertFalse(card(app, "gym").label.contains("Mood:"), card(app, "gym").label)
     }
 

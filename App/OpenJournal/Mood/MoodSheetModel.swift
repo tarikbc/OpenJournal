@@ -8,7 +8,8 @@ import OpenJournalCore
 /// check-in can be saved as it opens (Neutral with no words); for an entry's mood Save is on only after a change
 /// (`hasChanges`), so opening the sheet never changes the entry. A new check-in can open with a suggestion from Apple's
 /// on-device model (`suggestion`): the sheet says "Suggesting a mood…" until the answer comes, then picks it; with no
-/// answer (an error, Apple Intelligence off) it stays as it is, with no message. Nothing here is stored or logged.
+/// answer (an error, Apple Intelligence off) it stays as it is, with no message. A suggestion the sheet showed is
+/// reported (`onSuggestionShown`), so the app offers no Done line for it later. Nothing here is stored or logged.
 @MainActor @Observable
 final class MoodSheetModel: Identifiable {
     var valence: MoodValence {
@@ -33,10 +34,15 @@ final class MoodSheetModel: Identifiable {
     /// The user moved the slider or tapped a word or an impact (also one undone again): a suggestion that comes later is
     /// not picked.
     @ObservationIgnored private var userChanged = false
+    /// The sheet showed the model's mood (`suggest()` picked it).
+    @ObservationIgnored private let onSuggestionShown: (@MainActor () -> Void)?
 
     /// `suggestion`: asks Apple's on-device model for the entry's mood (nil for no answer). Only a new check-in (no
-    /// `current`) asks.
-    init(current: MoodCheckIn?, suggestion: (@Sendable () async -> MoodSuggestion?)? = nil) {
+    /// `current`) asks. `onSuggestionShown`: the sheet showed its answer (also when the user then cancels).
+    init(
+        current: MoodCheckIn?, suggestion: (@Sendable () async -> MoodSuggestion?)? = nil,
+        onSuggestionShown: (@MainActor () -> Void)? = nil
+    ) {
         let start = current ?? MoodCheckIn(valence: .neutral)
         self.start = start
         hasMood = current != nil
@@ -47,18 +53,21 @@ final class MoodSheetModel: Identifiable {
         otherAssociations = start.otherAssociations
         self.suggestion = current == nil ? suggestion : nil
         isSuggesting = current == nil && suggestion != nil
+        self.onSuggestionShown = onSuggestionShown
         userChanged = false
     }
 
     /// The sheet shows: asks the model once and picks its mood (`preselect`), unless the user did anything meanwhile
-    /// (`userChanged`). No answer leaves the sheet as it is; the answer is not kept anywhere else.
+    /// (`userChanged`) or the sheet closed (its task is cancelled). No answer leaves the sheet as it is; the answer is
+    /// not kept anywhere else. A picked answer is reported (`onSuggestionShown`).
     func suggest() async {
         guard let suggestion else { return }
         self.suggestion = nil
         let answer = await suggestion()
         isSuggesting = false
-        guard let answer, !userChanged else { return }
+        guard let answer, !userChanged, !Task.isCancelled else { return }
         preselect(answer.checkIn)
+        onSuggestionShown?()
     }
 
     /// Picks a suggested mood (its valence, words and impacts) in a new check-in, as if the user had picked it; the user

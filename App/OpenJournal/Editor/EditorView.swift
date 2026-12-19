@@ -33,6 +33,9 @@ struct EditorServices {
     /// Done saved the entry: the app may ask the model about it in the background and offer its mood on the timeline
     /// (`AppModel.offerMood(after:)`). Nil: no Done line.
     var offerMood: (@MainActor (EditorDraft) -> Void)?
+    /// The mood sheet showed the model's mood for the entry with this id: Done offers no line for it
+    /// (`AppModel.markMoodOffered`).
+    var moodOffered: (@MainActor (UUID) -> Void)?
 
     /// Done: stops the voice panel and waits for its last phrase (also a stop that already runs), then saves the draft
     /// (`EditorDraft.finish`: a second Done meanwhile is ignored). Once it is saved, the app may offer a mood for it
@@ -50,14 +53,19 @@ struct EditorServices {
 
     /// The mood sheet for the editor's Mood button: the entry's mood. For an entry with no mood and enough text
     /// (`EditorDraft.moodSuggestionText`), while Apple Intelligence can run, a new check-in that asks the model and
-    /// picks its mood; a model error gives no answer, and its text is never shown or kept. Otherwise an empty new
-    /// check-in.
+    /// picks its mood; a model error gives no answer, and its text is never shown or kept. Once the sheet showed the
+    /// model's mood, the entry counts as offered (`moodOffered`), also when the user cancels the sheet. Otherwise an
+    /// empty new check-in.
     func moodSheet(for draft: EditorDraft) -> MoodSheetModel {
         let mood = draft.mood
         guard mood == nil, let inferrer = moodInferrer, let text = draft.moodSuggestionText,
             inferrer.availability() == .available
         else { return MoodSheetModel(current: mood) }
-        return MoodSheetModel(current: nil) { try? await inferrer.suggest(for: text) }
+        let id = draft.entryID
+        let moodOffered = moodOffered
+        return MoodSheetModel(
+            current: nil, suggestion: { try? await inferrer.suggest(for: text) },
+            onSuggestionShown: { moodOffered?(id) })
     }
 
     /// Cancel: dictation stops first, as Stop does (`stopWithoutWaiting`: the phrase that the transcriber still
