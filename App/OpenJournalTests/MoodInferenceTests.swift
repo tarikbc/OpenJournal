@@ -197,7 +197,10 @@ struct MoodInferenceTests {
             try await fake.suggest(for: "So tired after the meeting")
                 == MoodSuggestion(
                     checkIn: MoodCheckIn(valence: .slightlyUnpleasant, labels: [.drained], associations: [.work]),
-                    confidence: .medium))
+                    confidence: .low))
+        #expect(
+            try await fake.suggest(for: "A Pizza on the sofa")
+                == MoodSuggestion(checkIn: MoodCheckIn(valence: .neutral, labels: [.calm]), confidence: .medium))
         #expect(
             try await fake.suggest(for: "A walk by the river")
                 == MoodSuggestion(checkIn: MoodCheckIn(valence: .neutral, labels: [.calm]), confidence: .low))
