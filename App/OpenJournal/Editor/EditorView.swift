@@ -25,6 +25,9 @@ struct EditorServices {
     var saveMood: ((MoodCheckIn, String) async -> Void)?
     /// The templates of the Template menu (the open journal's; the lock empties it). Nil or empty: no menu.
     var templates: TemplatesModel?
+    /// Makes the voice panel (`AppModel.makeVoicePanel`) that hands each finished phrase to the given insert; nil hides
+    /// the microphone button.
+    var makeVoicePanel: ((@escaping @MainActor (String) -> Void) -> VoicePanelModel?)?
 
     /// Done: saves the draft (`EditorDraft.finish`). Once it is saved, the mood sheet's check-in of this editor
     /// (`moodToWrite`) goes to Apple Health when the user allows it, once. Only Done writes: the saves when the app
@@ -43,10 +46,12 @@ struct EditorServices {
 }
 
 /// The editor (screen 3): Cancel, the journal day, Done; the photos and videos in a row (tap to view, drag or the
-/// context menu to reorder, remove); the title; the places; the "Your day" card (`YourDayCard`); the text as rich text
-/// (bullets, bold and italic, stored as Markdown: `RichTextController`); the note "Encrypted on this iPhone"; and a
-/// floating glass toolbar: Today's photos, the photo library, Place, Mood (`MoodSheet`), Text style, and Template (only
-/// while the entry is new and blank: `EditorDraft.canApplyTemplate`).
+/// context menu to reorder, remove); the title; the places; the "Your day" card (`YourDayCard`); a small "Template"
+/// menu (only while the entry is new and blank: `EditorDraft.canApplyTemplate`); the text as rich text (bullets, bold
+/// and italic, stored as Markdown: `RichTextController`); the note "Encrypted on this iPhone", or the voice panel
+/// (`VoicePanel`) while dictating; and a floating glass toolbar: Today's photos, the photo library, Place, Mood
+/// (`MoodSheet`), Text style, and Dictate. (The Template menu is not in the toolbar: seven buttons do not fit a 375-pt
+/// wide iPhone.)
 ///
 /// It edits a draft that the app made and registered (`AppModel.openEditor`). The app saves that draft when it leaves
 /// the foreground and before the device lock, and unregisters it when the editor's sheet is dismissed, never when a
@@ -78,6 +83,9 @@ struct EditorView: View {
     /// closes (`AppModel.editorClosed`) and at the lock.
     @State private var yourDay: YourDayModel?
     @State private var madeYourDay = false
+    /// The voice panel, made at the first tap on the microphone button (the permissions are asked then). The app keeps
+    /// only a weak link to stop it at the lock and when the sheet closes.
+    @State private var voice: VoicePanelModel?
     @FocusState private var focus: Field?
 
     private enum Field: Hashable { case title }
@@ -128,6 +136,7 @@ struct EditorView: View {
                     .padding(.horizontal, 20)
                     .padding(.top, 12)
                 }
+                templateMenu
                 // A new entry's text starts with an empty bullet; the text view has the accessibility identifier
                 // "entryBodyEditor".
                 RichTextEditor(controller: editor, markdown: draft.text) { draft.text = $0 }
@@ -151,6 +160,7 @@ struct EditorView: View {
             .toolbar { topBar }
             .animation(.snappy, value: editor.isEditing)
             .animation(.snappy, value: draft.media)
+            .animation(.snappy, value: draft.canApplyTemplate)
             .sheet(item: $todayPhotos) { model in
                 TodayPhotosView(model: model) { selection in
                     draft.add(media: selection.media, places: selection.places)
@@ -474,7 +484,11 @@ struct EditorView: View {
 
     private var bottomBar: some View {
         VStack(spacing: 10) {
-            if focus == nil && !editor.isEditing {
+            if let voice, voice.state != .idle {
+                VoicePanel(model: voice)
+                    .padding(.horizontal, 16)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            } else if focus == nil && !editor.isEditing {
                 Label("Encrypted on this iPhone. Syncs when online.", systemImage: "lock")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
@@ -485,6 +499,7 @@ struct EditorView: View {
             toolbar
         }
         .padding(.bottom, 6)
+        .animation(.snappy, value: voice?.state)
     }
 
     private var toolbar: some View {
@@ -529,7 +544,7 @@ struct EditorView: View {
                 .menuOrder(.fixed)
                 .accessibilityLabel("Text style")
                 .accessibilityIdentifier("editorTextStyleButton")
-                templateMenu
+                voiceButton
             }
             .buttonStyle(.plain)
             .foregroundStyle(.primary)
@@ -554,8 +569,9 @@ struct EditorView: View {
 
     // MARK: Template
 
-    /// The templates by name, while the entry is new and blank: a choice replaces the starting text (the title stays
-    /// the day's). Typed text, a typed title, a photo, a place or an extra hides it.
+    /// A small "Template" capsule above the text with the templates by name, while the entry is new and blank: a
+    /// choice replaces the starting text (the title stays the day's). Typed text, a typed title, a photo, a place or an
+    /// extra hides it.
     @ViewBuilder private var templateMenu: some View {
         if draft.canApplyTemplate, let templates = services.templates?.templates, !templates.isEmpty {
             Menu {
@@ -563,12 +579,50 @@ struct EditorView: View {
                     Button(template.name) { draft.applyTemplate(template) }
                 }
             } label: {
-                ToolIcon(systemImage: "doc.text")
+                HStack(spacing: 6) {
+                    Image(systemName: "doc.text")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(Color.accentColor)
+                    Text("Template")
+                        .font(.subheadline.weight(.semibold))
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(Color(.secondarySystemBackground), in: .capsule)
             }
             .menuOrder(.fixed)
             .accessibilityLabel("Template")
             .accessibilityIdentifier("editorTemplateButton")
+            .padding(.horizontal, 20)
+            .padding(.top, 10)
+            .transition(.opacity)
         }
+    }
+
+    // MARK: Voice
+
+    /// Dictate: the voice panel starts listening at the cursor, or stops. Only with a transcriber.
+    @ViewBuilder private var voiceButton: some View {
+        if services.makeVoicePanel != nil {
+            let listening = voice?.isListening == true
+            Button { toggleVoice() } label: {
+                ToolIcon(systemImage: listening ? "mic.fill" : "mic")
+                    .foregroundStyle(listening ? Color.accentColor : Color.primary)
+            }
+            .accessibilityLabel("Dictate")
+            .accessibilityValue(listening ? "Listening" : "")
+            .accessibilityIdentifier("editorVoiceButton")
+        }
+    }
+
+    /// The first tap makes the panel (again after the app closed it); each finished phrase goes in at the text view's
+    /// cursor (`insertPhrase`), as an edit with undo.
+    private func toggleVoice() {
+        if voice == nil || voice?.isClosed == true {
+            voice = services.makeVoicePanel?({ [editor] phrase in editor.insertPhrase(phrase) })
+        }
+        guard let voice else { return }
+        Task { await voice.toggle() }
     }
 
     // MARK: Text style
@@ -669,6 +723,8 @@ struct EditorView: View {
 
     private func done() {
         Task {
+            // The words said just before Done go in first.
+            await voice?.stop()
             switch await services.finish(draft) {
             case .saved:
                 dismiss()

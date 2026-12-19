@@ -94,9 +94,10 @@ final class TemplatesUITests: XCTestCase {
         XCTAssertEqual(app.textFields["entryTitleField"].value as? String, "Friday, 18 Dec 2026")
         XCTAssertFalse(app.buttons["doneButton"].isEnabled)
 
-        // The Template menu changes the text while it is blank.
+        // The Template menu, a small capsule above the text (not in the toolbar), changes the text while it is blank.
         let menu = app.buttons["editorTemplateButton"]
         XCTAssertTrue(menu.exists)
+        XCTAssertLessThanOrEqual(menu.frame.maxY, entry.frame.minY)
         menu.tap()
         let gratitude = app.buttons["Topics + Highlight + Gratitude"]
         XCTAssertTrue(gratitude.waitForExistence(timeout: 5))

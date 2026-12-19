@@ -143,6 +143,9 @@ extension AppModel {
         }
         // One demo Health reads and writes, as the app's one `HealthKitReader`.
         let demoHealth = yourDay ? DemoHealth() : nil
+        // "-uitest-voice <phrases>": the editor's microphone button on the fake transcriber, which plays the phrases
+        // (`FakeTranscriber`), with no permission prompt and a fixed language menu. Without it: no microphone button.
+        let voice = FakeTranscriber.script(from: arguments).map { FakeTranscriber(phrases: $0) }
         return AppModel(
             vault: vault, config: config, storeDirectory: directory,
             makeAPI: { _, token in unpaired && token == DemoPairing.firstToken ? DemoPairing.RefusingAPI() : api },
@@ -153,7 +156,9 @@ extension AppModel {
             location: DemoLocation(), mediaSession: DemoImmich.session(), biometryLockedOut: { faceIDLocked },
             currentDate: currentDate, notifications: notifications, marker: marker, exportPause: exportPause,
             health: demoHealth, calendarEvents: yourDay ? DemoCalendar() : nil,
-            dayPlaces: yourDay ? DemoDayPlaces() : nil, moodWriter: demoHealth)
+            dayPlaces: yourDay ? DemoDayPlaces() : nil, moodWriter: demoHealth, transcriber: voice,
+            voiceLanguages: .fixed([Locale(identifier: "en_US"), Locale(identifier: "pt_BR")]),
+            voicePermissions: { true })
     }
 
     /// "-uitest-reminder-tap <yyyy-MM-dd>": a tap on the reminder for that day at launch, as when a reminder opens the

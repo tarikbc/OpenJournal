@@ -333,4 +333,96 @@ struct RichTextControllerTests {
         undo.undo()
         #expect(rig.markdown == "- Gym\n")
     }
+
+    // MARK: Dictation
+
+    /// Dictated phrases go in at the cursor: on a new entry's empty bullet the first phrase is its text and each next
+    /// phrase a new bullet. The cursor stays after the last phrase, each phrase hands its Markdown to `onEdit`, and an
+    /// empty phrase adds nothing. The keyboard can be down: the text view need not be the first responder.
+    @Test func dictatedPhrasesBecomeBullets() throws {
+        let rig = try Rig(RichMarkdown.emptyBullet)
+        rig.controller.insertPhrase("Went to the gym")
+        #expect(rig.markdown == "- Went to the gym")
+        rig.controller.insertPhrase("  Lunch   with Ana ")
+        #expect(rig.markdown == "- Went to the gym\n- Lunch with Ana")
+        #expect(rig.textView.text == "Went to the gym\nLunch with Ana\n")
+        #expect(rig.bullets == [true, true])
+        #expect(rig.textView.selectedRange == NSRange(location: 30, length: 0))
+        #expect(rig.edits == ["- Went to the gym", "- Went to the gym\n- Lunch with Ana"])
+        rig.controller.insertPhrase(" \n ")
+        #expect(rig.edits.count == 2)
+
+        // In the middle of a list: the next bullet after the cursor's one, then the next after that.
+        let list = try Rig("- Gym\n- Rest")
+        list.place(3)
+        list.controller.insertPhrase("Lunch")
+        list.controller.insertPhrase("Swim")
+        #expect(list.markdown == "- Gym\n- Lunch\n- Swim\n- Rest")
+        #expect(list.textView.selectedRange == NSRange(location: 14, length: 0))
+
+        // Outside a list, phrases join the cursor's line with one space.
+        let line = try Rig("Slow day")
+        line.place(8)
+        line.controller.insertPhrase("with rain")
+        line.controller.insertPhrase("and tea")
+        #expect(line.markdown == "Slow day with rain and tea")
+        #expect(line.textView.selectedRange == NSRange(location: 26, length: 0))
+    }
+
+    /// At the start of a line's text with text after the cursor, one space goes after the phrase and the cursor stays
+    /// before it, so the next phrase follows the first one.
+    @Test func phraseAtTheLineStartKeepsASpaceBeforeTheText() throws {
+        let line = try Rig("Slow day")
+        line.place(0)
+        line.controller.insertPhrase("A")
+        #expect(line.markdown == "A Slow day")
+        #expect(line.textView.selectedRange == NSRange(location: 1, length: 0))
+        line.controller.insertPhrase("very")
+        #expect(line.markdown == "A very Slow day")
+
+        let bullet = try Rig("- Gym")
+        bullet.place(0)
+        bullet.controller.insertPhrase("Run")
+        #expect(bullet.markdown == "- Run Gym")
+        bullet.controller.insertPhrase("Swim")
+        #expect(bullet.markdown == "- Run\n- Swim Gym")
+
+        // A space already there: no second one.
+        let spaced = try Rig(" day")
+        spaced.place(0)
+        spaced.controller.insertPhrase("Slow")
+        #expect(spaced.markdown == "Slow day")
+    }
+
+    /// `insertAtCursor` makes its new lines bullets or normal lines as asked, and each insert is one undo step (the
+    /// text view's own), with redo.
+    @Test func insertAtCursorIsOneUndoStep() throws {
+        let rig = try Rig(RichMarkdown.emptyBullet)
+        rig.controller.insertPhrase("Went to the gym")
+        rig.endEvent()
+        rig.controller.insertPhrase("Lunch with Ana")
+        rig.endEvent()
+        let undo = try #require(rig.textView.undoManager)
+        undo.undo()
+        #expect(rig.markdown == "- Went to the gym")
+        undo.undo()
+        #expect(rig.markdown == "- ")
+        undo.redo()
+        #expect(rig.markdown == "- Went to the gym")
+
+        let note = try Rig("- Gym")
+        note.place(3)
+        note.controller.insertAtCursor("\nNote", asBullet: false)
+        #expect(note.markdown == "- Gym\nNote")
+        #expect(note.bullets == [true, false])
+        #expect(note.textView.selectedRange == NSRange(location: 8, length: 0))
+        note.endEvent()
+        try #require(note.textView.undoManager).undo()
+        #expect(note.markdown == "- Gym")
+
+        let topic = try Rig("Gym")
+        topic.place(3)
+        topic.controller.insertAtCursor("\nRun", asBullet: true)
+        #expect(topic.markdown == "Gym\n- Run")
+    }
 }

@@ -45,6 +45,9 @@ targets:
         NSCalendarsFullAccessUsageDescription: OpenJournal shows the day's events so you can add them to an entry. It never changes your calendars.
         NSHealthShareUsageDescription: OpenJournal shows your sleep, heart, mood, movement and workouts for the day you write about. Health data stays on this iPhone. Only what you add goes into an entry, encrypted.
         NSHealthUpdateUsageDescription: OpenJournal saves the moods you check in to Apple Health when you turn this on in Settings.
+        # Dictation in the editor: asked at the first tap on the microphone button; speech becomes text on the iPhone.
+        NSMicrophoneUsageDescription: OpenJournal listens only while you dictate an entry. The audio is never saved.
+        NSSpeechRecognitionUsageDescription: OpenJournal turns your voice into text on this iPhone.
         # Limited photo access: no surprise system alert; Today's photos offers "Choose more photos" instead.
         PHPhotoLibraryPreventAutomaticLimitedAccessAlert: true
         # Plain HTTP only to local hosts (.local names, private IPs): the home addresses. All else keeps ATS defaults.

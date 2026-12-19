@@ -48,7 +48,7 @@ struct AppModelTests {
             backgroundTime: (any BackgroundTime)? = nil, mediaSession: URLSession? = nil,
             currentDate: @escaping () -> Date = Date.init, health: (any HealthReading)? = nil,
             calendarEvents: (any CalendarReading)? = nil, dayPlaces: (any DayPlaceFinding)? = nil,
-            moodWriter: (any MoodHealthWriting)? = nil
+            moodWriter: (any MoodHealthWriting)? = nil, transcriber: (any VoiceTranscribing)? = nil
         ) -> AppModel {
             let api = api
             let clock = clock
@@ -58,7 +58,8 @@ struct AppModelTests {
                 mediaSession: mediaSession, now: { clock.instant },
                 biometryLockedOut: { false }, currentDate: currentDate, notificationCenter: notificationCenter,
                 notifications: notifications, marker: marker, health: health, calendarEvents: calendarEvents,
-                dayPlaces: dayPlaces, moodWriter: moodWriter)
+                dayPlaces: dayPlaces, moodWriter: moodWriter, transcriber: transcriber,
+                voiceLanguages: .fixed([Locale(identifier: "en_US")]), voicePermissions: { true })
         }
     }
 
@@ -833,6 +834,110 @@ struct AppModelTests {
         await load.value
         #expect(running.phase == .cleared)
         #expect(running.items.isEmpty && running.places.isEmpty && running.prompts.isEmpty)
+    }
+
+    // MARK: Voice
+
+    /// The lock while the voice panel listens (Review Focus 1): the panel shows it stopped at once, the transcriber's
+    /// stop (the microphone off first) is asked for without a wait, and nothing more goes into the entry: not the
+    /// phrase that the transcriber still finishes at its stop, not a phrase after it. No panel while locked.
+    @Test func lockStopsListening() async throws {
+        let rig = try Rig()
+        let transcriber = ScriptedTranscriber(lastEvents: [.phrase("Finished at the stop")])
+        let model = rig.model(transcriber: transcriber)
+        #expect(model.makeVoicePanel { _ in } == nil)
+        await model.unlock()
+        await model.syncTask?.value
+        let entry = VoicePanelModelTests.Entry()
+        let panel = try #require(model.makeVoicePanel { entry.phrases.append($0) })
+        await panel.start(locale: Locale(identifier: "en_US"))
+        transcriber.send(.phrase("Went to the gym"))
+        #expect(await eventually { entry.phrases == ["Went to the gym"] })
+        transcriber.send(.volatile("Lunch with"))
+        #expect(await eventually { panel.volatileText == "Lunch with" })
+
+        model.lockNow()
+        #expect(panel.state == .idle)
+        #expect(panel.volatileText.isEmpty)
+        #expect(await eventually { transcriber.stops == 1 })
+        transcriber.send(.phrase("Sent after the lock"))
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(entry.phrases == ["Went to the gym"])
+        #expect(model.makeVoicePanel { _ in } == nil)
+        // A view that still holds the closed panel cannot start it again.
+        #expect(panel.isClosed)
+        await panel.toggle()
+        #expect(panel.state == .idle)
+        #expect(transcriber.starts.count == 1)
+    }
+
+    /// The iPhone locks while the panel listens and the editor has text to save: the panel stops at once, before the
+    /// save that the lock waits for, so nothing more goes into the entry while it saves.
+    @Test func deviceLockStopsListeningBeforeTheSave() async throws {
+        let rig = try Rig()
+        let transcriber = ScriptedTranscriber(lastEvents: [.phrase("Finished at the stop")])
+        let model = rig.model(backgroundTime: FakeBackgroundTime(), transcriber: transcriber)
+        await model.unlock()
+        await model.syncTask?.value
+        let draft = try #require(model.openEditor(entry: nil))
+        draft.text = "- Gym"
+        let entry = VoicePanelModelTests.Entry()
+        let panel = try #require(model.makeVoicePanel { entry.phrases.append($0) })
+        await panel.start(locale: Locale(identifier: "en_US"))
+
+        model.deviceWillLock()
+        #expect(model.pendingLock != nil)
+        #expect(panel.state == .idle)
+        #expect(await eventually { transcriber.stops == 1 })
+        await model.pendingLock?.value
+        #expect(model.screen == .locked)
+        #expect(entry.phrases.isEmpty)
+    }
+
+    /// The editor's sheet closes: its panel stops, and nothing more goes in. Without a transcriber there is no
+    /// microphone button (no panel maker).
+    @Test func editorCloseStopsListening() async throws {
+        let rig = try Rig()
+        let transcriber = ScriptedTranscriber(lastEvents: [.phrase("Finished at the stop")])
+        let model = rig.model(transcriber: transcriber)
+        await model.unlock()
+        await model.syncTask?.value
+        let draft = try #require(model.openEditor(entry: nil))
+        let entry = VoicePanelModelTests.Entry()
+        let made = model.editorServices().makeVoicePanel?({ entry.phrases.append($0) })
+        let panel = try #require(made)
+        await panel.start(locale: Locale(identifier: "en_US"))
+
+        model.editorClosed(draft)
+        #expect(panel.state == .idle)
+        #expect(await eventually { transcriber.stops == 1 })
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(entry.phrases.isEmpty)
+
+        let silent = try Rig().model()
+        await silent.unlock()
+        #expect(silent.editorServices().makeVoicePanel == nil)
+        #expect(silent.makeVoicePanel { _ in } == nil)
+    }
+
+    /// The app leaves the foreground: listening stops (the microphone is never on in the background). As with Stop,
+    /// the phrase that the transcriber still finishes goes in.
+    @Test func leavingTheForegroundStopsListening() async throws {
+        let rig = try Rig()
+        let transcriber = ScriptedTranscriber(lastEvents: [.phrase("Lunch with Ana")])
+        let model = rig.model(transcriber: transcriber)
+        await model.unlock()
+        await model.syncTask?.value
+        let entry = VoicePanelModelTests.Entry()
+        let panel = try #require(model.makeVoicePanel { entry.phrases.append($0) })
+        await panel.start(locale: Locale(identifier: "en_US"))
+
+        model.scenePhase(.inactive)
+        #expect(panel.state == .listening)
+        model.scenePhase(.background)
+        #expect(await eventually { transcriber.stops == 1 })
+        #expect(panel.state == .idle)
+        #expect(await eventually { entry.phrases == ["Lunch with Ana"] })
     }
 
     /// Settings' switch: off makes no card.

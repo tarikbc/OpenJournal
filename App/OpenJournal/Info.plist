@@ -48,8 +48,12 @@
 	<string>OpenJournal connects to your server and Immich on your home network.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>OpenJournal adds your current place to an entry when you ask.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>OpenJournal listens only while you dictate an entry. The audio is never saved.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>OpenJournal shows your recent photos so you can add them to an entry. It never uploads them.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>OpenJournal turns your voice into text on this iPhone.</string>
 	<key>OJAppGroup</key>
 	<string>group.$(OJ_BUNDLE_ID)</string>
 	<key>PHPhotoLibraryPreventAutomaticLimitedAccessAlert</key>

@@ -65,6 +65,8 @@ copy of every photo inside the journal. OpenJournal does neither.
 - A **mood check-in** from the editor's toolbar, as in the Health app: how the day felt, the words
   for the feeling, and what had the biggest impact. It goes into the entry (Stats counts it), and to
   Apple Health as State of Mind only if you turn on "Save moods to Apple Health" in Settings
+- Dictate an entry: speech is turned into text on the iPhone, the audio is never saved, and each
+  pause becomes a new bullet in a list
 - Edits are saved and encrypted on the iPhone first, and sync when the server can be reached
 
 **Photos from Immich**
@@ -318,6 +320,11 @@ Its [README](Tools/openjournal-migrate/README.md) has the full procedure and its
   turning it on asks Health first), and only when you finish the entry with Done: Cancel never
   writes. Words that are not Apple's stay in the entry only. Moods are not stored anywhere else or
   logged.
+- **Dictation:** the microphone is on only while you dictate in the editor, and the permission is
+  asked at the first tap on the microphone button. Speech is turned into text on the iPhone. The
+  audio is not saved, sent or logged, and only the finished text goes into the entry, encrypted like
+  all of it. The first use of a language can download its speech model from Apple; that download
+  sends no audio.
 - **Nothing else:** no account, no analytics, no crash reporting and no third-party code in the
   app. Search runs on the iPhone, and nothing goes to Spotlight. A Markdown export is plain text:
   the app deletes its own copy when the share sheet closes, so keep yours somewhere safe.

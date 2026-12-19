@@ -1,3 +1,4 @@
+import OpenJournalCore
 import SwiftUI
 import UIKit
 
@@ -400,6 +401,64 @@ final class RichTextController: NSObject, UITextViewDelegate {
         guard selection.location == line.location, isBullet(line) else { return false }
         setBullet(false, lines: [line], actionName: "List")
         return true
+    }
+
+    // MARK: Dictation
+
+    /// A finished dictated phrase at the cursor (`VoiceText.insertion`): on an empty bullet it becomes the bullet's
+    /// text, on a bullet with text the next bullet after it; on a normal line it joins the line with one space. An
+    /// empty phrase adds nothing.
+    func insertPhrase(_ phrase: String) {
+        keepSelectionInText()
+        let location = textView.selectedRange.location
+        let line = lineRange(at: location)
+        let inList = isBullet(line)
+        let text = VoiceText.insertion(phrase, inList: inList, atLineStart: isAtLineStart(location, line: line))
+        insertAtCursor(text, asBullet: inList)
+    }
+
+    /// Inserts `text` at the selection (in place of a selected text) through the text view, as typing does: the text
+    /// view's undo step, the Markdown to `onEdit`, and the cursor after `text`. Each "\n" in `text` starts a new line:
+    /// a bullet when `asBullet` (as Return on a bullet with text), else a normal line. At the start of a line's text
+    /// with text right after the cursor, one space goes after `text`; the cursor stays before it, so the next phrase
+    /// follows this one.
+    func insertAtCursor(_ text: String, asBullet: Bool) {
+        guard !text.isEmpty else { return }
+        if textView.markedTextRange != nil { textView.unmarkText() }
+        keepSelectionInText()
+        let selection = textView.selectedRange
+        guard let range = textView.selectedTextRange else { return }
+        let line = lineRange(at: selection.location)
+        let spaced = isAtLineStart(selection.location, line: line) && startsWord(at: NSMaxRange(selection), line: line)
+        textView.replace(range, withText: spaced ? text + " " : text)
+        let inserted = NSRange(location: selection.location, length: (text as NSString).length)
+        setNewLines(in: inserted, bullet: asBullet)
+        textView.selectedRange = NSRange(location: NSMaxRange(inserted), length: 0)
+        textChanged()
+        textView.scrollRangeToVisible(textView.selectedRange)
+    }
+
+    /// The lines that start after a newline in `range` become bullets or normal lines, in the same undo step.
+    private func setNewLines(in range: NSRange, bullet: Bool) {
+        let string = textView.textStorage.string as NSString
+        var lines: [NSRange] = []
+        for offset in range.location..<NSMaxRange(range) where string.character(at: offset) == RichTextStorage.newline {
+            let next = lineRange(at: offset + 1)
+            if isBullet(next) != bullet { lines.append(next) }
+        }
+        guard !lines.isEmpty else { return }
+        setBullet(bullet, lines: lines, actionName: "Dictation")
+    }
+
+    /// Nothing but spaces before `location` on `line`: the cursor is at the start of the line's text.
+    private func isAtLineStart(_ location: Int, line: NSRange) -> Bool {
+        lineText(NSRange(location: line.location, length: location - line.location)).allSatisfy(\.isWhitespace)
+    }
+
+    /// A character that is not a space right after `location` on `line`.
+    private func startsWord(at location: Int, line: NSRange) -> Bool {
+        guard location < NSMaxRange(line) else { return false }
+        return !lineText(NSRange(location: location, length: 1)).allSatisfy(\.isWhitespace)
     }
 
     // MARK: Lines

@@ -176,6 +176,17 @@ final class AppModel {
     @ObservationIgnored private let dayPlaces: (any DayPlaceFinding)?
     /// The last "Your day" card made, while an editor holds it: its editor's closing and the lock clear it.
     @ObservationIgnored private weak var yourDay: YourDayModel?
+    /// Speech to text for the editor's voice panel: one for the life of the app (one run at a time). Nil: no
+    /// microphone button.
+    @ObservationIgnored private let transcriber: (any VoiceTranscribing)?
+    /// The voice panel's language menu, and its permission prompt (asked at the first tap on the microphone button).
+    @ObservationIgnored private let voiceLanguages: VoiceLanguages
+    @ObservationIgnored private let voicePermissions: @Sendable () async -> Bool
+    /// Where the voice panel hears of audio interruptions.
+    @ObservationIgnored private let notificationCenter: NotificationCenter
+    /// The last voice panel made, while an editor holds it: the lock, the iPhone's lock and the editor's closing stop
+    /// it at once (nothing more goes into the entry); leaving the foreground stops it as Stop does.
+    @ObservationIgnored private weak var voicePanel: VoicePanelModel?
 
     init(
         vault: KeyVault,
@@ -211,9 +222,16 @@ final class AppModel {
         health: (any HealthReading)? = HealthKitReader.available(),
         calendarEvents: (any CalendarReading)? = EventKitReader(),
         dayPlaces: (any DayPlaceFinding)? = nil,
-        moodWriter: (any MoodHealthWriting)? = nil
+        moodWriter: (any MoodHealthWriting)? = nil,
+        transcriber: (any VoiceTranscribing)? = SpeechAnalyzerTranscriber(),
+        voiceLanguages: VoiceLanguages = .speech,
+        voicePermissions: @escaping @Sendable () async -> Bool = { await VoicePermissions.request() }
     ) {
         self.vault = vault
+        self.transcriber = transcriber
+        self.voiceLanguages = voiceLanguages
+        self.voicePermissions = voicePermissions
+        self.notificationCenter = notificationCenter
         self.health = health
         // Nil: the reader writes too (`HealthKitReader` is both), so the app keeps one `HKHealthStore`.
         self.moodWriter = moodWriter ?? (health as? any MoodHealthWriting)
@@ -415,6 +433,8 @@ final class AppModel {
     /// that save at most `draftSaveTimeout`; with nothing to save, it locks at once. The wait holds background time
     /// from iOS, so a suspension cannot leave the key in memory; if iOS ends that time first, the journal locks then.
     func deviceWillLock() {
+        // The microphone goes off now, and nothing more goes into the entry while it saves.
+        voicePanel?.close()
         guard pendingLock == nil else { return }
         guard let draft = openDraft, draft.hasChangesToKeep, repository != nil, lock.state == .unlocked else {
             lockNow()
@@ -437,6 +457,10 @@ final class AppModel {
     }
 
     func lockNow() {
+        // Listening stops first, without a wait: the transcriber's stop turns the microphone off, and the panel puts
+        // nothing more into the entry, not even a phrase that finishes after this.
+        voicePanel?.close()
+        voicePanel = nil
         pendingLock = nil
         pendingLockID = nil
         // The editor goes away with the journal; its entry opens again after the unlock. A second lock with no editor
@@ -502,6 +526,8 @@ final class AppModel {
         if phase != .active { saveOpenDraft() }
         switch phase {
         case .background:
+            // The microphone is never on in the background. As with Stop, the last finished phrase still goes in.
+            voicePanel?.stopWithoutWaiting()
             wasBackgrounded = true
             lock.didEnterBackground()
         case .active:
@@ -667,6 +693,9 @@ final class AppModel {
         // One editor is open at a time, and it makes its card when it shows: the last card made is this editor's.
         yourDay?.clear()
         yourDay = nil
+        // Its voice panel too.
+        voicePanel?.close()
+        voicePanel = nil
         if resolveAfterEditorCloses {
             resolveAfterEditorCloses = false
             resolvePending()
@@ -685,15 +714,32 @@ final class AppModel {
     }
 
     /// What the editor uses: the library, Immich through the media layer, places, the location, Today's photos, the
-    /// "Your day" card, the mood check-in's write to Apple Health (nil while "Save moods to Apple Health" is off), and
-    /// the templates for the Template menu.
+    /// "Your day" card, the mood check-in's write to Apple Health (nil while "Save moods to Apple Health" is off), the
+    /// templates for the Template menu, and the voice panel (nil without a transcriber: no microphone button).
     func editorServices() -> EditorServices {
         EditorServices(
             library: library, immichSearch: media?.endpoint, immichLookup: media?.endpoint, placeNames: placeNames,
             placeSearch: placeSearch, location: location,
             makeTodayPhotos: { [unowned self] day in self.makeTodayPhotosModel(day: day, purpose: .addToEntry) },
             makeYourDay: { [unowned self] day in self.makeYourDay(day: day) },
-            saveMood: makeSaveMood(), templates: templates)
+            saveMood: makeSaveMood(), templates: templates,
+            makeVoicePanel: transcriber == nil ? nil : { [unowned self] insert in self.makeVoicePanel(insert: insert) })
+    }
+
+    // MARK: Voice
+
+    /// The editor's voice panel on the app's one transcriber; `insert` puts each finished phrase into the entry. Nil
+    /// while the journal is locked and without a transcriber. Making it asks nothing: the permissions are asked at its
+    /// first start. The lock stops the last one made.
+    func makeVoicePanel(insert: @escaping @MainActor (String) -> Void) -> VoicePanelModel? {
+        guard let transcriber, repository != nil, lock.state == .unlocked else { return nil }
+        // One editor is open at a time: a panel from before stops.
+        voicePanel?.close()
+        let panel = VoicePanelModel(
+            transcriber: transcriber, insert: insert, permissions: voicePermissions, languages: voiceLanguages,
+            notificationCenter: notificationCenter)
+        voicePanel = panel
+        return panel
     }
 
     // MARK: Mood check-in
