@@ -607,6 +607,8 @@ struct MoodSuggestionRunTests {
     }
 
     /// Every file in this app's container (the test host's), outside `excluded`: its size and modification date.
+    /// Files of other test suites that run at the same time are left out: their own folders and UserDefaults suites,
+    /// named "<Suite>Tests-<UUID>" (`isOtherTestRig`).
     private static func files(excluding excluded: String) -> [String: String] {
         let home = URL(fileURLWithPath: NSHomeDirectory()).resolvingSymlinksInPath()
         let keys: [URLResourceKey] = [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey]
@@ -616,12 +618,20 @@ struct MoodSuggestionRunTests {
         }
         for case let url as URL in walk {
             let path = url.resolvingSymlinksInPath().path
-            guard !path.hasPrefix(excluded),
+            guard !path.hasPrefix(excluded), !isOtherTestRig(path),
                 let values = try? url.resourceValues(forKeys: Set(keys)), values.isRegularFile == true
             else { continue }
             result[path] = "\(values.fileSize ?? -1) \(values.contentModificationDate?.timeIntervalSince1970 ?? 0)"
         }
         return result
+    }
+
+    /// A path in a test rig's own folder or UserDefaults suite ("AppModelTests-<UUID>/…",
+    /// "AddressesModelTests-<UUID>.plist"), never the app's.
+    private static func isOtherTestRig(_ path: String) -> Bool {
+        path.split(separator: "/").contains { component in
+            component.wholeMatch(of: /[A-Za-z]+Tests-[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}.*/) != nil
+        }
     }
 
     /// Every key of the standard UserDefaults, with its value as text.

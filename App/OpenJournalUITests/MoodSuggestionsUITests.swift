@@ -202,6 +202,8 @@ final class MoodSuggestionsUITests: XCTestCase {
         XCTAssertEqual(app.buttons["moodDoneAdd"].label, "Add")
         let dismiss = app.buttons["moodDoneDismiss"]
         XCTAssertEqual(dismiss.label, "Dismiss")
+        XCTAssertGreaterThanOrEqual(dismiss.frame.width, 44)
+        XCTAssertGreaterThanOrEqual(dismiss.frame.height, 44)
         dismiss.tap()
         XCTAssertTrue(line.waitForNonExistence(timeout: 5))
         let gym = card(app, "gym")

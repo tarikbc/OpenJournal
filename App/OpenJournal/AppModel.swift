@@ -143,10 +143,15 @@ final class AppModel {
     /// The entries the Done line asked the model about since the unlock (`offerMood(after:)`): each one at most once.
     /// In memory only; the lock clears it.
     @ObservationIgnored private(set) var offeredMoodEntries: Set<UUID> = []
-    /// The Done line's question to the model, while it runs (tests wait for it). The lock cancels it.
+    /// The Done line's question to the model, while it runs (tests wait for it). Only one runs: a new Done's question,
+    /// an editor that opens and the lock cancel it.
     @ObservationIgnored private(set) var moodDoneTask: Task<Void, Never>?
     /// How long the Done line shows when it is not tapped.
     @ObservationIgnored var moodDoneLineTime: Duration = .seconds(10)
+    /// How long the Done line shows while VoiceOver runs.
+    @ObservationIgnored var moodDoneLineVoiceOverTime: Duration = .seconds(30)
+    /// VoiceOver runs now (a fake in tests).
+    @ObservationIgnored var isVoiceOverRunning: @MainActor () -> Bool = { UIAccessibility.isVoiceOverRunning }
     /// The iPhone's local notifications (a fake in tests).
     @ObservationIgnored let notifications: any NotificationScheduling
     /// The plain day marker that the bedtime check and the widgets read (journal days and the streak, no entry
@@ -705,10 +710,13 @@ final class AppModel {
         return draft
     }
 
-    /// Registers `draft` as the open editor. One editor is open at a time. A Done line that shows goes: its entry may
-    /// be the one that opens.
+    /// Registers `draft` as the open editor. One editor is open at a time. The Done line of an earlier Done goes, and its
+    /// question still running is cancelled: its answer never shows, also after this editor closes (its entry may be the
+    /// one that opens).
     func editorOpened(_ draft: any OpenEditorDraft) {
         openDraft = draft
+        moodDoneTask?.cancel()
+        moodDoneTask = nil
         moodDoneLine = nil
     }
 
@@ -811,19 +819,21 @@ final class AppModel {
 
     // MARK: The Done line
 
-    /// Done saved `draft` (`EditorServices.finish`). For an entry with no mood and enough text, not a conflict copy,
-    /// while Apple Intelligence can run, the model reads the entry as Done saved it, in the background: Done never waits
-    /// for it. Each entry is asked at most once per unlock (`offeredMoodEntries`). The answer shows as the Done line only
-    /// when the entry is still as Done saved it and no other editor opened meanwhile; an error, or the lock, shows
-    /// nothing. Nothing about it is logged or stored.
+    /// Done saved `draft` (`EditorServices.finish`). For an entry this editor changed (`savedWhileOpen`: an entry
+    /// opened and closed with Done and no edit is not offered) with no mood and enough text, not a conflict copy, while
+    /// Apple Intelligence can run, the model reads the entry as Done saved it, in the background: Done never waits for
+    /// it. Each entry is asked at most once per unlock (`offeredMoodEntries`). Only the last Done's question runs: a new
+    /// one, an editor that opens and the lock cancel it. The answer shows as the Done line only when its question was not
+    /// cancelled and the entry is still as Done saved it; an error shows nothing. Nothing about it is logged or stored.
     func offerMood(after draft: EditorDraft) {
-        guard let repository, lock.state == .unlocked, let moodInferrer, let entry = draft.savedEntry,
-            entry.conflictOf == nil, !offeredMoodEntries.contains(entry.id),
+        guard let repository, lock.state == .unlocked, let moodInferrer, draft.savedWhileOpen,
+            let entry = draft.savedEntry, entry.conflictOf == nil, !offeredMoodEntries.contains(entry.id),
             !entry.extras.contains(where: { $0.kind == "mood" }),
             let text = MoodSuggestionText.text(of: entry, hasDefaultTitle: Self.hasDefaultTitle),
             moodInferrer.availability() == .available
         else { return }
         offeredMoodEntries.insert(entry.id)
+        moodDoneTask?.cancel()
         moodDoneTask = Task { [weak self, weak draft] in
             // The error itself is dropped: it can hold the entry's text.
             let suggestion = try? await moodInferrer.suggest(for: text)
@@ -836,10 +846,11 @@ final class AppModel {
         }
     }
 
-    /// The line shows for `moodDoneLineTime`, unless it is tapped, dismissed or replaced first.
+    /// The line shows for `moodDoneLineTime` (`moodDoneLineVoiceOverTime` while VoiceOver runs), unless it is tapped,
+    /// dismissed or replaced first.
     private func showDoneLine(_ offer: MoodDoneOffer) {
         moodDoneLine = offer
-        let time = moodDoneLineTime
+        let time = isVoiceOverRunning() ? moodDoneLineVoiceOverTime : moodDoneLineTime
         Task { [weak self] in
             try? await Task.sleep(for: time)
             guard let self, self.moodDoneLine?.id == offer.id else { return }

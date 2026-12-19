@@ -14,14 +14,17 @@ struct MoodLiveSuggestionTests {
     // MARK: Fakes
 
     /// Answers by keyword: "error" throws, "gym" Happy · Fitness (high), "tired" Drained · Work (medium), anything else
-    /// Calm (low). It records every text it reads, and can hold the next call until it is released.
+    /// Calm (low). It records every text it reads, and can hold calls until they are released (one hold per call, in
+    /// order). A held call records it when its task is cancelled, then still waits for its release (as a model that
+    /// does not stop at once).
     private final class TestInferrer: MoodInferring {
         private struct ModelError: Error {}
 
         private struct State {
             var availability: MoodInferenceAvailability
             var texts: [String] = []
-            var hold: (arrived: TestGate, release: TestGate)?
+            var holds: [(arrived: TestGate, release: TestGate)] = []
+            var cancelled: [String] = []
         }
 
         private let state: Mutex<State>
@@ -32,15 +35,17 @@ struct MoodLiveSuggestionTests {
 
         /// Every text the model read, in order.
         var texts: [String] { state.withLock { $0.texts } }
+        /// The texts of the held calls whose task was cancelled, in order.
+        var cancelled: [String] { state.withLock { $0.cancelled } }
 
         func set(_ availability: MoodInferenceAvailability) {
             state.withLock { $0.availability = availability }
         }
 
-        /// The next call opens `arrived`, then waits for `release`.
+        /// The next call without a hold opens `arrived`, then waits for `release`.
         func holdNext() -> (arrived: TestGate, release: TestGate) {
             let hold = (arrived: TestGate(), release: TestGate())
-            state.withLock { $0.hold = hold }
+            state.withLock { $0.holds.append(hold) }
             return hold
         }
 
@@ -51,12 +56,15 @@ struct MoodLiveSuggestionTests {
         func suggest(for text: String) async throws -> MoodSuggestion {
             let hold = state.withLock { state -> (arrived: TestGate, release: TestGate)? in
                 state.texts.append(text)
-                defer { state.hold = nil }
-                return state.hold
+                return state.holds.isEmpty ? nil : state.holds.removeFirst()
             }
             if let hold {
                 hold.arrived.open()
-                await hold.release.wait()
+                await withTaskCancellationHandler {
+                    await hold.release.wait()
+                } onCancel: {
+                    self.markCancelled(text)
+                }
             }
             if text.contains("error") { throw ModelError() }
             if text.contains("gym") { return MoodSuggestion(checkIn: MoodLiveSuggestionTests.happy, confidence: .high) }
@@ -64,6 +72,10 @@ struct MoodLiveSuggestionTests {
                 return MoodSuggestion(checkIn: MoodLiveSuggestionTests.drained, confidence: .medium)
             }
             return MoodSuggestion(checkIn: MoodLiveSuggestionTests.calm, confidence: .low)
+        }
+
+        private func markCancelled(_ text: String) {
+            state.withLock { $0.cancelled.append(text) }
         }
     }
 
@@ -395,8 +407,9 @@ struct MoodLiveSuggestionTests {
         #expect(inferrer.texts.isEmpty)
     }
 
-    /// An answer that comes after the user opened another editor shows nothing, and a line that shows goes when an
-    /// editor opens: Add then changes nothing.
+    /// D2: an answer for an earlier Done never shows once another editor opened, also after that editor closed again,
+    /// and never replaces the line of a later Done: opening an editor cancels the question. A line that shows goes when
+    /// an editor opens, and Add then changes nothing.
     @Test func doneLineNotOverAnotherEditor() async throws {
         let rig = try Rig()
         defer { rig.cleanUp() }
@@ -406,22 +419,137 @@ struct MoodLiveSuggestionTests {
         await model.syncTask?.value
         let repository = try #require(model.repository)
 
+        // Done on A (slow), then "+": editor B opens and is cancelled before A's answer comes.
         let held = inferrer.holdNext()
         _ = try await write(Self.gymText, in: model)
         await held.arrived.wait()
+        let first = model.moodDoneTask
         let next = try #require(model.openEditor(entry: nil))
-        held.release.open()
-        await model.moodDoneTask?.value
-        #expect(model.moodDoneLine == nil)
+        #expect(inferrer.cancelled == [Self.gymText])
         model.editorClosed(next)
+        held.release.open()
+        await first?.value
+        #expect(model.moodDoneLine == nil)
 
+        // Done on A (slow), then Done on B (fast): B's line stays when A's answer comes.
+        let slow = inferrer.holdNext()
+        _ = try await write(Self.gymText + " Again.", in: model)
+        await slow.arrived.wait()
+        let slowTask = model.moodDoneTask
         let other = try await write(Self.tiredText, in: model)
         await model.moodDoneTask?.value
-        #expect(model.moodDoneLine != nil)
+        #expect(model.moodDoneLine?.shown.id == other.id)
+        slow.release.open()
+        await slowTask?.value
+        #expect(model.moodDoneLine?.shown.id == other.id)
+        #expect(model.moodDoneLine?.text == "Add mood: Drained · Work?")
+
         _ = try #require(model.openEditor(entry: repository.entries.first { $0.id == other.id }))
         #expect(model.moodDoneLine == nil)
         await model.addDoneMood()
         #expect(repository.entries.first { $0.id == other.id }?.extras == [])
+    }
+
+    /// Only the last Done's question runs: a new one cancels the one before, and the lock cancels the one that runs, so
+    /// the model reads nothing more for this unlock.
+    @Test func lockCancelsEveryPendingQuestion() async throws {
+        let rig = try Rig()
+        defer { rig.cleanUp() }
+        let inferrer = TestInferrer()
+        let model = rig.model(inferrer: inferrer)
+        await model.unlock()
+        await model.syncTask?.value
+        let services = model.editorServices()
+        let first = inferrer.holdNext()
+        let second = inferrer.holdNext()
+        // Two drafts made before either Done (the app has one editor at a time; a test can make two).
+        let a = try #require(model.openEditor(entry: nil))
+        a.text = Self.gymText
+        let b = try #require(model.openEditor(entry: nil))
+        b.text = Self.tiredText
+
+        #expect(await services.finish(a) == .saved)
+        await first.arrived.wait()
+        let firstTask = model.moodDoneTask
+        #expect(inferrer.cancelled.isEmpty)
+        #expect(await services.finish(b) == .saved)
+        await second.arrived.wait()
+        let secondTask = model.moodDoneTask
+        #expect(inferrer.cancelled == [Self.gymText])
+
+        model.lockNow()
+        #expect(inferrer.cancelled == [Self.gymText, Self.tiredText])
+        first.release.open()
+        second.release.open()
+        await firstTask?.value
+        await secondTask?.value
+        #expect(model.moodDoneLine == nil)
+        #expect(model.offeredMoodEntries.isEmpty)
+    }
+
+    /// The line is offered only when the editor stored a change: an opened entry closed with Done and no edit gets no
+    /// line. A change stored when the app left the foreground counts: Done then saves nothing new, and the line shows.
+    @Test func doneLineOnlyAfterAChange() async throws {
+        let rig = try Rig()
+        defer { rig.cleanUp() }
+        let inferrer = TestInferrer()
+        let model = rig.model(inferrer: inferrer)
+        await model.unlock()
+        await model.syncTask?.value
+        let repository = try #require(model.repository)
+        let services = model.editorServices()
+        let written = Date(timeIntervalSince1970: 1_797_516_309)
+        let stored = try await repository.save(
+            Entry(
+                id: UUID(), day: "2026-12-17", timeZone: "UTC", createdAt: written, updatedAt: written,
+                title: "Run", body: Self.gymText),
+            original: nil)
+
+        let unchanged = try #require(model.openEditor(entry: stored))
+        #expect(await services.finish(unchanged) == .saved)
+        model.editorClosed(unchanged)
+        #expect(model.moodDoneTask == nil)
+        #expect(model.offeredMoodEntries.isEmpty)
+        #expect(inferrer.texts.isEmpty)
+
+        let edited = try #require(model.openEditor(entry: stored))
+        edited.text += " Then home."
+        #expect(await services.finish(edited) == .saved)
+        model.editorClosed(edited)
+        await model.moodDoneTask?.value
+        #expect(inferrer.texts.count == 1)
+        #expect(model.moodDoneLine?.shown.id == stored.id)
+
+        let fresh = try #require(model.openEditor(entry: nil))
+        fresh.text = Self.tiredText
+        await model.saveOpenDraft()?.value
+        #expect(fresh.savedWhileOpen)
+        #expect(await services.finish(fresh) == .saved)
+        model.editorClosed(fresh)
+        await model.moodDoneTask?.value
+        #expect(inferrer.texts.count == 2)
+        #expect(model.moodDoneLine?.text == "Add mood: Drained · Work?")
+    }
+
+    /// The line shows 10 seconds, and 30 while VoiceOver runs.
+    @Test func doneLineStaysLongerWithVoiceOver() async throws {
+        let rig = try Rig()
+        defer { rig.cleanUp() }
+        let model = rig.model(inferrer: TestInferrer())
+        #expect(model.moodDoneLineTime == .seconds(10))
+        #expect(model.moodDoneLineVoiceOverTime == .seconds(30))
+        model.moodDoneLineTime = .milliseconds(50)
+        model.moodDoneLineVoiceOverTime = .milliseconds(600)
+        model.isVoiceOverRunning = { true }
+        await model.unlock()
+        await model.syncTask?.value
+
+        _ = try await write(Self.gymText, in: model)
+        await model.moodDoneTask?.value
+        #expect(model.moodDoneLine != nil)
+        try await Task.sleep(for: .milliseconds(250))
+        #expect(model.moodDoneLine != nil)
+        #expect(await eventually { model.moodDoneLine == nil })
     }
 
     // MARK: The lock

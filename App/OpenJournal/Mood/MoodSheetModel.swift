@@ -11,7 +11,9 @@ import OpenJournalCore
 /// answer (an error, Apple Intelligence off) it stays as it is, with no message. Nothing here is stored or logged.
 @MainActor @Observable
 final class MoodSheetModel: Identifiable {
-    var valence: MoodValence
+    var valence: MoodValence {
+        didSet { userChanged = true }
+    }
     /// The feeling words picked, in the order picked.
     var labels: [MoodLabel]
     /// What had the biggest impact, in the order picked.
@@ -28,6 +30,9 @@ final class MoodSheetModel: Identifiable {
     private(set) var isSuggesting: Bool
     /// Asks the model once (`suggest()`); nil after that, and for an entry's own mood.
     @ObservationIgnored private var suggestion: (@Sendable () async -> MoodSuggestion?)?
+    /// The user moved the slider or tapped a word or an impact (also one undone again): a suggestion that comes later is
+    /// not picked.
+    @ObservationIgnored private var userChanged = false
 
     /// `suggestion`: asks Apple's on-device model for the entry's mood (nil for no answer). Only a new check-in (no
     /// `current`) asks.
@@ -42,29 +47,28 @@ final class MoodSheetModel: Identifiable {
         otherAssociations = start.otherAssociations
         self.suggestion = current == nil ? suggestion : nil
         isSuggesting = current == nil && suggestion != nil
+        userChanged = false
     }
 
-    /// The sheet shows: asks the model once and picks its mood (`preselect`), unless the user picked something
-    /// meanwhile. No answer leaves the sheet as it is; the answer is not kept anywhere else.
+    /// The sheet shows: asks the model once and picks its mood (`preselect`), unless the user did anything meanwhile
+    /// (`userChanged`). No answer leaves the sheet as it is; the answer is not kept anywhere else.
     func suggest() async {
         guard let suggestion else { return }
         self.suggestion = nil
         let answer = await suggestion()
         isSuggesting = false
-        guard let answer, isUntouched else { return }
+        guard let answer, !userChanged else { return }
         preselect(answer.checkIn)
-    }
-
-    /// Nothing picked yet: the slider where it opened and no words.
-    private var isUntouched: Bool {
-        valence == start.valence && labels.isEmpty && associations.isEmpty
     }
 
     /// Picks a suggested mood (its valence, words and impacts) in a new check-in, as if the user had picked it; the user
     /// can still change it or Cancel. An entry's own mood is never replaced: then it does nothing.
     func preselect(_ suggested: MoodCheckIn) {
         guard !hasMood else { return }
+        // Not the user's own change.
+        let changed = userChanged
         valence = suggested.valence
+        userChanged = changed
         labels = suggested.labels
         associations = suggested.associations
     }
@@ -74,6 +78,7 @@ final class MoodSheetModel: Identifiable {
 
     /// Picks the word at the end, or takes it out when it is picked.
     func toggle(_ label: MoodLabel) {
+        userChanged = true
         if let index = labels.firstIndex(of: label) {
             labels.remove(at: index)
         } else {
@@ -83,6 +88,7 @@ final class MoodSheetModel: Identifiable {
 
     /// Picks the impact at the end, or takes it out when it is picked.
     func toggle(_ association: MoodAssociation) {
+        userChanged = true
         if let index = associations.firstIndex(of: association) {
             associations.remove(at: index)
         } else {

@@ -106,4 +106,35 @@ struct MoodSheetModelTests {
         #expect(existing.associations.isEmpty)
         #expect(!existing.hasChanges)
     }
+
+    /// The model's mood is picked only when the user did nothing while it read: any move of the slider or tap on a word
+    /// or an impact (also one undone again) keeps the sheet as the user left it.
+    @Test func suggestionAfterAUserActionIsNotPicked() async {
+        let suggested = MoodSuggestion(
+            checkIn: MoodCheckIn(valence: .slightlyUnpleasant, labels: [.drained], associations: [.work]),
+            confidence: .medium)
+
+        let untouched = MoodSheetModel(current: nil) { suggested }
+        await untouched.suggest()
+        #expect(untouched.result == suggested.checkIn)
+
+        let slid = MoodSheetModel(current: nil) { suggested }
+        slid.valence = .pleasant
+        slid.valence = .neutral
+        await slid.suggest()
+        #expect(!slid.isSuggesting)
+        #expect(slid.result == MoodCheckIn(valence: .neutral))
+
+        let word = MoodSheetModel(current: nil) { suggested }
+        word.toggle(.calm)
+        word.toggle(.calm)
+        await word.suggest()
+        #expect(word.result == MoodCheckIn(valence: .neutral))
+
+        let impact = MoodSheetModel(current: nil) { suggested }
+        impact.toggle(MoodAssociation.family)
+        impact.toggle(MoodAssociation.family)
+        await impact.suggest()
+        #expect(impact.result == MoodCheckIn(valence: .neutral))
+    }
 }
