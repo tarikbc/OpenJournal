@@ -855,4 +855,54 @@ struct EditorDraftEditingTests {
             repository: repository, entry: saved, now: evening, locale: Self.british, body: "x", title: "y")
         #expect(opened.text == saved.body && opened.title == (saved.title ?? ""))
     }
+
+    /// A new entry saved with a template's text untouched (only a photo, a place or a mood added) stores no text: the
+    /// template's headings are not the user's words. Typed text stores the whole text. The weekly review's body is its
+    /// own text and is stored.
+    @Test func untouchedTemplateIsStoredEmpty() async throws {
+        let journal = try TestJournal()
+        defer { journal.cleanUp() }
+        let repository = journal.repository
+        try await repository.load()
+        let evening = try Self.local("2026-12-18", 21)
+        let gratitude = JournalTemplate.builtIns[1]
+        let place = Place(name: "Pinheiros market", latitude: -23.56, longitude: -46.69, source: .search)
+
+        // The default template and a photo.
+        let photo = EditorDraft(
+            repository: repository, entry: nil, now: evening, locale: Self.british, body: gratitude.body)
+        photo.add(media: [Self.immich(1)], places: [])
+        #expect(await photo.finish() == .saved)
+        #expect(repository.entries.first { $0.id == photo.entryID }?.body == "")
+        #expect(!photo.hasUnsavedChanges)
+        // Typed text afterwards: the whole text, without the open list at its end.
+        photo.text = gratitude.body.replacingOccurrences(of: "**Highlight**\n", with: "**Highlight**\nSnow")
+        #expect(photo.hasUnsavedChanges)
+        #expect(await photo.finish() == .saved)
+        #expect(
+            repository.entries.first { $0.id == photo.entryID }?.body == "- \n\n**Highlight**\nSnow\n\n**Grateful for**")
+
+        // A template from the menu and a place.
+        let placed = EditorDraft(repository: repository, entry: nil, now: evening, locale: Self.british)
+        placed.applyTemplate(gratitude)
+        placed.addPlace(place)
+        #expect(await placed.finish() == .saved)
+        #expect(repository.entries.first { $0.id == placed.entryID }?.body == "")
+
+        // A template and a mood.
+        let mood = EditorDraft(
+            repository: repository, entry: nil, now: evening, locale: Self.british, body: "**Wins**\n- ")
+        mood.setMood(MoodCheckIn(valence: .pleasant, labels: [.happy], associations: [.friends]))
+        #expect(await mood.finish() == .saved)
+        #expect(repository.entries.first { $0.id == mood.entryID }?.body == "")
+
+        // The weekly review (a starting title): its body stays, without the open list at its end.
+        let review = EditorDraft(
+            repository: repository, entry: nil, now: evening, locale: Self.british,
+            body: "- Days written: 2 of 7\n\n**Best moment**\n- ", title: "Week in review")
+        review.add(media: [Self.immich(2)], places: [])
+        #expect(await review.finish() == .saved)
+        #expect(
+            repository.entries.first { $0.id == review.entryID }?.body == "- Days written: 2 of 7\n\n**Best moment**")
+    }
 }

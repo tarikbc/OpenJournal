@@ -405,9 +405,12 @@ final class EditorDraft: OpenEditorDraft {
     }
 
     /// The text to store: without the empty bullets at its end. The text of an opened entry that the user did not change
-    /// is stored as it is.
+    /// is stored as it is. A new entry's template text that the user did not change is stored as "": an entry with only
+    /// a photo, a place or a mood keeps no template headings. The weekly review's body (with a starting title) is its
+    /// own text and is stored.
     private var bodyToStore: String {
         if let opened, text == opened.body { return text }
+        if opened == nil, startingTitle == nil, let startingBody, text == startingBody { return "" }
         return RichMarkdown.droppingTrailingEmptyBullets(text)
     }
 
