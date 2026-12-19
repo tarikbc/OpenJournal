@@ -635,6 +635,21 @@ struct AppModelTests {
         #expect(video.state == .loading)
     }
 
+    /// The lock closes the media layer (no request with the Immich key starts after it, also from a picture that tries
+    /// again or a video that rebuilds), and the unlock opens it.
+    @Test func lockClosesMedia() async throws {
+        let rig = try Rig()
+        let model = rig.model()
+        await model.unlock()
+        let media = try #require(model.media)
+        #expect(media.isOpen)
+        model.lockNow()
+        #expect(!media.isOpen)
+        await model.unlock()
+        #expect(model.media === media)
+        #expect(media.isOpen)
+    }
+
     /// Photo positions live while the journal is open: the lock empties the store, also for a page that still holds
     /// it, and drops it.
     @Test func lockDropsPhotoPositions() async throws {
