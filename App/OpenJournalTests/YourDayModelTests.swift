@@ -29,9 +29,6 @@ struct YourDayModelTests {
     private static let dentist = EventFact(
         id: "dentist", title: "Dentist", start: at(19, 17), end: at(19, 17, 45), isAllDay: false)
 
-    /// The stress tile of a day whose Health has no HRV.
-    private static let noStress = "Stress: not enough Watch data yet"
-
     private static let parks = [
         PhotoPlace(
             place: Place(
@@ -369,8 +366,8 @@ struct YourDayModelTests {
         #expect(!next.isExpanded)
     }
 
-    /// A denied calendar shows one note and reads no events; Health with no data for the day shows one note (and the
-    /// stress tile says why it has no level); no Health on this iPhone shows none.
+    /// A denied calendar shows one note and reads no events; Health with no data for the day shows one note (and no
+    /// stress tile: no HRV at all); no Health on this iPhone shows none.
     @Test func notesForDeniedCalendarAndNoHealth() async {
         let suite = Suite()
         defer { suite.cleanUp() }
@@ -381,7 +378,7 @@ struct YourDayModelTests {
         #expect(model.notes == [.calendarOff, .noHealthData])
         #expect(denied.calls.windows.isEmpty)
         #expect(denied.calls.requestAccess == 0)
-        #expect(model.items.map(\.title) == [Self.noStress])
+        #expect(model.items.isEmpty)
         #expect(model.phase == .ready)
 
         let noHealth = Self.make(
@@ -422,19 +419,19 @@ struct YourDayModelTests {
         try #require(await Self.eventually { health.askedDays.contains("2026-12-18") })
         await model.setDay("2026-12-19")
         #expect(model.day == "2026-12-19")
-        #expect(model.items.map(\.title) == [Self.noStress, "2,000 steps"])
+        #expect(model.items.map(\.title) == ["2,000 steps"])
         #expect(model.phase == .ready)
 
         gate.open()
         await first.value
-        #expect(model.items.map(\.title) == [Self.noStress, "2,000 steps"])
+        #expect(model.items.map(\.title) == ["2,000 steps"])
         #expect(model.phase == .ready)
 
         // The same day again does nothing.
         let asked = health.askedDays
         await model.setDay("2026-12-19")
         #expect(health.askedDays == asked)
-        #expect(model.items.map(\.title) == [Self.noStress, "2,000 steps"])
+        #expect(model.items.map(\.title) == ["2,000 steps"])
     }
 
     /// The lock clears the card: everything goes, a load that ends later stores nothing, and no load reads again.
@@ -517,7 +514,7 @@ struct YourDayModelTests {
         #expect(calendar.calls.windows.count == 1)
         #expect(health.askedDays == [Self.day])
         #expect(places.askedDays == [Self.day])
-        #expect(model.items.map(\.title) == [Self.noStress, "2,000 steps", "Lunch with Ana"])
+        #expect(model.items.map(\.title) == ["2,000 steps", "Lunch with Ana"])
         #expect(model.places == Self.parks)
         #expect(model.phase == .ready)
     }
@@ -549,7 +546,7 @@ struct YourDayModelTests {
         await model.load()
         #expect(health.requestCount == 1)
         #expect(calendar.calls.requestAccess == 1)
-        #expect(model.items.map(\.title) == [Self.noStress, "2,000 steps", "Lunch with Ana"])
+        #expect(model.items.map(\.title) == ["2,000 steps", "Lunch with Ana"])
         #expect(model.phase == .ready)
 
         // Cancelled while it reads: Health has nothing, and the places end after the cancel.

@@ -69,14 +69,14 @@ final class YourDayUITests: XCTestCase {
         newEntry(app)
         XCTAssertTrue(text(
             app,
-            "See this day's sleep, heart, mood, movement, events and photo places. Tap one to add it to the entry. "
+            "See this day's sleep, stress, mood, movement, events and photo places. Tap one to add it to the entry. "
                 + "Health and calendar data stay on this iPhone."
         ).waitForExistence(timeout: 10))
         // Nothing to keep yet: the card adds nothing by itself.
         showMyDay(app)
         XCTAssertFalse(app.buttons["doneButton"].isEnabled)
         // The stress estimate replaces the heart tile.
-        let stress = item(app, "stress")
+        let stress = app.buttons["stressTile"]
         XCTAssertTrue(stress.exists)
         XCTAssertEqual(stress.label, "Stress: Elevated, an estimate")
         XCTAssertFalse(item(app, "heart").exists)
@@ -106,6 +106,63 @@ final class YourDayUITests: XCTestCase {
         let placeCard = app.descendants(matching: .any)["entryPlaceCard"]
         let placeChip = app.descendants(matching: .any)["entryPlaceChip"]
         XCTAssertTrue(placeCard.exists || placeChip.exists)
+    }
+
+    /// The stress tile opens its sheet: the level, each reason with the day's value next to the usual one, the days it
+    /// is based on, and the line that it is not a medical value. Opening it adds nothing; "Add to entry" adds the
+    /// estimate, and the saved entry shows it.
+    @MainActor
+    func testStressTileAndSheet() {
+        let app = launch()
+        newEntry(app)
+        showMyDay(app)
+        let tile = app.buttons["stressTile"]
+        XCTAssertTrue(tile.waitForExistence(timeout: 10))
+        XCTAssertEqual(tile.label, "Stress: Elevated, an estimate")
+        XCTAssertEqual(tile.value as? String ?? "", "")
+
+        tile.tap()
+        let sheet = app.descendants(matching: .any)["stressDetail"]
+        XCTAssertTrue(sheet.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["Stress"].exists)
+        XCTAssertEqual(app.staticTexts["stressLevel"].label, "Elevated")
+        // Each reason with the day's value and the usual one (the wrist temperature only as its change).
+        let factors = app.descendants(matching: .any).matching(identifier: "stressFactor")
+        XCTAssertEqual(
+            factors.allElementsBoundByIndex.map(\.label),
+            [
+                "HRV 12% below your normal. HRV 46 ms · usual 52 ms",
+                "Resting heart rate +3 bpm. Resting 59 bpm · usual 56 bpm",
+                "Slept 6 h 5 min, 1 h 25 min less than usual. Sleep 6 h 5 min · usual 7 h 30 min",
+                "Wrist temperature +0.1 °C",
+                "Breathing rate +0.4 per minute. Breathing 15.4 per minute · usual 15.0",
+            ])
+        XCTAssertTrue(text(app, "Based on 19 Nov 2026 to 18 Dec 2026").exists)
+        XCTAssertTrue(text(app, "An estimate for your journal, not a medical value.").exists)
+        // Opening it changed nothing: the entry is still nothing to keep.
+        app.buttons["stressDetailDoneButton"].tap()
+        XCTAssertTrue(sheet.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["doneButton"].isEnabled)
+
+        tile.tap()
+        let add = app.buttons["stressAddButton"]
+        XCTAssertTrue(add.waitForExistence(timeout: 5))
+        XCTAssertEqual(add.label, "Add to entry")
+        add.tap()
+        XCTAssertEqual(add.label, "Remove from entry")
+        app.buttons["stressDetailDoneButton"].tap()
+        XCTAssertTrue(sheet.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(tile.value as? String, "Added")
+        XCTAssertTrue(app.buttons["doneButton"].isEnabled)
+
+        // Saved, then opened: the stress estimate is an extra.
+        app.buttons["doneButton"].tap()
+        let entry = app.buttons.matching(identifier: "entryCard").firstMatch
+        XCTAssertTrue(entry.waitForExistence(timeout: 10))
+        entry.tap()
+        let extra = app.descendants(matching: .any).matching(identifier: "entryExtra").firstMatch
+        XCTAssertTrue(extra.waitForExistence(timeout: 10))
+        XCTAssertEqual(extra.label, "Stress: Elevated · HRV \u{2212}12% · resting HR +3 bpm · sleep 6 h 5 min")
     }
 
     /// A prompt goes into the text as a line and leaves the row; a workout's "Add as a bullet" adds it as a bullet.
@@ -165,7 +222,7 @@ final class YourDayUITests: XCTestCase {
         XCTAssertEqual(toggle.value as? String, "0")
         XCTAssertTrue(text(
             app,
-            "Sleep, heart, mood, movement and workouts come from Apple Health; events from your calendars; places "
+            "Sleep, stress, mood, movement and workouts come from Apple Health; events from your calendars; places "
                 + "from your photos. They stay on this iPhone. Only what you tap goes into an entry, encrypted with it. "
                 + "Health and Calendar access can be changed in the iPhone's Settings. Moods you check in go to "
                 + "Apple Health only when \"Save moods to Apple Health\" is on."
@@ -246,5 +303,7 @@ final class YourDayUITests: XCTestCase {
         XCTAssertEqual(settings.label, "Open Settings")
         XCTAssertTrue(item(app, "event-demo-lunch").exists)
         XCTAssertFalse(item(app, "sleep").exists)
+        // No HRV at all: no stress tile.
+        XCTAssertFalse(app.buttons["stressTile"].exists)
     }
 }

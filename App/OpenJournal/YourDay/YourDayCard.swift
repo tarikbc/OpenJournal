@@ -10,24 +10,30 @@ import UIKit
 /// drops it (Settings › Journal › Your day turns it on again). A tap on a tile adds it to the entry, a second tap
 /// removes it; a workout or an event can also go into the text as a bullet, and a prompt as a line. Nothing is added by
 /// itself. The header collapses the card for every entry; collapsed, it reads nothing.
+///
+/// The stress tile is the exception: a tap never adds it, it opens its sheet (`StressDetailSheet`, shown by the editor:
+/// `onStress`), whose "Add to entry" is the only way the estimate goes into the entry. Its icon has the level's color.
 struct YourDayCard: View {
     let model: YourDayModel
     let draft: EditorDraft
     let onPrompt: (String) -> Void
     let onBullet: (String) -> Void
     let onHide: () -> Void
+    /// The stress tile was tapped: the editor shows its sheet.
+    let onStress: () -> Void
 
     @Environment(\.openURL) private var openURL
 
     init(
         model: YourDayModel, draft: EditorDraft, onPrompt: @escaping (String) -> Void,
-        onBullet: @escaping (String) -> Void, onHide: @escaping () -> Void
+        onBullet: @escaping (String) -> Void, onHide: @escaping () -> Void, onStress: @escaping () -> Void
     ) {
         self.model = model
         self.draft = draft
         self.onPrompt = onPrompt
         self.onBullet = onBullet
         self.onHide = onHide
+        self.onStress = onStress
     }
 
     var body: some View {
@@ -93,8 +99,8 @@ struct YourDayCard: View {
     private var intro: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(
-                "See this day's sleep, heart, mood, movement, events and photo places. Tap one to add it to the entry. "
-                    + "Health and calendar data stay on this iPhone."
+                "See this day's sleep, stress, mood, movement, events and photo places. Tap one to add it to the "
+                    + "entry. Health and calendar data stay on this iPhone."
             )
             .font(.subheadline)
             .foregroundStyle(.secondary)
@@ -152,7 +158,11 @@ struct YourDayCard: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(alignment: .top, spacing: 8) {
                 ForEach(model.items) { item in
-                    itemTile(item)
+                    if item.kind == .stress {
+                        stressTile(item)
+                    } else {
+                        itemTile(item)
+                    }
                 }
                 ForEach(Array(model.places.enumerated()), id: \.element.id) { index, place in
                     placeTile(place, index: index)
@@ -162,8 +172,8 @@ struct YourDayCard: View {
         .contentMargins(.horizontal, 16, for: .scrollContent)
     }
 
-    /// A tap adds the item or removes it. An item without an extra (a stress estimate without a level) cannot be
-    /// added: it has no add mark, and a tap does nothing.
+    /// A tap adds the item or removes it. An item without an extra cannot be added: it has no add mark, and a tap does
+    /// nothing.
     private func itemTile(_ item: DayItem) -> some View {
         let canAdd = item.extra != nil
         let isAdded = draft.isAdded(item)
@@ -173,7 +183,7 @@ struct YourDayCard: View {
             DayTile(
                 title: item.title, detail: item.detail,
                 systemImage: ExtraRow.systemImage(item.extra?.kind ?? item.kind.rawValue), isAdded: isAdded,
-                canAdd: canAdd)
+                mark: canAdd ? .add : .none)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(item.accessibilityText)
@@ -181,6 +191,26 @@ struct YourDayCard: View {
         .accessibilityHint(canAdd ? Self.addedHint(isAdded) : "")
         .accessibilityIdentifier("yourDayItem-\(item.id)")
         .modifier(BulletActions(bullet: item.bullet, id: item.id, add: onBullet))
+    }
+
+    /// The stress tile: a tap opens its sheet and never changes the entry. Its icon has the level's color (secondary
+    /// without a level), its title may take two lines ("Stress: not enough Watch data yet"), and it shows a check when
+    /// the sheet added the estimate.
+    private func stressTile(_ item: DayItem) -> some View {
+        let isAdded = draft.isAdded(item)
+        return Button {
+            onStress()
+        } label: {
+            DayTile(
+                title: item.title, detail: item.detail, systemImage: ExtraRow.systemImage(StressModel.extraKind),
+                isAdded: isAdded, tint: model.stressLevel?.color ?? Color(.secondaryLabel), mark: .details,
+                titleLines: 2)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(item.accessibilityText)
+        .accessibilityValue(isAdded ? Self.addedValue(true) : "")
+        .accessibilityHint("Shows the reasons")
+        .accessibilityIdentifier("stressTile")
     }
 
     private func placeTile(_ place: PhotoPlace, index: Int) -> some View {
@@ -275,15 +305,26 @@ struct YourDayCard: View {
     }
 }
 
-/// A tile of the card: the kind's icon and the add mark (a check when added; none when it cannot be added), then the
-/// title (one line) and the detail (up to two lines, so the trend words show; none when empty). The widest tile grows
-/// with the text size.
+/// A tile of the card: the kind's icon (in `tint`) and its mark, then the title (`titleLines` lines) and the detail (up
+/// to two lines, so the trend words show; none when empty). The widest tile grows with the text size.
 private struct DayTile: View {
+    /// What the top corner shows.
+    enum Mark {
+        /// A tap adds or removes: a plus, a check when added.
+        case add
+        /// A tap opens a sheet: a chevron, a check when added (from the sheet).
+        case details
+        /// A tap does nothing.
+        case none
+    }
+
     let title: String
     let detail: String
     let systemImage: String
     let isAdded: Bool
-    var canAdd = true
+    var tint = Color.accentColor
+    var mark = Mark.add
+    var titleLines = 1
 
     @ScaledMetric(relativeTo: .subheadline) private var maxWidth: CGFloat = 220
 
@@ -301,15 +342,23 @@ private struct DayTile: View {
         .contentShape(Self.shape)
     }
 
+    private var markImage: String? {
+        switch mark {
+        case .add: isAdded ? "checkmark.circle.fill" : "plus.circle"
+        case .details: isAdded ? "checkmark.circle.fill" : "chevron.right.circle"
+        case .none: nil
+        }
+    }
+
     private var face: some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack {
                 Image(systemName: systemImage)
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(tint)
                 Spacer(minLength: 12)
-                if canAdd {
-                    Image(systemName: isAdded ? "checkmark.circle.fill" : "plus.circle")
+                if let markImage {
+                    Image(systemName: markImage)
                         .font(.title3)
                         .foregroundStyle(isAdded ? Color.accentColor : Color.secondary)
                         .contentTransition(.symbolEffect(.replace))
@@ -318,7 +367,8 @@ private struct DayTile: View {
             .padding(.bottom, 6)
             Text(title)
                 .font(.subheadline.weight(.semibold))
-                .lineLimit(1)
+                .lineLimit(titleLines)
+                .fixedSize(horizontal: false, vertical: true)
             if !detail.isEmpty {
                 Text(detail)
                     .font(.caption)

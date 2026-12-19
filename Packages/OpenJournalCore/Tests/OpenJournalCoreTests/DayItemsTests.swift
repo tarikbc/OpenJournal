@@ -155,20 +155,21 @@ import Testing
     }
 
     /// Without a level the tile says why, has no reason line and no extra: it cannot be added, it never counts as
-    /// added, and a tap changes nothing.
+    /// added, and a tap changes nothing. With no HRV at all in the days before (no Apple Watch, or no access), there is
+    /// no stress tile.
     @Test func notEnoughDataItem() throws {
         let sleep = Extra(kind: "sleep", text: "7 h asleep")
         let old = Extra(kind: "stress", text: "Elevated · HRV \u{2212}21%")
+        let steps = MovementFact(steps: 8_432, exerciseMinutes: nil, daylightMinutes: nil)
+        #expect(items(DayFacts(day: "2026-12-19", stress: .notEnoughData(hrvDays: 0), movement: steps)).map(\.id)
+            == ["steps"])
         let cases: [(StressEstimate, String)] = [
             (.notEnoughData(hrvDays: 13), "Stress: not enough Watch data yet"),
-            (.notEnoughData(hrvDays: 0), "Stress: not enough Watch data yet"),
+            (.notEnoughData(hrvDays: 1), "Stress: not enough Watch data yet"),
             (.noHRVForDay, "Stress: no HRV for this day"),
         ]
         for (estimate, title) in cases {
-            let result = items(
-                DayFacts(
-                    day: "2026-12-19", stress: estimate,
-                    movement: MovementFact(steps: 8_432, exerciseMinutes: nil, daylightMinutes: nil)))
+            let result = items(DayFacts(day: "2026-12-19", stress: estimate, movement: steps))
             #expect(result.map(\.id) == ["stress", "steps"])
             let item = result[0]
             #expect(item.kind == .stress)

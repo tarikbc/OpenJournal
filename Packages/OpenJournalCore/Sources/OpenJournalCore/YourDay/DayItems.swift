@@ -36,11 +36,12 @@ public enum DayItems {
     public static let maxEvents = 8
 
     /// The tiles for `facts`, in this order: sleep, stress, mood, steps, workouts by start, events (all-day first, then
-    /// by start, at most `maxEvents`). A part with no data has no tile.
+    /// by start, at most `maxEvents`). A part with no data has no tile: no stress tile when the days before have no
+    /// HRV at all (no Apple Watch, or no access to it).
     public static func items(_ facts: DayFacts, locale: Locale, timeZone: TimeZone) -> [DayItem] {
         var result: [DayItem] = []
         if let sleep = facts.sleep, let item = sleepItem(sleep, locale: locale, timeZone: timeZone) { result.append(item) }
-        if let stress = facts.stress { result.append(stressItem(stress)) }
+        if let stress = facts.stress, stress != .notEnoughData(hrvDays: 0) { result.append(stressItem(stress)) }
         if let mood = facts.mood { result.append(moodItem(mood)) }
         if let movement = facts.movement, let item = stepsItem(movement, locale: locale) { result.append(item) }
         for workout in facts.workouts.sorted(by: { $0.start < $1.start }) {

@@ -36,6 +36,19 @@ public enum MoodSuggestionText {
         return text
     }
 
+    /// The live suggestion's context line for the day's stress level: "Context: stress level Elevated.".
+    public static func stressContext(_ level: StressLevel) -> String {
+        "Context: stress level \(level.title)."
+    }
+
+    /// `text` with `stressContext(level)` after it, after a blank line; `text` as it is without a level. Only the live
+    /// suggestion (the mood sheet and the Done line) adds it, when the open editor's "Your day" card has a level for
+    /// the entry's day; "Suggest moods" never does (it reads no Health for past entries).
+    public static func withStressContext(_ text: String, level: StressLevel?) -> String {
+        guard let level else { return text }
+        return text + "\n\n" + stressContext(level)
+    }
+
     /// `text` cut to at most `limit` characters at a word boundary (a hard cut when the first word is longer), with no
     /// space at its ends. A text within the limit stays as it is.
     public static func cut(_ text: String, to limit: Int) -> String {

@@ -798,6 +798,7 @@ final class AppModel {
             services.moodInferrer = moodInferrer
             services.offerMood = { [weak self] draft in self?.offerMood(after: draft) }
             services.moodOffered = { [weak self] id in self?.markMoodOffered(id) }
+            services.stressLevel = { [weak self] day in self?.cardStressLevel(forDay: day) }
         }
         return services
     }
@@ -849,16 +850,19 @@ final class AppModel {
     /// Done saved `draft` (`EditorServices.finish`). For an entry this editor changed (`savedWhileOpen`: an entry
     /// opened and closed with Done and no edit is not offered) with no mood and enough text, not a conflict copy, while
     /// Apple Intelligence can run, the model reads the entry as Done saved it, in the background: Done never waits for
-    /// it. Each entry is asked at most once per unlock (`offeredMoodEntries`). Only the last Done's question runs: a new
-    /// one, an editor that opens and the lock cancel it. The answer shows as the Done line only when its question was not
+    /// it. When the editor's card has a stress level for the entry's day (`cardStressLevel`), the model reads it after
+    /// the text, as one context line (`MoodSuggestionText.withStressContext`). Each entry is asked at most once per
+    /// unlock (`offeredMoodEntries`). Only the last Done's question runs: a new one, an editor that opens and the lock
+    /// cancel it. The answer shows as the Done line only when its question was not
     /// cancelled and the entry is still as Done saved it; an error shows nothing. Nothing about it is logged or stored.
     func offerMood(after draft: EditorDraft) {
         guard let repository, lock.state == .unlocked, let moodInferrer, draft.savedWhileOpen,
             let entry = draft.savedEntry, entry.conflictOf == nil, !offeredMoodEntries.contains(entry.id),
             !entry.extras.contains(where: { $0.kind == "mood" }),
-            let text = MoodSuggestionText.text(of: entry, hasDefaultTitle: Self.hasDefaultTitle),
+            let entryText = MoodSuggestionText.text(of: entry, hasDefaultTitle: Self.hasDefaultTitle),
             moodInferrer.availability() == .available
         else { return }
+        let text = MoodSuggestionText.withStressContext(entryText, level: cardStressLevel(forDay: entry.day))
         offeredMoodEntries.insert(entry.id)
         moodDoneTask?.cancel()
         moodDoneTask = Task { [weak self, weak draft] in
@@ -998,6 +1002,14 @@ final class AppModel {
             places: dayPlaces ?? PhotoDayPlaces(library: library, immich: media?.endpoint, placeNames: placeNames))
         yourDay = model
         return model
+    }
+
+    /// The stress level of the open editor's "Your day" card (the last card made: the editor's closing and the lock
+    /// clear it) for journal day `day`; nil when there is no card, it shows another day, or it has no level. Only the
+    /// live mood suggestion reads it (the mood sheet and the Done line), never "Suggest moods". Nothing logs it.
+    func cardStressLevel(forDay day: String) -> StressLevel? {
+        guard let yourDay, yourDay.day == day else { return nil }
+        return yourDay.stressLevel
     }
 
     // MARK: Journal days

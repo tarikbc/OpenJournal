@@ -652,6 +652,76 @@ struct MoodLiveSuggestionTests {
         #expect(model.moodDoneLine?.shown.id == entry.id)
     }
 
+    // MARK: The stress context
+
+    /// Plan call 8: the live suggestion (the mood sheet and the Done line) gets one context line after the entry's
+    /// text, "Context: stress level Elevated.", only when the open editor's "Your day" card has a level for the entry's
+    /// day: not before the card read its day, not for a card on another day, not after the editor closed or the lock.
+    /// "Suggest moods" never adds it, also while a card with a level is open.
+    @Test func moodContextLine() async throws {
+        var rig = try Rig()
+        defer { rig.cleanUp() }
+        rig.config.yourDay = .on
+        let inferrer = TestInferrer()
+        let model = rig.model(inferrer: inferrer, health: DemoHealth())
+        await model.unlock()
+        await model.syncTask?.value
+        let services = model.editorServices()
+        let context = "\n\nContext: stress level Elevated."
+
+        // The mood sheet: the card has not read its day yet, then it has a level.
+        let first = try #require(model.openEditor(entry: nil))
+        first.text = Self.gymText
+        let firstCard = try #require(model.makeYourDay(day: first.journalDay))
+        await services.moodSheet(for: first).suggest()
+        #expect(inferrer.texts.last == Self.gymText)
+        await firstCard.load()
+        #expect(firstCard.stressLevel == .elevated)
+        await services.moodSheet(for: first).suggest()
+        #expect(inferrer.texts.last == Self.gymText + context)
+        #expect(await services.finish(first) == .saved)
+        model.editorClosed(first)
+        #expect(firstCard.stressLevel == nil)
+
+        // The Done line.
+        let second = try #require(model.openEditor(entry: nil))
+        second.text = Self.tiredText
+        let secondCard = try #require(model.makeYourDay(day: second.journalDay))
+        await secondCard.load()
+        #expect(await services.finish(second) == .saved)
+        await model.moodDoneTask?.value
+        #expect(inferrer.texts.last == Self.tiredText + context)
+        #expect(model.moodDoneLine?.text == "Add mood: Drained · Work?")
+        model.editorClosed(second)
+
+        // A card on another day than the entry's: no line.
+        let third = try #require(model.openEditor(entry: nil))
+        third.text = Self.tiredText + " Again."
+        let otherDay = try #require(CalendarDay(third.journalDay)?.adding(days: -3).text)
+        let otherCard = try #require(model.makeYourDay(day: otherDay))
+        await otherCard.load()
+        #expect(otherCard.stressLevel == .elevated)
+        await services.moodSheet(for: third).suggest()
+        #expect(inferrer.texts.last == Self.tiredText + " Again.")
+
+        // "Suggest moods" while a card with a level is open: the entries' texts alone.
+        let card = try #require(model.makeYourDay(day: third.journalDay))
+        await card.load()
+        #expect(card.stressLevel == .elevated)
+        let before = inferrer.texts.count
+        let run = try #require(model.moodSuggestions)
+        run.start()
+        await run.runTask?.value
+        let batch = Array(inferrer.texts.dropFirst(before))
+        #expect(Set(batch) == [Self.gymText, Self.tiredText])
+        #expect(!batch.contains { $0.contains("Context:") })
+
+        // The lock clears the card: nothing is left to add.
+        model.lockNow()
+        #expect(card.stress == nil)
+        #expect(card.stressLevel == nil)
+    }
+
     @Test func liveSuggestionCopy() {
         #expect(MoodSuggestionsCopy.suggesting == "Suggesting a mood…")
         #expect(MoodSuggestionsCopy.addMood(Self.happy) == "Add mood: Happy · Fitness?")
@@ -678,8 +748,13 @@ struct MoodLiveSuggestionTests {
         return condition()
     }
 
-    /// A set-up app on an in-memory server with fake notifications and marker, no Health or calendars, `inferrer` as
-    /// its mood model.
+    /// The "Your day" card's photo places: none, and no photo library is read.
+    private struct NoPlaces: DayPlaceFinding {
+        func places(onDay day: String) async -> [PhotoPlace] { [] }
+    }
+
+    /// A set-up app on an in-memory server with fake notifications and marker, no calendars or photo places, no Health
+    /// unless given, `inferrer` as its mood model.
     private struct Rig {
         let vault = MemoryVault()
         let api = InMemoryJournalAPI()
@@ -700,14 +775,18 @@ struct MoodLiveSuggestionTests {
             try vault.store("immich", for: .immichAPIKey)
         }
 
-        @MainActor func model(inferrer: (any MoodInferring)?, moodWriter: (any MoodHealthWriting)? = nil) -> AppModel {
+        /// `health`: the "Your day" card's Health (none by default); the card never reads photos or calendars here.
+        @MainActor func model(
+            inferrer: (any MoodInferring)?, moodWriter: (any MoodHealthWriting)? = nil,
+            health: (any HealthReading)? = nil
+        ) -> AppModel {
             let api = api
             return AppModel(
                 vault: vault, config: config, storeDirectory: directory, makeAPI: { _, _ in api },
                 makeKeyringServer: { _, _ in api }, biometryLockedOut: { false },
-                notificationCenter: NotificationCenter(), notifications: notifications, marker: marker, health: nil,
-                calendarEvents: nil, dayPlaces: nil, moodWriter: moodWriter, transcriber: nil, moodInferrer: inferrer,
-                keepAwake: { _ in })
+                notificationCenter: NotificationCenter(), notifications: notifications, marker: marker, health: health,
+                calendarEvents: nil, dayPlaces: NoPlaces(), moodWriter: moodWriter, transcriber: nil,
+                moodInferrer: inferrer, keepAwake: { _ in })
         }
 
         func cleanUp() { try? FileManager.default.removeItem(at: directory) }

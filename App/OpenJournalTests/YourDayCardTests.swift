@@ -8,6 +8,9 @@ struct YourDayCardTests {
     @Test func extraRowKinds() {
         #expect(ExtraRow.systemImage("sleep") == "bed.double")
         #expect(ExtraRow.title("sleep") == "Sleep")
+        #expect(ExtraRow.systemImage("stress") == "waveform.path.ecg")
+        #expect(ExtraRow.title("stress") == "Stress")
+        // The heart extras of older entries still show as they were.
         #expect(ExtraRow.systemImage("heart") == "heart")
         #expect(ExtraRow.title("heart") == "Heart")
         #expect(ExtraRow.systemImage("steps") == "figure.walk")
