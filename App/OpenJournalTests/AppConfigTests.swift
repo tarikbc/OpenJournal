@@ -32,6 +32,20 @@ struct AppConfigTests {
         #expect(AppConfig(defaults: defaults).serverHomeURL == nil)
     }
 
+    /// "Save moods to Apple Health" is off by default; it is one plain flag under `oj.moodToHealth`.
+    @Test func moodToHealthIsOffByDefault() throws {
+        let suite = "AppConfigTests-\(UUID().uuidString)"
+        defer { UserDefaults().removePersistentDomain(forName: suite) }
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        var config = AppConfig(defaults: defaults)
+        #expect(!config.moodToHealth)
+        config.moodToHealth = true
+        #expect(AppConfig(defaults: defaults).moodToHealth)
+        #expect(defaults.object(forKey: "oj.moodToHealth") as? Bool == true)
+        config.moodToHealth = false
+        #expect(!AppConfig(defaults: defaults).moodToHealth)
+    }
+
     /// The keyring copy is the server's JSON under `oj.keyring`; a stored value that is not a keyring reads as nil.
     @Test func cachedKeyringPersists() throws {
         let suite = "AppConfigTests-\(UUID().uuidString)"
@@ -66,6 +80,18 @@ struct AppConfigTests {
         #expect(
             info["NSPhotoLibraryUsageDescription"] as? String
                 == "OpenJournal shows your recent photos so you can add them to an entry. It never uploads them.")
+    }
+
+    /// Health: what the card reads (moods too), and the mood check-in's write.
+    @Test func infoPlistExplainsHealthAccess() throws {
+        let info = try #require(Bundle.main.infoDictionary)
+        #expect(
+            info["NSHealthShareUsageDescription"] as? String
+                == "OpenJournal shows your sleep, heart, mood, movement and workouts for the day you write about. "
+                + "Health data stays on this iPhone. Only what you add goes into an entry, encrypted.")
+        #expect(
+            info["NSHealthUpdateUsageDescription"] as? String
+                == "OpenJournal saves the moods you check in to Apple Health when you turn this on in Settings.")
     }
 
     @Test func infoPlistExplainsLocationAndStopsTheLimitedAccessAlert() throws {

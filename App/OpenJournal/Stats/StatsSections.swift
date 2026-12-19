@@ -345,7 +345,7 @@ struct StatsPlacesSection: View {
 
 // MARK: 7. Moods
 
-/// The most common mood words from Apple Journal, and their months.
+/// The most common mood words (the mood check-ins' and Apple Journal's), and their months.
 struct StatsMoodsSection: View {
     let content: ContentStats
 
@@ -355,7 +355,7 @@ struct StatsMoodsSection: View {
     var body: some View {
         let words = content.topMoods.map(\.word)
         let months = StatsChart.months(from: content.moodMonths.map(\.month))
-        StatsSection("Moods", id: "statsMoods", footer: "From Apple Journal's mood data.") {
+        StatsSection("Moods", id: "statsMoods", footer: "From your moods and Apple Journal's mood data.") {
             StatsCard {
                 ForEach(Array(content.topMoods.enumerated()), id: \.offset) { index, mood in
                     if index > 0 { Divider() }

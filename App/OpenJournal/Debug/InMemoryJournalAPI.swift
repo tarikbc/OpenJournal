@@ -82,8 +82,9 @@ extension AppModel {
             config.lockAfter = seconds
         }
         // "-uitest-your-day": the editor's "Your day" card, not asked yet, on the demo Health, calendar and photo
-        // places (`DemoYourDay`). Without it the card is off and has no Health or calendar, so the other UI tests do
-        // not change and no UI test reads this iPhone's Health or calendars.
+        // places (`DemoYourDay`); the demo Health also takes the mood check-ins when Settings turns that on (in memory
+        // only). Without it the card is off and has no Health or calendar, so the other UI tests do not change and no
+        // UI test reads or writes this iPhone's Health or calendars.
         let yourDay = arguments.contains("-uitest-your-day")
         config.yourDay = yourDay ? .notAsked : .off
         let directory = FileManager.default.temporaryDirectory
@@ -144,6 +145,8 @@ extension AppModel {
             if holdsExport { try await Task.sleep(for: .seconds(5)) }
             if failsExport { throw CocoaError(.fileWriteUnknown) }
         }
+        // One demo Health reads and writes, as the app's one `HealthKitReader`.
+        let demoHealth = yourDay ? DemoHealth() : nil
         return AppModel(
             vault: vault, config: config, storeDirectory: directory,
             makeAPI: { _, token in unpaired && token == DemoPairing.firstToken ? DemoPairing.RefusingAPI() : api },
@@ -153,8 +156,8 @@ extension AppModel {
             library: library, placeNames: PlaceNames(naming: DemoPlaceNaming()), placeSearch: DemoPlaceSearch(),
             location: DemoLocation(), mediaSession: DemoImmich.session(), biometryLockedOut: { faceIDLocked },
             currentDate: currentDate, notifications: notifications, marker: marker, exportPause: exportPause,
-            health: yourDay ? DemoHealth() : nil, calendarEvents: yourDay ? DemoCalendar() : nil,
-            dayPlaces: yourDay ? DemoDayPlaces() : nil)
+            health: demoHealth, calendarEvents: yourDay ? DemoCalendar() : nil,
+            dayPlaces: yourDay ? DemoDayPlaces() : nil, moodWriter: demoHealth)
     }
 
     /// "-uitest-reminder-tap <yyyy-MM-dd>": a tap on the reminder for that day at launch, as when a reminder opens the

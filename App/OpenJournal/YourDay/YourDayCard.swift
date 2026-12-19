@@ -92,7 +92,7 @@ struct YourDayCard: View {
     private var intro: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(
-                "See this day's sleep, heart, movement, events and photo places. Tap one to add it to the entry. "
+                "See this day's sleep, heart, mood, movement, events and photo places. Tap one to add it to the entry. "
                     + "Health and calendar data stay on this iPhone."
             )
             .font(.subheadline)

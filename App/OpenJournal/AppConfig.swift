@@ -81,6 +81,13 @@ struct AppConfig {
         set { defaults.set(newValue, forKey: "oj.yourDayExpanded") }
     }
 
+    /// Settings › Your day › "Save moods to Apple Health": off by default. On, the editor writes each mood check-in
+    /// saved with Done to Apple Health as State of Mind. A plain flag: no mood is ever stored here.
+    var moodToHealth: Bool {
+        get { defaults.bool(forKey: "oj.moodToHealth") }
+        set { defaults.set(newValue, forKey: "oj.moodToHealth") }
+    }
+
     /// The chosen first day of the journaling habit ("yyyy-MM-dd"); nil = automatic (`HabitStats.automaticStart`).
     /// A stored value that is not a day reads as nil, and setting one stores nothing.
     var habitStart: String? {

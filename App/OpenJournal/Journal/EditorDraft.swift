@@ -251,9 +251,11 @@ final class EditorDraft: OpenEditorDraft {
     // MARK: Your day
 
     /// The "Your day" card's tap on an item: adds it to the extras, or removes it when it is there
-    /// (`DayItems.toggled`).
+    /// (`DayItems.toggled`). A tap on the Health mood that takes the mood sheet's check-in out of the entry also drops
+    /// its write (`moodToWrite`).
     func toggle(_ item: DayItem) {
         extras = DayItems.toggled(item, in: extras)
+        if let moodToWrite, !extras.contains(moodToWrite.extra) { self.moodToWrite = nil }
     }
 
     func isAdded(_ item: DayItem) -> Bool {
@@ -285,6 +287,44 @@ final class EditorDraft: OpenEditorDraft {
     func insertBullet(_ bullet: String) {
         text = RichMarkdown.appendingBullet(bullet, to: text)
     }
+
+    // MARK: Mood
+
+    /// The entry's mood: its first `mood` extra, read as a check-in (`MoodCheckIn.parse`). Nil without one.
+    var mood: MoodCheckIn? {
+        extras.first { $0.kind == Self.moodKind }.map { MoodCheckIn.parse($0.text) }
+    }
+
+    /// The check-in that Done writes to Apple Health when the user allows it (`EditorServices.finish`): the last one
+    /// saved in the mood sheet in this editor. Nil until then, after "Remove mood", and when a tap on the card's
+    /// Health mood took it out of the entry: an entry's own mood and Health's mood are never written.
+    private(set) var moodToWrite: MoodCheckIn?
+
+    /// The mood sheet's Save: the check-in replaces the entry's first `mood` extra, or goes at the end. Other mood
+    /// extras (an import with two) stay.
+    func setMood(_ checkIn: MoodCheckIn) {
+        let extra = checkIn.extra
+        if let index = extras.firstIndex(where: { $0.kind == Self.moodKind }) {
+            extras[index] = extra
+        } else {
+            extras.append(extra)
+        }
+        moodToWrite = checkIn
+    }
+
+    /// The mood sheet's "Remove mood": removes the entry's first `mood` extra. Nothing goes to Apple Health.
+    func removeMood() {
+        if let index = extras.firstIndex(where: { $0.kind == Self.moodKind }) { extras.remove(at: index) }
+        moodToWrite = nil
+    }
+
+    /// Done saved the entry: the check-in to write, once (a second Done writes nothing more).
+    func takeMoodToWrite() -> MoodCheckIn? {
+        defer { moodToWrite = nil }
+        return moodToWrite
+    }
+
+    private static let moodKind = "mood"
 
     // MARK: Saving
 
