@@ -58,6 +58,22 @@ struct EntryMapTests {
         #expect(EntryMapContent.photoText(12) == "12 photos")
     }
 
+    /// VoiceOver: each "Open in Maps" button says which place it opens; photo spots get a number when there are
+    /// several.
+    @Test func openInMapsLabels() {
+        let places = EntryMapContent(entry: mapEntry("2026-12-01", places: [casa, praia]), positions: [:]).rows
+        #expect(
+            places.map { EntryMapContent.openLabel(for: $0, in: places) } == ["Open Casa in Maps", "Open Praia in Maps"])
+
+        let positions = [aid(1): P, aid(2): north(P, 5_000)]
+        let spots = EntryMapContent(entry: mapEntry("2026-12-01", photos: [1, 2]), positions: positions).rows
+        #expect(
+            spots.map { EntryMapContent.openLabel(for: $0, in: spots) }
+                == ["Open photo location 1 in Maps", "Open photo location 2 in Maps"])
+        let one = EntryMapContent(entry: mapEntry("2026-12-01", photos: [1]), positions: positions).rows
+        #expect(one.map { EntryMapContent.openLabel(for: $0, in: one) } == ["Open photo location in Maps"])
+    }
+
     @Test func noRows() {
         #expect(EntryMapContent(entry: mapEntry("2026-12-01"), positions: [:]).rows.isEmpty)
         // Photos with no position yet (or none in Immich), and a place at 0,0.

@@ -243,10 +243,19 @@ struct CollageView: View {
         }
     }
 
-    /// "Open photo 1 of 5", "Open video 2 of 5", "Open 2 more photos".
+    /// "Open photo 1 of 5", "Open video 2 of 5", "Open 2 more photos" (the media after the cell: "videos" when all are
+    /// videos, "photos and videos" when both).
     static func cellLabel(_ media: [MediaRef], index: Int, more: Int) -> String {
         if more > 0 {
-            return more == 1 ? "Open 1 more photo" : "Open \(more) more photos"
+            let hidden = media.dropFirst(index + 1).prefix(more)
+            let videos = hidden.count { $0.type == .video }
+            let kind =
+                switch (videos, hidden.count - videos) {
+                case (0, _): more == 1 ? "photo" : "photos"
+                case (_, 0): more == 1 ? "video" : "videos"
+                default: "photos and videos"
+                }
+            return "Open \(more) more \(kind)"
         }
         let kind =
             switch media[index].type {

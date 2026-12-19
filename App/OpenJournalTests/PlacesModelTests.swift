@@ -83,6 +83,39 @@ struct PlacesModelTests {
         #expect(model.immichLine == nil)
     }
 
+    /// The map's framing waits for this page's photo read, not for the store's state: the store may already hold
+    /// points (an entry read before) and be idle when the page opens, before the page's read starts.
+    @Test func photoReadIsPendingUntilThePageReadEnds() async throws {
+        let (journal, saved) = try await journal([
+            mapEntry("2026-12-01", photos: [1]),
+            mapEntry("2026-12-02", photos: [2]),
+        ])
+        defer { journal.cleanUp() }
+        let gate = TestGate()
+        let source = FakePositionSource(
+            assets: [asset(1, point: P), asset(2, on: "2026-12-02", point: praiaPoint)], gates: [aid(2): gate])
+        let positions = PhotoPositions(source: source)
+        // An entry was read before: its point is in the store, which is idle now.
+        await positions.load(saved.filter { $0.day == "2026-12-01" })
+        #expect(positions.positions.count == 1)
+
+        let model = PlacesModel(repository: journal.repository, positions: positions)
+        #expect(model.isReadingPhotos)
+        let appear = Task { await model.appear() }
+        #expect(await eventually { source.idCalls.contains(aid(2)) })
+        #expect(model.isReadingPhotos)
+        gate.open()
+        await appear.value
+        #expect(!model.isReadingPhotos)
+        #expect(positions.positions.count == 2)
+
+        // No Immich: the read ends at once.
+        let offline = PlacesModel(repository: journal.repository, positions: PhotoPositions(source: nil))
+        #expect(offline.isReadingPhotos)
+        await offline.appear()
+        #expect(!offline.isReadingPhotos)
+    }
+
     @Test func offlineShowsEntryPlaces() async throws {
         let (journal, saved) = try await journal([
             mapEntry("2026-12-01", places: [casa]),
@@ -233,6 +266,73 @@ struct PlacesModelTests {
         let e2 = UUID()
         let ids = PlacesMapView.entryIDs(of: [pin("p1", entry: e1), pin("p2", entry: e1), pin("p3", entry: e2)])
         #expect(ids == [e1, e2])
+    }
+
+    /// The map frames itself once: on the focus, or on the pins when one is an entry's place. With photo pins only
+    /// (no entry has a place), the first frame is on the first photo pins, and the map frames again on every pin when
+    /// the photo read ends, unless the user moved the map before.
+    @Test func framingWaitsForPhotoPlaces() {
+        // A focus or a place pin: framed at once, never again.
+        var focused = PlacesFraming()
+        let focusSteps = [
+            focused.shouldFrame(hasFocus: true, kinds: [], isReading: true),
+            focused.shouldFrame(hasFocus: true, kinds: [.place], isReading: false),
+        ]
+        #expect(focusSteps == [true, false])
+        var places = PlacesFraming()
+        let placeSteps = [
+            places.shouldFrame(hasFocus: false, kinds: [], isReading: true),
+            places.shouldFrame(hasFocus: false, kinds: [.photo, .place], isReading: true),
+            places.shouldFrame(hasFocus: false, kinds: [.photo, .place, .photo], isReading: false),
+        ]
+        #expect(placeSteps == [false, true, false])
+
+        // Photo pins only: framed on the first ones, then once more at the end of the read.
+        var photos = PlacesFraming()
+        let photoSteps = [
+            photos.shouldFrame(hasFocus: false, kinds: [.photo], isReading: true),
+            photos.shouldFrame(hasFocus: false, kinds: [.photo, .photo], isReading: true),
+            photos.shouldFrame(hasFocus: false, kinds: [.photo, .photo, .photo], isReading: false),
+            photos.shouldFrame(hasFocus: false, kinds: [.photo, .photo, .photo], isReading: false),
+        ]
+        #expect(photoSteps == [true, false, true, false])
+
+        // The user moved the map: the end of the read does not move it.
+        var moved = PlacesFraming()
+        let first = moved.shouldFrame(hasFocus: false, kinds: [.photo], isReading: true)
+        moved.userMoved()
+        let atEnd = moved.shouldFrame(hasFocus: false, kinds: [.photo, .photo], isReading: false)
+        #expect(first && !atEnd)
+
+        // No pin shows when the read ends (a year chip, deleted entries): no frame then, and none later.
+        var empty = PlacesFraming()
+        let emptySteps = [
+            empty.shouldFrame(hasFocus: false, kinds: [.photo], isReading: true),
+            empty.shouldFrame(hasFocus: false, kinds: [], isReading: false),
+            empty.shouldFrame(hasFocus: false, kinds: [.photo], isReading: false),
+        ]
+        #expect(emptySteps == [true, false, false])
+
+        // Photo pins and no read running: one frame only.
+        var done = PlacesFraming()
+        let doneSteps = [
+            done.shouldFrame(hasFocus: false, kinds: [.photo], isReading: false),
+            done.shouldFrame(hasFocus: false, kinds: [.photo, .photo], isReading: false),
+        ]
+        #expect(doneSteps == [true, false])
+    }
+
+    /// VoiceOver: a group of pins says how many places and photo locations it holds, and pins and groups say what a
+    /// tap does.
+    @Test func groupLabels() {
+        #expect(PlacesMapView.groupLabel([.place]) == "1 place")
+        #expect(PlacesMapView.groupLabel([.place, .place, .place]) == "3 places")
+        #expect(PlacesMapView.groupLabel([.photo, .photo]) == "2 photo locations")
+        #expect(PlacesMapView.groupLabel([.photo]) == "1 photo location")
+        #expect(PlacesMapView.groupLabel([.place, .photo, .place]) == "2 places and 1 photo location")
+        #expect(PlacesMapView.groupLabel([.place, .photo, .photo]) == "1 place and 2 photo locations")
+        #expect(PlacesMapView.pinHint == "Shows its entries.")
+        #expect(PlacesMapView.groupHint == "Shows their entries.")
     }
 
     /// The lock: the store is cleared and the repository closed. The page that still holds them shows no photo pin,

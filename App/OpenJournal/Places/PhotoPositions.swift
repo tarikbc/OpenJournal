@@ -142,7 +142,8 @@ final class PhotoPositions {
         let batches = batches(for: entries)
         let total = batches.reduce(0) { $0 + $1.entries }
         guard total > 0 else {
-            state = .finished
+            // After a failed read, the photos that failed are still not read: the Immich line stays.
+            if state != .unavailable { state = .finished }
             return
         }
         state = .loading(done: 0, total: total)

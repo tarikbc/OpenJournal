@@ -80,6 +80,14 @@ struct TimelineTests {
 
         #expect(CollageView.cellLabel([Self.immich(1), Self.immich(2, .video)], index: 1, more: 0) == "Open video 2 of 2")
         #expect(CollageView.cellLabel([Self.immich(1)], index: 0, more: 2) == "Open 2 more photos")
+        // The media under "+N" are those after the cell: their kind names them.
+        let mixed = [Self.immich(1), Self.immich(2), Self.immich(3), Self.immich(4, .video), Self.immich(5)]
+        #expect(CollageView.cellLabel(mixed, index: 2, more: 2) == "Open 2 more photos and videos")
+        let videos = [Self.immich(1), Self.immich(2), Self.immich(3), Self.immich(4, .video), Self.immich(5, .video)]
+        #expect(CollageView.cellLabel(videos, index: 2, more: 2) == "Open 2 more videos")
+        #expect(CollageView.cellLabel(Array(videos.prefix(4)), index: 2, more: 1) == "Open 1 more video")
+        let live = [Self.immich(1), Self.immich(2), Self.immich(3), Self.immich(4, .livePhoto)]
+        #expect(CollageView.cellLabel(live, index: 2, more: 1) == "Open 1 more photo")
         #expect(
             CollageView.cellLabel([Self.pending("A/L0/001")], index: 0, more: 0)
                 == "Open photo 1 of 1, still on this iPhone")

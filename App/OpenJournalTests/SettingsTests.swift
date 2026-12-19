@@ -271,7 +271,8 @@ struct SettingsTests {
         let video = VideoModel(
             assetId: UUID().uuidString,
             media: FakeMedia(
-                picture: .failure(URLError(.notConnectedToInternet)), video: URL(string: "https://example.test/v")!))
+                picture: .failure(URLError(.notConnectedToInternet)), video: URL(string: "https://example.test/v")!),
+            statuses: VideoModel.steady)
         model.videoPlayback.add(video)
         await video.load()
         guard case .ready(let player) = video.state else {
@@ -318,6 +319,17 @@ struct SettingsTests {
         // Never more than an hour.
         model.setLockAfter(99_999)
         #expect(rig.stored.lockAfter == 3600 && model.lock.lockAfter == 3600)
+    }
+
+    /// The export leaves out the entries that do not open (`JournalRepository.unreadableCount`); its footer says so.
+    @Test func exportFooterCountsUnreadableEntries() {
+        #expect(SettingsCopy.exportFooter(unreadable: 0) == SettingsCopy.exportFooter)
+        #expect(
+            SettingsCopy.exportFooter(unreadable: 1)
+                == SettingsCopy.exportFooter + " 1 entry cannot be read on this iPhone and is not in the export.")
+        #expect(
+            SettingsCopy.exportFooter(unreadable: 3)
+                == SettingsCopy.exportFooter + " 3 entries cannot be read on this iPhone and are not in the export.")
     }
 
     @Test func appearanceStored() throws {

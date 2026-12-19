@@ -102,10 +102,29 @@ final class NotificationRouter: NSObject, UNUserNotificationCenterDelegate {
         await open(day: day)
     }
 
-    /// A reminder that comes while the app is open shows as a banner too.
+    /// How a reminder that comes while the app is open shows: as a banner too, but only in the list while the editor
+    /// is open on the reminder's day (that day is being written). "Test now" (`BedtimeCheck.testID`) always shows its
+    /// banner.
+    nonisolated static func presentation(
+        id: String, day: String?, editorDay: String?
+    ) -> UNNotificationPresentationOptions {
+        if id != BedtimeCheck.testID, let day, day == editorDay { return [.list] }
+        return [.banner, .list]
+    }
+
+    /// `presentation(id:day:editorDay:)` for a request as the notification center gives it.
+    nonisolated static func presentation(
+        for request: UNNotificationRequest, editorDay: String?
+    ) -> UNNotificationPresentationOptions {
+        presentation(
+            id: request.identifier, day: request.content.userInfo[dayKey] as? String, editorDay: editorDay)
+    }
+
     nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter, willPresent notification: UNNotification
     ) async -> UNNotificationPresentationOptions {
-        [.banner, .list]
+        let request = notification.request
+        let editorDay = await model?.openEditorDay
+        return Self.presentation(for: request, editorDay: editorDay)
     }
 }

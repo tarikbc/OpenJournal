@@ -39,6 +39,21 @@ struct EntryMapContent: Equatable {
         }
     }
 
+    /// What VoiceOver says for a row's "Open in Maps": "Open Casa in Maps"; for photo spots, which spot ("Open photo
+    /// location 2 in Maps") when the entry has more than one.
+    static func openLabel(for row: Row, in rows: [Row]) -> String {
+        switch row.kind {
+        case .place:
+            return "Open \(row.title) in Maps"
+        case .photo:
+            let spots = rows.filter { $0.kind == .photo }
+            guard spots.count > 1, let index = spots.firstIndex(where: { $0.id == row.id }) else {
+                return "Open photo location in Maps"
+            }
+            return "Open photo location \(index + 1) in Maps"
+        }
+    }
+
     /// "1 photo", "3 photos".
     static func photoText(_ count: Int) -> String {
         count == 1 ? "1 photo" : "\(count) photos"
@@ -212,7 +227,7 @@ struct EntryMapView: View {
                         map(rows)
                             .frame(height: (proxy.size.height * Self.mapShare).rounded())
                         List(rows) { row in
-                            EntryMapRowView(row: row)
+                            EntryMapRowView(row: row, openLabel: EntryMapContent.openLabel(for: row, in: rows))
                         }
                         .listStyle(.insetGrouped)
                     }
@@ -254,6 +269,8 @@ struct EntryMapView: View {
 /// under the text.
 private struct EntryMapRowView: View {
     let row: EntryMapContent.Row
+    /// VoiceOver's name for the button (`EntryMapContent.openLabel(for:in:)`).
+    let openLabel: String
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
@@ -281,6 +298,9 @@ private struct EntryMapRowView: View {
             .accessibilityElement(children: .combine)
             Button("Open in Maps") { MapsLink.open(name: row.title, point: row.point) }
                 .buttonStyle(.bordered)
+                .accessibilityLabel(openLabel)
+                // Voice Control: "Tap Open in Maps" (the button's text) works too.
+                .accessibilityInputLabels(["Open in Maps", openLabel])
                 .accessibilityIdentifier("openInMapsButton")
         }
         .accessibilityElement(children: .contain)

@@ -29,6 +29,8 @@ final class PlacesModel {
     var selection: PlaceSelection?
     /// Where the page opened, when it opened on a place.
     let focus: PlacesFocus?
+    /// Set when `appear()`'s read ended (not when it was cancelled).
+    private(set) var photoReadDone = false
 
     @ObservationIgnored private let repository: JournalRepository
     @ObservationIgnored private let positions: PhotoPositions
@@ -48,6 +50,12 @@ final class PlacesModel {
     /// The pins of the chosen year: the entries' places, and their photo spots once read.
     var pins: [MapPin] {
         JournalMap.pins(for: repository.entries, positions: positions.positions, year: year)
+    }
+
+    /// This page's photo read has not ended yet (the store may hold points from before and be idle). The map frames
+    /// once more when it ends (`PlacesFraming`). It changes once, not with the read's progress.
+    var isReadingPhotos: Bool {
+        !photoReadDone
     }
 
     /// "Finding photo places… 120 of 300" while the store reads; nil otherwise.
@@ -76,6 +84,7 @@ final class PlacesModel {
     /// task stops the read and keeps what it finished.
     func appear() async {
         await positions.load(repository.entries)
+        if !Task.isCancelled { photoReadDone = true }
     }
 
     /// Opens the sheet of these entries (each once); nothing for none.

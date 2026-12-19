@@ -106,6 +106,45 @@ struct ImmichMediaTests {
         await #expect(throws: ImmichError.unauthorized) { _ = try await refused.exists(id: present) }
     }
 
+    /// The journal's lock closes the media layer: no request with the key starts while it is closed (a picture on
+    /// disk still shows), and a cell that tries again then sends nothing. The unlock opens it again.
+    @MainActor @Test func closedMediaSendsNothing() async throws {
+        let folder = TemporaryFolder()
+        defer { folder.cleanUp() }
+        let id = UUID().uuidString.lowercased()
+        let immich = FakeImmichServer(assets: [id], videos: [id])
+        let media = immich.media(store: ThumbnailStore(directory: folder.url))
+        #expect(media.isOpen)
+        media.close()
+        #expect(!media.isOpen)
+        await #expect(throws: CancellationError.self) { _ = try await media.thumbnail(id: id) }
+        await #expect(throws: CancellationError.self) { _ = try await media.exists(id: id) }
+        await #expect(throws: CancellationError.self) { _ = try await media.playbackSource(id: id) }
+        #expect(immich.requests.isEmpty)
+
+        // A cell that was offline tries again under the lock: nothing goes out, and it shows no new state.
+        let network = NetworkGeneration()
+        let selector = EndpointSelector(away: immich.url, home: nil, probe: { _ in false }, network: network)
+        let gated = ImmichMedia(
+            selector: selector, apiKey: "test-key", store: ThumbnailStore(directory: folder.url),
+            session: StubURLProtocol.session())
+        gated.close()
+        let model = MediaImageModel(
+            ref: MediaRef(link: .immich(assetId: id), type: .photo), size: .thumbnail, media: gated,
+            retryDelay: .milliseconds(20), retrySettle: .milliseconds(5))
+        let running = Task { await model.run() }
+        try await Task.sleep(for: .milliseconds(150))
+        network.advance()
+        try await Task.sleep(for: .milliseconds(50))
+        running.cancel()
+        await running.value
+        #expect(immich.requests.isEmpty)
+
+        media.open()
+        #expect(try await media.exists(id: id))
+        #expect(immich.requests.count == 1)
+    }
+
     @Test func notAnAssetIdIsNeverSent() async throws {
         let folder = TemporaryFolder()
         defer { folder.cleanUp() }
