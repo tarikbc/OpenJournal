@@ -2,8 +2,9 @@ import Foundation
 import HealthKit
 import OpenJournalCore
 
+/// A heart value Health averages per day: the resting heart rate. (HRV comes from its samples: `SampleMetric`.)
 enum HeartMetric: Sendable {
-    case hrv, resting
+    case resting
 }
 
 enum MovementMetric: Sendable {
@@ -28,10 +29,9 @@ protocol HealthReading: Sendable {
     func requestAccess() async
     /// The sleep samples that overlap `interval`.
     func sleepSamples(in interval: DateInterval) async throws -> [SleepSample]
-    /// The average of each of the `days` days from `start` (one-day buckets from `start`), keyed by "yyyy-MM-dd": HRV
-    /// by journal day (05:00 to 05:00 in `timeZone`, `start` at 05:00), resting heart rate by calendar day (`start` at
-    /// 00:00), because the Watch writes one resting sample per calendar day, just after midnight. A day with no
-    /// samples has no key.
+    /// The average of each of the `days` days from `start` (one-day buckets from `start`, at 00:00 in `timeZone`),
+    /// keyed by "yyyy-MM-dd": the resting heart rate by calendar day, because the Watch writes one resting sample per
+    /// calendar day, just after midnight. A day with no samples has no key.
     func dailyAverages(_ metric: HeartMetric, from start: Date, days: Int, timeZone: TimeZone) async throws
         -> [String: Double]
     /// The total over `interval` (steps, or minutes); nil when Health has none.
@@ -124,20 +124,16 @@ struct HealthKitReader: HealthReading {
         var result: [String: Double] = [:]
         for statistics in try await descriptor.result(for: store).statistics() {
             guard let average = statistics.averageQuantity() else { continue }
-            let key = Self.dayKey(metric, start: statistics.startDate, end: statistics.endDate, timeZone: timeZone)
+            let key = Self.dayKey(start: statistics.startDate, end: statistics.endDate, timeZone: timeZone)
             result[key] = average.doubleValue(for: unit)
         }
         return result
     }
 
-    /// The day a bucket of `dailyAverages` counts for: the day of its middle, so a daylight saving change that moves
-    /// the bucket's ends by an hour does not move its day. Resting heart rate: the calendar day; HRV: the journal day.
-    static func dayKey(_ metric: HeartMetric, start: Date, end: Date, timeZone: TimeZone) -> String {
-        let middle = start.addingTimeInterval(end.timeIntervalSince(start) / 2)
-        return switch metric {
-        case .resting: EntryDay.string(from: middle, timeZone: timeZone)
-        case .hrv: EntryDay.journalDay(for: middle, timeZone: timeZone)
-        }
+    /// The calendar day a bucket of `dailyAverages` counts for: the day of its middle, so a daylight saving change
+    /// that moves the bucket's ends by an hour does not move its day.
+    static func dayKey(start: Date, end: Date, timeZone: TimeZone) -> String {
+        EntryDay.string(from: start.addingTimeInterval(end.timeIntervalSince(start) / 2), timeZone: timeZone)
     }
 
     func total(_ metric: MovementMetric, in interval: DateInterval) async throws -> Double? {
@@ -239,7 +235,6 @@ struct HealthKitReader: HealthReading {
 
     private static func quantity(_ metric: HeartMetric) -> (HKQuantityType, HKUnit) {
         switch metric {
-        case .hrv: (HKQuantityType(.heartRateVariabilitySDNN), .secondUnit(with: .milli))
         case .resting: (HKQuantityType(.restingHeartRate), .count().unitDivided(by: .minute()))
         }
     }

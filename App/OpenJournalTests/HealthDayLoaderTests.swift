@@ -244,30 +244,23 @@ struct HealthDayLoaderTests {
         #expect(day.weekWorkouts == 2)
     }
 
-    /// A Health statistics bucket counts for the day of its middle: resting heart rate for the calendar day, HRV for
-    /// the journal day. A daylight saving change that moves a bucket's ends by an hour does not move its day.
+    /// A Health statistics bucket of resting heart rate counts for the calendar day of its middle. A daylight saving
+    /// change that moves a bucket's ends by an hour does not move its day.
     @Test func averageBucketsKeyByTheirMiddle() throws {
         #expect(
-            HealthKitReader.dayKey(.resting, start: Self.at(12, 19, 0), end: Self.at(12, 20, 0), timeZone: Self.zone)
-                == "2026-12-19")
-        #expect(
-            HealthKitReader.dayKey(.hrv, start: Self.at(12, 19, 5), end: Self.at(12, 20, 5), timeZone: Self.zone)
+            HealthKitReader.dayKey(start: Self.at(12, 19, 0), end: Self.at(12, 20, 0), timeZone: Self.zone)
                 == "2026-12-19")
 
         // New York leaves daylight saving time at 02:00 on 1 November 2026: that day lasts 25 hours. Buckets of 24
-        // hours then start an hour early: at 04:00 instead of 05:00 (HRV), at 23:00 the day before instead of 00:00
-        // (resting heart rate). Their start would give the day before; their middle gives the right day.
+        // hours then start an hour early: at 23:00 the day before instead of 00:00. Their start would give the day
+        // before; their middle gives the right day.
         let york = try #require(TimeZone(identifier: "America/New_York"))
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = york
         func nyc(_ day: Int, _ hour: Int) throws -> Date {
             try #require(calendar.date(from: DateComponents(year: 2026, month: 11, day: day, hour: hour)))
         }
-        #expect(
-            HealthKitReader.dayKey(.hrv, start: try nyc(2, 4), end: try nyc(3, 4), timeZone: york) == "2026-11-02")
-        #expect(
-            HealthKitReader.dayKey(.resting, start: try nyc(1, 23), end: try nyc(2, 23), timeZone: york)
-                == "2026-11-02")
+        #expect(HealthKitReader.dayKey(start: try nyc(1, 23), end: try nyc(2, 23), timeZone: york) == "2026-11-02")
     }
 
     /// Health's "no data" error is no total, not a failure.

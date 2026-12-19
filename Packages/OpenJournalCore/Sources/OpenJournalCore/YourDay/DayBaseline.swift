@@ -5,8 +5,8 @@ public enum Trend: Sendable, Equatable {
     case lower, higher
 }
 
-/// The usual value of a person's sleep, HRV or resting heart rate: the median of the days before. Without enough
-/// history there is no usual value, so no trend.
+/// The usual value of a person's sleep: the median of the days before. Without enough history there is no usual
+/// value, so no trend. (The stress estimate has its own baselines: `StressModel`.)
 public enum DayBaseline {
     /// How many days before the day count for the usual value.
     public static let days = 30
@@ -14,12 +14,8 @@ public enum DayBaseline {
     public static let minimumDays = 7
     /// Sleep is "less/more than usual" from 30 minutes away.
     public static let sleepMargin: TimeInterval = 1800
-    /// HRV is "lower/higher than usual" from 15 % away.
-    public static let hrvRatio = 0.15
-    /// Resting heart rate is "higher/lower than usual" from 3 bpm away.
-    public static let restingMargin = 3.0
 
-    /// A margin that is hit exactly counts, whatever the floating point error (50 x 0.85 must count).
+    /// A margin that is hit exactly counts, whatever the floating point error.
     private static let tolerance = 1e-9
 
     /// The median of the finite values (the mean of the two middle ones for an even count). Nil for fewer than
@@ -36,21 +32,6 @@ public enum DayBaseline {
         let difference = asleep - usual
         if difference <= -sleepMargin + tolerance { return .lower }
         if difference >= sleepMargin - tolerance { return .higher }
-        return nil
-    }
-
-    public static func hrvTrend(_ value: Double, history: [Double]) -> Trend? {
-        guard value.isFinite, let usual = median(history), usual > 0 else { return nil }
-        if value <= usual * (1 - hrvRatio) + tolerance { return .lower }
-        if value >= usual * (1 + hrvRatio) - tolerance { return .higher }
-        return nil
-    }
-
-    public static func restingTrend(_ value: Double, history: [Double]) -> Trend? {
-        guard value.isFinite, let usual = median(history) else { return nil }
-        let difference = value - usual
-        if difference >= restingMargin - tolerance { return .higher }
-        if difference <= -restingMargin + tolerance { return .lower }
         return nil
     }
 

@@ -101,14 +101,8 @@ struct DemoHealth: HealthReading {
         else { return [:] }
         var averages: [String: Double] = [:]
         for index in 0..<days {
-            let isLast = index == days - 1
-            let value: Double =
-                switch metric {
-                case .hrv: isLast ? 38 : 52
-                // 54, 56 and 58 bpm in turn (usually 56), 59 on the day.
-                case .resting: isLast ? 59 : [54, 56, 58][index % 3]
-                }
-            averages[first.adding(days: index).text] = value
+            // Resting heart rate: 54, 56 and 58 bpm in turn (usually 56), 59 on the day.
+            averages[first.adding(days: index).text] = index == days - 1 ? 59 : [54, 56, 58][index % 3]
         }
         return averages
     }
