@@ -64,6 +64,16 @@ import Testing
         #expect(only(DayFacts(day: "d", events: [event("Holiday", allDay: true)])) == ["How did Holiday go?"])
     }
 
+    /// An event without a title (empty or only spaces) gets no prompt: never "How did  go?".
+    @Test func blankEventTitleIsSkipped() {
+        func only(_ events: [EventFact]) -> [String] {
+            DayPrompts.prompts(DayFacts(day: "d", events: events), placeCount: 0, isToday: true)
+        }
+        #expect(only([event(" \n\t", allDay: false), event("Dentist", allDay: false)]) == ["How did Dentist go?"])
+        #expect(only([event("", allDay: false), event("Holiday", allDay: true)]) == ["How did Holiday go?"])
+        #expect(only([event("  ", allDay: false), event("", allDay: true)]) == ["What was the best moment of the day?"])
+    }
+
     @Test func lastWorkoutNames() {
         let early = WorkoutFact(id: "a", name: "Yoga", noun: "session", start: start, duration: 60, distance: nil)
         let late = WorkoutFact(

@@ -6,7 +6,8 @@ public enum DayPrompts {
     public static let maxPrompts = 3
 
     /// At most `maxPrompts`, in this order: sleep, HRV or resting heart rate, the day's last workout, many places, the
-    /// first event that is not all-day. With none of them, one general prompt.
+    /// first event that is not all-day (else the first all-day event). An event without a title gets no prompt. With
+    /// none of them, one general prompt.
     public static func prompts(_ facts: DayFacts, placeCount: Int, isToday: Bool) -> [String] {
         var result: [String] = []
         if let sleep = facts.sleep, let trend = sleep.trend, let asleep = DayText.duration(sleep.night.asleep) {
@@ -30,8 +31,12 @@ public enum DayPrompts {
                     : "How was \(the) \(workout.noun)?")
         }
         if placeCount >= 2 { result.append("You were at \(placeCount) places. What was the best moment?") }
-        if let event = facts.events.first(where: { !$0.isAllDay }) ?? facts.events.first {
-            result.append("How did \(DayText.oneLine(event.title)) go?")
+        let titled = facts.events.compactMap { event -> (title: String, isAllDay: Bool)? in
+            let title = DayText.oneLine(event.title)
+            return title.isEmpty ? nil : (title, event.isAllDay)
+        }
+        if let event = titled.first(where: { !$0.isAllDay }) ?? titled.first {
+            result.append("How did \(event.title) go?")
         }
         if result.isEmpty { return ["What was the best moment of the day?"] }
         return Array(result.prefix(maxPrompts))
