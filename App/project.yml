@@ -32,6 +32,7 @@ targets:
         NSLocalNetworkUsageDescription: OpenJournal connects to your server and Immich on your home network.
         NSPhotoLibraryUsageDescription: OpenJournal shows your recent photos so you can add them to an entry. It never uploads them.
         NSLocationWhenInUseUsageDescription: OpenJournal adds your current place to an entry when you ask.
+        NSHealthShareUsageDescription: OpenJournal shows your sleep, heart, movement and workouts for the day you write about. Health data stays on this iPhone. Only what you add goes into an entry, encrypted.
         # Limited photo access: no surprise system alert; Today's photos offers "Choose more photos" instead.
         PHPhotoLibraryPreventAutomaticLimitedAccessAlert: true
         # Plain HTTP only to local hosts (.local names, private IPs): the home addresses. All else keeps ATS defaults.
@@ -40,6 +41,12 @@ targets:
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
+    # Health is only read (the "Your day" card); nothing is written to it.
+    entitlements:
+      path: OpenJournal/OpenJournal.entitlements
+      properties:
+        com.apple.developer.healthkit: true
+        com.apple.developer.healthkit.access: []
     settings:
       base:
         TARGETED_DEVICE_FAMILY: "1"
