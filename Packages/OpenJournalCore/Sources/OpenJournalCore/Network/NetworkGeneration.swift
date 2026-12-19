@@ -39,6 +39,21 @@ public final class NetworkGeneration: Sendable {
         return stream
     }
 
+    /// Returns at the first `advance()` after the value `seen` (at once when the value already moved past it), or when
+    /// the task is cancelled. Unlike a `changes()` reader that stops early, it leaves no watcher behind.
+    public func waitForChange(after seen: Int) async {
+        let (stream, continuation) = AsyncStream<Int>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let id = UUID()
+        continuation.onTermination = { [weak self] _ in
+            self?.state.withLock { _ = $0.watchers.removeValue(forKey: id) }
+        }
+        state.withLock { $0.watchers[id] = continuation }
+        defer { continuation.finish() }
+        // Checked after the watcher is in: a change between the two is not missed.
+        guard value == seen else { return }
+        for await _ in stream { return }
+    }
+
     /// Streams that are still read (for tests).
     var watcherCount: Int { state.withLock { $0.watchers.count } }
 }

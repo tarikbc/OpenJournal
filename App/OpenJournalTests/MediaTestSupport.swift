@@ -87,31 +87,45 @@ struct FakeImmichServer {
 /// A fake `MediaLoading` with set answers. It counts the lookups.
 final class FakeMedia: MediaLoading, @unchecked Sendable {
     private let lock = NSLock()
-    private let picture: Result<UIImage, Error>
+    private var _picture: Result<UIImage, Error>
+    private var _imageCalls = 0
     private let existence: Result<Bool, Error>
     private let memory: UIImage?
     private let disk: [ImmichMediaSize: UIImage]
     private let video: URL?
+    private let videoFailure: (any Error)?
     let network: NetworkGeneration?
     private var _existsCalls = 0
 
     init(
         picture: Result<UIImage, Error>, existence: Result<Bool, Error> = .success(true), memory: UIImage? = nil,
-        disk: [ImmichMediaSize: UIImage] = [:], video: URL? = nil, network: NetworkGeneration? = nil
+        disk: [ImmichMediaSize: UIImage] = [:], video: URL? = nil, videoFailure: (any Error)? = nil,
+        network: NetworkGeneration? = nil
     ) {
-        self.picture = picture
+        _picture = picture
         self.existence = existence
         self.memory = memory
         self.disk = disk
         self.video = video
+        self.videoFailure = videoFailure
         self.network = network
     }
 
     var existsCalls: Int { lock.withLock { _existsCalls } }
+    var imageCalls: Int { lock.withLock { _imageCalls } }
+
+    /// The answer to `image(id:size:)`: change it to bring Immich back.
+    var picture: Result<UIImage, Error> {
+        get { lock.withLock { _picture } }
+        set { lock.withLock { _picture = newValue } }
+    }
 
     func cachedImage(id: String, size: ImmichMediaSize) -> UIImage? { memory }
     func storedImage(id: String, size: ImmichMediaSize) async -> UIImage? { disk[size] }
-    func image(id: String, size: ImmichMediaSize) async throws -> UIImage { try picture.get() }
+    func image(id: String, size: ImmichMediaSize) async throws -> UIImage {
+        lock.withLock { _imageCalls += 1 }
+        return try picture.get()
+    }
 
     func exists(id: String) async throws -> Bool {
         lock.withLock { _existsCalls += 1 }
@@ -119,8 +133,17 @@ final class FakeMedia: MediaLoading, @unchecked Sendable {
     }
 
     func playbackAsset(id: String) async throws -> AVURLAsset {
+        if let videoFailure { throw videoFailure }
         guard let video else { throw URLError(.notConnectedToInternet) }
         return AVURLAsset(url: video)
+    }
+}
+
+extension VideoModel {
+    /// A player item status that never changes: tests whose players stream from hosts that do not exist (AVFoundation
+    /// does not use the stub) never see their items fail.
+    static let steady: (AVPlayerItem) -> AsyncStream<AVPlayerItem.Status> = { _ in
+        AsyncStream { $0.yield(.unknown) }
     }
 }
 

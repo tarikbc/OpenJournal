@@ -242,6 +242,14 @@ Other commands, run the same way:
 | `openjournal revoke <id>` | Revokes a device: its token stops working at once |
 | `openjournal keyring-reset` | Deletes the stored key copy, only while the server holds no entries and no attachments (for a new journal whose recovery key was never saved) |
 
+**Pair again.** A pairing that stops before its end (Cancel, or the app leaves) can leave a device
+on the server that no app uses. In `openjournal devices` it has the same name as your iPhone, and
+its last-seen time stays at the time of that pairing. Revoke it with `openjournal revoke <id>`. If
+Pair again says "This server holds another journal" for your own server, the iPhone keeps an old
+copy of the journal key. Delete the app, install it again and set it up with your recovery key. A
+new install starts empty, so first use Export as Markdown (Settings) to keep the entries that this
+iPhone has not sent.
+
 **Backups.** Every day at `OPENJOURNAL_SNAPSHOT_HOUR` (default 3, in the `TZ` zone) the server
 writes a snapshot of its database to `data/snapshots` and keeps the last 7. Back up the `data`
 folder. The journal in it is encrypted, so the backup can go to another disk or service.
@@ -312,7 +320,8 @@ Its [README](Tools/openjournal-migrate/README.md) has the full procedure and its
 - **To Immich:** day searches, checksum searches for photos still on the iPhone, and requests for
   thumbnails, previews and photo locations. All of them only read.
 - **To Apple Maps:** the words of a place search, the points that need a place name or a map
-  picture, and the map tiles of the maps on screen.
+  picture, and the map tiles of the maps on screen. These include the maps around the places where
+  your photos were taken. Apple says that Maps does not link these requests to your Apple Account.
 - **Your day:** the editor's card reads Apple Health (sleep, heart rate variability, resting heart
   rate, steps, exercise minutes, workouts, distance, time in daylight and State of Mind) and your
   calendars. It asks for access only from the card, after you tap "Show my day" or turn the card on
@@ -322,9 +331,9 @@ Its [README](Tools/openjournal-migrate/README.md) has the full procedure and its
   what you tap goes into an entry, which is end-to-end encrypted like every entry.
 - **Mood check-in:** a mood you check in goes into the entry, encrypted. It goes to Apple Health as
   State of Mind only when "Save moods to Apple Health" is on in Settings › Your day (off by default;
-  turning it on asks Health first), and only when you finish the entry with Done: Cancel never
-  writes. Words that are not Apple's stay in the entry only. Moods are not stored anywhere else or
-  logged.
+  turning it on asks Health first), and only when you finish the entry with Done (or Keep changes
+  after Cancel): Discard never writes. Words that are not Apple's stay in the entry only. Moods are
+  not stored anywhere else or logged.
 - **Dictation:** the microphone is on only while you dictate in the editor, and the permission is
   asked at the first tap on the microphone button. Speech is turned into text on the iPhone. The
   audio is not saved, sent or logged, and only the finished text goes into the entry, encrypted like

@@ -65,6 +65,18 @@ final class MediaImageModel {
         case onIPhone
         /// "Processing in Immich": Immich has the asset but not its picture yet (a photo linked just after its upload).
         case processing
+        /// Immich refused the key (401, 403): a cached smaller picture, or nil for the placeholder. Waiting does not
+        /// help; a new key in Settings does.
+        case keyRefused(UIImage?)
+    }
+
+    static let keyRefusedText = "Immich refused the key"
+    static let keyRefusedHint = "Change it in Settings."
+
+    /// Immich refused the key (not offline, not missing).
+    static func isKeyRefusal(_ error: Error) -> Bool {
+        guard let error = error as? ImmichError else { return false }
+        return error == .unauthorized || error == .forbidden
     }
 
     static let missingText = "Not in Immich"
@@ -80,10 +92,23 @@ final class MediaImageModel {
     @ObservationIgnored private let library: (any PendingPhotoLoading)?
     /// How long a picture that Immich is still processing waits before the one more try.
     @ObservationIgnored private let processingRetryDelay: Duration
+    /// The first wait before an offline picture is tried again; each next wait is twice as long.
+    @ObservationIgnored private let retryDelay: Duration
+    /// After a network change, the wait for the path to settle before the next try.
+    @ObservationIgnored private let retrySettle: Duration
+
+    /// The longest wait between two tries while Immich cannot give the picture.
+    static let maxRetryDelay: Duration = .seconds(300)
+
+    /// The wait after `delay`: twice as long, at most `maxRetryDelay`.
+    static func nextDelay(after delay: Duration) -> Duration {
+        min(delay * 2, maxRetryDelay)
+    }
 
     init(
         ref: MediaRef, size: ImmichMediaSize, fill: PixelSize? = nil, media: (any MediaLoading)?,
-        library: (any PendingPhotoLoading)? = nil, processingRetryDelay: Duration = .seconds(4)
+        library: (any PendingPhotoLoading)? = nil, processingRetryDelay: Duration = .seconds(4),
+        retryDelay: Duration = .seconds(30), retrySettle: Duration = .seconds(2)
     ) {
         self.ref = ref
         self.size = size
@@ -91,6 +116,8 @@ final class MediaImageModel {
         self.media = media
         self.library = library
         self.processingRetryDelay = processingRetryDelay
+        self.retryDelay = retryDelay
+        self.retrySettle = retrySettle
         state = Self.initialState(ref: ref, size: size, fill: fill, media: media)
     }
 
@@ -108,6 +135,54 @@ final class MediaImageModel {
         switch ref.link {
         case .immich(let id): await loadImmich(id)
         case .pending(let photo): await loadPending(photo)
+        }
+    }
+
+    /// Loads, then, while Immich cannot give the picture (`.offline`), tries again: after each network change (once
+    /// the path settled, `retrySettle`), and after `retryDelay`, each wait twice as long up to `maxRetryDelay`. A key
+    /// that Immich refused is tried again only after a network change (a new key loads every cell again). The offline
+    /// picture stays while it tries. It ends with any other state, without Immich, or when the cell goes away (its
+    /// task is cancelled).
+    func run() async {
+        guard case .immich(let id) = ref.link else {
+            await load()
+            return
+        }
+        var delay = retryDelay
+        while true {
+            let seen = media?.network?.value
+            await loadImmich(id)
+            let keyRefused: Bool
+            switch state {
+            case .offline: keyRefused = false
+            case .keyRefused: keyRefused = true
+            default: return
+            }
+            guard let media, !Task.isCancelled else { return }
+            if keyRefused, media.network == nil { return }
+            await Self.waitForRetry(
+                after: keyRefused ? nil : delay, settle: retrySettle, network: media.network, seen: seen)
+            guard !Task.isCancelled else { return }
+            delay = Self.nextDelay(after: delay)
+        }
+    }
+
+    /// Returns after `delay` (never when nil), or `settle` after the first network change since `seen` (at once when
+    /// the network changed during the last try), or when the task is cancelled.
+    private nonisolated static func waitForRetry(
+        after delay: Duration?, settle: Duration, network: NetworkGeneration?, seen: Int?
+    ) async {
+        await withTaskGroup(of: Void.self) { group in
+            if let delay { group.addTask { try? await Task.sleep(for: delay) } }
+            if let network, let seen {
+                group.addTask {
+                    await network.waitForChange(after: seen)
+                    guard !Task.isCancelled else { return }
+                    try? await Task.sleep(for: settle)
+                }
+            }
+            await group.next()
+            group.cancelAll()
         }
     }
 
@@ -136,7 +211,7 @@ final class MediaImageModel {
                     // Offline full screen still shows the thumbnail when this iPhone has it.
                     let fallback = size == .preview ? await media.storedImage(id: id, size: .thumbnail) : nil
                     guard !Task.isCancelled else { return }
-                    state = .offline(fallback)
+                    state = Self.isKeyRefusal(error) ? .keyRefused(fallback) : .offline(fallback)
                     return
                 case .processing:
                     state = .processing
@@ -178,12 +253,22 @@ struct MediaImageView: View {
     @Environment(\.pendingPhotoLoader) private var library
     @State private var model: MediaImageModel?
 
-    private struct LoadKey: Equatable {
+    /// What the picture's load depends on: a change loads it again.
+    struct LoadKey: Equatable {
         let ref: MediaRef
         let size: ImmichMediaSize
         let fill: PixelSize?
-        let hasMedia: Bool
+        /// The media layer itself, not only whether there is one: a new Immich key makes a new one.
+        let media: ObjectIdentifier?
         let hasLibrary: Bool
+    }
+
+    static func loadKey(
+        ref: MediaRef, size: ImmichMediaSize, fill: PixelSize?, media: (any MediaLoading)?,
+        library: (any PendingPhotoLoading)?
+    ) -> LoadKey {
+        LoadKey(
+            ref: ref, size: size, fill: fill, media: media.map { ObjectIdentifier($0) }, hasLibrary: library != nil)
     }
 
     var body: some View {
@@ -197,10 +282,10 @@ struct MediaImageView: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(Self.accessibilityLabel(ref: ref, state: state))
             .accessibilityAddTraits(.isImage)
-            .task(id: LoadKey(ref: ref, size: size, fill: fill, hasMedia: media != nil, hasLibrary: library != nil)) {
+            .task(id: Self.loadKey(ref: ref, size: size, fill: fill, media: media, library: library)) {
                 let model = MediaImageModel(ref: ref, size: size, fill: fill, media: media, library: library)
                 self.model = model
-                await model.load()
+                await model.run()
             }
     }
 
@@ -223,7 +308,30 @@ struct MediaImageView: View {
             MediaPlaceholder(systemImage: "iphone", text: MediaImageModel.onIPhoneText)
         case .processing:
             MediaPlaceholder(systemImage: "hourglass", text: MediaImageModel.processingText)
+        case .keyRefused(.some(let image)):
+            // Full screen: the thumbnail this iPhone has, and why there is no more.
+            Image(uiImage: image)
+                .resizable()
+                .aspectRatio(contentMode: contentMode)
+                .overlay(alignment: .bottom) {
+                    Label(
+                        "\(MediaImageModel.keyRefusedText). \(MediaImageModel.keyRefusedHint)", systemImage: "key.slash"
+                    )
+                    .font(.footnote)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .glassEffect()
+                    .padding(.bottom, 12)
+                }
+        case .keyRefused(.none):
+            MediaPlaceholder(systemImage: "key.slash", text: Self.keyRefusedPlaceholderText(size: size))
         }
+    }
+
+    /// The words of the refused-key placeholder: full screen also says where to change the key.
+    static func keyRefusedPlaceholderText(size: ImmichMediaSize) -> String {
+        size == .preview
+            ? "\(MediaImageModel.keyRefusedText). \(MediaImageModel.keyRefusedHint)" : MediaImageModel.keyRefusedText
     }
 
     static func accessibilityLabel(ref: MediaRef, state: MediaImageModel.State) -> String {
@@ -240,6 +348,7 @@ struct MediaImageView: View {
             case .onIPhone: MediaImageModel.onIPhoneText
             case .processing: MediaImageModel.processingText
             case .loading: "Loading"
+            case .keyRefused: "\(MediaImageModel.keyRefusedText). \(MediaImageModel.keyRefusedHint)"
             case .image, .offline(.some): nil
             }
         let caption = ref.caption?.trimmingCharacters(in: .whitespacesAndNewlines)

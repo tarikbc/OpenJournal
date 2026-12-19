@@ -14,6 +14,8 @@ protocol OpenEditorDraft: AnyObject, Sendable {
     /// Something to save when the app leaves the foreground or the iPhone locks: unsaved changes, and the entry is
     /// not blank (an entry emptied to be rewritten is not saved empty by itself).
     var hasChangesToKeep: Bool { get }
+    /// The journal day the editor writes ("yyyy-MM-dd").
+    var journalDay: String { get }
     func save() async throws
 }
 
@@ -53,6 +55,8 @@ struct LibraryAddResult: Equatable, Sendable {
 @MainActor @Observable
 final class EditorDraft: OpenEditorDraft {
     var day: Date
+    /// `day` as a journal day ("yyyy-MM-dd").
+    var journalDay: String { EntryDay.string(from: day) }
     var title: String
     var text: String
     /// The photos and videos of the entry, in order: Immich links and pending links (photos still only on this
@@ -447,8 +451,18 @@ final class EditorDraft: OpenEditorDraft {
 
     enum CancelResult { case close, askToDiscard }
 
-    /// Cancel closes at once when nothing would be lost. Otherwise the editor asks "Discard changes?" first.
-    func cancel() -> CancelResult { hasUnsavedChanges ? .askToDiscard : .close }
+    /// Cancel closes at once only when nothing would be lost or kept without a choice. It asks "Discard changes?"
+    /// first for unsaved changes, for an entry this editor saved while it was open (Cancel would keep it), and for
+    /// photos still being added (Cancel would drop them).
+    /// Closing would lose something or keep it without a choice: unsaved changes, an entry this editor saved while it
+    /// was open, or photos still being added. Cancel then asks, and the sheet cannot be swiped down.
+    var asksBeforeClosing: Bool {
+        hasUnsavedChanges || savedWhileOpen || addingFromLibrary > 0
+    }
+
+    func cancel() -> CancelResult {
+        asksBeforeClosing ? .askToDiscard : .close
+    }
 
     /// This editor stored the entry while it was open (the saves when the app left the foreground, for example for a
     /// permission prompt). Discard undoes them too.

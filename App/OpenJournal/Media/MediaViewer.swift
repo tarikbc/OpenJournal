@@ -1,6 +1,5 @@
 import AVFoundation
 import AVKit
-import Combine
 import OpenJournalCore
 import SwiftUI
 
@@ -112,6 +111,22 @@ final class VideoModel {
         case ready(AVPlayer)
         case missing
         case offline
+        /// AVFoundation could not play the video that Immich gave (its item failed).
+        case unplayable
+        /// Immich refused the key (401, 403).
+        case keyRefused
+    }
+
+    static let unplayableText = "This video cannot play"
+
+    /// True when `error`, or an error under it (`NSUnderlyingErrorKey`), comes from the network (`NSURLErrorDomain`).
+    static func isNetworkError(_ error: Error?) -> Bool {
+        var current = error.map { $0 as NSError }
+        while let error = current {
+            if error.domain == NSURLErrorDomain { return true }
+            current = error.userInfo[NSUnderlyingErrorKey] as? NSError
+        }
+        return false
     }
 
     /// Where a player that was built again continues.
@@ -128,10 +143,23 @@ final class VideoModel {
     @ObservationIgnored private(set) var resumePoint: ResumePoint?
     /// Bumped by every teardown: a build or a resume that started before it changes nothing.
     @ObservationIgnored private var generation = 0
+    /// Watches the player item's status for a failure; a teardown stops it.
+    @ObservationIgnored private var watching: Task<Void, Never>?
+    /// The status of a player item, now and after each change (`statuses(of:)`; tests give their own).
+    @ObservationIgnored private let statuses: (AVPlayerItem) -> AsyncStream<AVPlayerItem.Status>
 
-    init(assetId: String, media: (any MediaLoading)?) {
+    init(
+        assetId: String, media: (any MediaLoading)?,
+        statuses: @escaping (AVPlayerItem) -> AsyncStream<AVPlayerItem.Status> = VideoModel.statuses(of:)
+    ) {
         self.assetId = assetId
         self.media = media
+        self.statuses = statuses
+    }
+
+    isolated deinit {
+        watching?.cancel()
+        building?.cancel()
     }
 
     /// The URL the player streams now, or nil.
@@ -162,9 +190,10 @@ final class VideoModel {
         }
     }
 
-    /// The network changed: stop now, then build again on the address the selector picks now.
+    /// The network changed: stop now, then build again on the address the selector picks now. A missing video, or one
+    /// that cannot play, is not built again.
     func networkChanged() {
-        if case .missing = state { return }
+        if state == .missing || state == .unplayable { return }
         tearDown()
         startBuild()
     }
@@ -174,6 +203,8 @@ final class VideoModel {
         generation += 1
         building?.cancel()
         building = nil
+        watching?.cancel()
+        watching = nil
         if case .ready(let player) = state {
             // A player that was built again and has not continued yet keeps the first point.
             if resumePoint == nil {
@@ -220,8 +251,14 @@ final class VideoModel {
             try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
             let player = Self.makePlayer(item)
             state = .ready(player)
+            watch(item, of: player, generation: generation)
             if let point = resumePoint { await resume(player, at: point, generation: generation) }
         } catch {
+            if MediaImageModel.isKeyRefusal(error) {
+                guard generation == self.generation, !Task.isCancelled else { return }
+                state = .keyRefused
+                return
+            }
             guard let failure = await MediaFailure.classify(error, id: assetId, media: media),
                 generation == self.generation, !Task.isCancelled
             else { return }
@@ -229,10 +266,68 @@ final class VideoModel {
         }
     }
 
+    /// The item's status now and after each change. A change that comes while the reader is busy is kept (the newest
+    /// one), never dropped. The observation ends with the reader.
+    nonisolated static func statuses(of item: AVPlayerItem) -> AsyncStream<AVPlayerItem.Status> {
+        AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
+            // The item's own value: the change's `newValue` is nil for this Objective-C enum.
+            let observation = item.observe(\.status, options: [.initial, .new]) { item, _ in
+                continuation.yield(item.status)
+            }
+            let token = ObservationToken(observation)
+            continuation.onTermination = { _ in token.invalidate() }
+        }
+    }
+
+    /// Follows the item's status: when it fails, the player stops and drops its item (no more requests), and the page
+    /// shows why. A network error is offline (the next network change builds the player again); otherwise Immich says
+    /// whether the asset is still there: missing, else the video cannot play.
+    /// The task holds the model, the player and the item weakly: it never keeps a player alive.
+    private func watch(_ item: AVPlayerItem, of player: AVPlayer, generation: Int) {
+        watching?.cancel()
+        let statuses = statuses(item)
+        watching = Task { [weak self, weak item, weak player] in
+            for await status in statuses where status == .failed {
+                guard let self, let item, let player else { return }
+                await failed(item, of: player, generation: generation)
+                return
+            }
+        }
+    }
+
+    private func failed(_ item: AVPlayerItem, of player: AVPlayer, generation: Int) async {
+        guard generation == self.generation, player.currentItem === item else { return }
+        // The next player (after a network change) goes on from here, paused. A rebuilt player that never played
+        // keeps the point where the first one stopped.
+        if resumePoint == nil { resumePoint = ResumePoint(time: player.currentTime(), wasPlaying: false) }
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+        if Self.isNetworkError(item.error) {
+            state = .offline
+            return
+        }
+        guard let media else { return }
+        let failure: MediaFailure
+        do {
+            failure = try await media.exists(id: assetId) ? .processing : .missing
+        } catch {
+            guard generation == self.generation, !Task.isCancelled else { return }
+            // The key was revoked while the video played.
+            state = MediaImageModel.isKeyRefusal(error) ? .keyRefused : .offline
+            return
+        }
+        guard generation == self.generation, !Task.isCancelled else { return }
+        switch failure {
+        case .missing: state = .missing
+        case .offline: state = .offline
+        case .processing: state = .unplayable
+        }
+    }
+
     /// Seeks a rebuilt player to where the old one stopped once it can, and plays on if it played.
     private func resume(_ player: AVPlayer, at point: ResumePoint, generation: Int) async {
         guard let item = player.currentItem else { return }
-        for await status in item.publisher(for: \.status, options: [.initial, .new]).values {
+        for await status in statuses(item) {
             if status == .readyToPlay { break }
             if status == .failed { return }
         }
@@ -241,6 +336,19 @@ final class VideoModel {
         guard generation == self.generation, player.currentItem === item else { return }
         resumePoint = nil
         if point.wasPlaying { player.play() }
+    }
+}
+
+/// Holds a key-value observation until the stream that uses it ends.
+private final class ObservationToken: @unchecked Sendable {
+    private let observation: NSKeyValueObservation
+
+    init(_ observation: NSKeyValueObservation) {
+        self.observation = observation
+    }
+
+    func invalidate() {
+        observation.invalidate()
     }
 }
 
@@ -293,6 +401,12 @@ private struct VideoPage: View {
                 VideoPlayer(player: player)
             case .missing:
                 MediaPlaceholder(systemImage: "video.badge.exclamationmark", text: MediaImageModel.missingText)
+            case .unplayable:
+                MediaPlaceholder(systemImage: "video.slash", text: VideoModel.unplayableText)
+            case .keyRefused:
+                // The poster would need the same key: the words alone, once.
+                MediaPlaceholder(
+                    systemImage: "key.slash", text: MediaImageView.keyRefusedPlaceholderText(size: .preview))
             case .offline:
                 ZStack {
                     MediaImageView(
@@ -305,7 +419,7 @@ private struct VideoPage: View {
                 }
             }
         }
-        .task(id: VideoKey(assetId: assetId, hasMedia: media != nil)) {
+        .task(id: VideoKey(assetId: assetId, media: media.map { ObjectIdentifier($0) })) {
             let model = VideoModel(assetId: assetId, media: media)
             playback?.add(model)
             self.model = model
@@ -317,9 +431,10 @@ private struct VideoPage: View {
         .onDisappear { model?.tearDown() }
     }
 
+    /// The media layer itself, not only whether there is one: a new Immich key makes a new one.
     private struct VideoKey: Equatable {
         let assetId: String
-        let hasMedia: Bool
+        let media: ObjectIdentifier?
     }
 }
 

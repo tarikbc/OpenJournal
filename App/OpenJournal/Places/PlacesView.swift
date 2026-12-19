@@ -49,13 +49,15 @@ struct PlacesView: View {
     }
 }
 
-/// The map with the pins of the chosen year. It reads the entries, the photo points and the year, not the store's
-/// progress.
+/// The map with the pins of the chosen year. It reads the entries, the photo points, the year and whether the photo
+/// read runs, not the store's progress.
 private struct PlacesMapLayer: View {
     let model: PlacesModel
 
     var body: some View {
-        PlacesMapView(pins: model.pins, focus: model.focus?.center) { model.select($0) }
+        PlacesMapView(pins: model.pins, focus: model.focus?.center, isReading: model.isReadingPhotos) {
+            model.select($0)
+        }
     }
 }
 

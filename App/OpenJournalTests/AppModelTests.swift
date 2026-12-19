@@ -4,6 +4,7 @@ import SwiftUI
 import Synchronization
 import Testing
 import UIKit
+import UserNotifications
 import OpenJournalCore
 @testable import OpenJournal
 
@@ -212,6 +213,7 @@ struct AppModelTests {
     @MainActor private final class StuckDraft: OpenEditorDraft {
         let entryID = UUID()
         var editingIDs: Set<UUID> { [entryID] }
+        let journalDay = "2026-12-17"
         var hasChangesToKeep = true
         let gate = TestGate()
         private(set) var saves = 0
@@ -386,6 +388,38 @@ struct AppModelTests {
         model.scenePhase(.background)
         #expect(model.draftSaveTask == before)
         #expect(repository.entries.first?.body == "Written before the app switcher.")
+    }
+
+    /// The bedtime reminder: no banner while the editor is open on its day (that day is being written), a banner in
+    /// every other case, and always for "Test now".
+    @Test func reminderBannerHidesWhileItsDayIsInTheEditor() async throws {
+        let rig = try Rig()
+        let model = rig.model()
+        await model.unlock()
+        let repository = try #require(model.repository)
+        let entry = try await repository.save(draft("Evening"), original: nil)
+        #expect(model.openEditorDay == nil)
+        let editor = try #require(model.openEditor(entry: entry))
+        #expect(model.openEditorDay == "2026-12-17")
+        model.editorClosed(editor)
+        #expect(model.openEditorDay == nil)
+
+        // The request as the notification center gives it: its id and the day in its userInfo.
+        let content = UNMutableNotificationContent()
+        content.userInfo = [NotificationRouter.dayKey: "2026-12-17"]
+        let request = UNNotificationRequest(
+            identifier: ReminderPlan.id(for: "2026-12-17"), content: content, trigger: nil)
+        #expect(NotificationRouter.presentation(for: request, editorDay: "2026-12-17") == [.list])
+        #expect(NotificationRouter.presentation(for: request, editorDay: nil) == [.banner, .list])
+
+        let daily = ReminderPlan.id(for: "2026-12-17")
+        #expect(NotificationRouter.presentation(id: daily, day: "2026-12-17", editorDay: nil) == [.banner, .list])
+        #expect(NotificationRouter.presentation(id: daily, day: "2026-12-17", editorDay: "2026-12-17") == [.list])
+        #expect(
+            NotificationRouter.presentation(id: daily, day: "2026-12-17", editorDay: "2026-12-16") == [.banner, .list])
+        #expect(
+            NotificationRouter.presentation(id: BedtimeCheck.testID, day: "2026-12-17", editorDay: "2026-12-17")
+                == [.banner, .list])
     }
 
     @Test func openEditorIsRegisteredUntilItsSheetCloses() async throws {
@@ -629,7 +663,8 @@ struct AppModelTests {
         let video = VideoModel(
             assetId: UUID().uuidString,
             media: FakeMedia(
-                picture: .failure(URLError(.notConnectedToInternet)), video: URL(string: "https://example.test/v")!))
+                picture: .failure(URLError(.notConnectedToInternet)), video: URL(string: "https://example.test/v")!),
+            statuses: VideoModel.steady)
         model.videoPlayback.add(video)
         await video.load()
         guard case .ready(let player) = video.state else {
@@ -643,6 +678,21 @@ struct AppModelTests {
         #expect(model.screen == .locked)
         #expect(player.currentItem == nil)
         #expect(video.state == .loading)
+    }
+
+    /// The lock closes the media layer (no request with the Immich key starts after it, also from a picture that tries
+    /// again or a video that rebuilds), and the unlock opens it.
+    @Test func lockClosesMedia() async throws {
+        let rig = try Rig()
+        let model = rig.model()
+        await model.unlock()
+        let media = try #require(model.media)
+        #expect(media.isOpen)
+        model.lockNow()
+        #expect(!media.isOpen)
+        await model.unlock()
+        #expect(model.media === media)
+        #expect(media.isOpen)
     }
 
     /// Photo positions live while the journal is open: the lock empties the store, also for a page that still holds
@@ -1573,10 +1623,10 @@ struct AppModelTests {
         // Asking changes nothing: the text stays and nothing is saved.
         #expect(editor.text == "typed")
         #expect(repository.entries.isEmpty)
-        // After a save, Cancel closes at once.
+        // After a save while the editor is open, Cancel still asks: it would keep that save without a choice.
         await editor.appPhaseChanged(.inactive)
         #expect(repository.entries.map(\.body) == ["typed"])
-        #expect(editor.cancel() == .close)
+        #expect(editor.cancel() == .askToDiscard)
         editor.text = "typed more"
         #expect(editor.cancel() == .askToDiscard)
     }
@@ -1787,6 +1837,30 @@ struct AppModelTests {
         // A secret that is not stored is not a failure: setup at once.
         let missing = try Rig(setUp: false)
         #expect(missing.model().screen == .setup)
+    }
+
+    /// Before the first unlock, UserDefaults reads as empty too: a process started then (a background launch for the
+    /// bedtime check) read "Lock after" and "Appearance" as their defaults. Once the iPhone was unlocked, they come from
+    /// what is stored.
+    @Test func backgroundLaunchReadsSettingsAgainAfterFirstUnlock() async throws {
+        let rig = try Rig()
+        rig.vault.secretFailure = KeyVaultError.keychain(errSecInteractionNotAllowed)
+        let model = rig.model()
+        #expect(model.lock.lockAfter == 60)
+        #expect(model.appearance == .system)
+
+        // The iPhone was unlocked: the stored settings can be read now.
+        var stored = rig.config
+        stored.lockAfter = 0
+        stored.appearance = .dark
+        rig.vault.secretFailure = nil
+        model.scenePhase(.background)
+        model.scenePhase(.active)
+        #expect(model.lock.lockAfter == 0)
+        #expect(model.appearance == .dark)
+        await model.unlock()
+        #expect(model.screen == .journal)
+        #expect(model.lock.lockAfter == 0)
     }
 
     @Test func waitingDayExpiresWhenTheJournalDayChanges() async throws {

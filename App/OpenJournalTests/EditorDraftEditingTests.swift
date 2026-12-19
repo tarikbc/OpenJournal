@@ -251,6 +251,54 @@ struct EditorDraftEditingTests {
         #expect(took < .milliseconds(1500))
     }
 
+    /// Cancel asks first whenever something could be lost or kept without a choice: an autosave while the editor was
+    /// open (Cancel would keep it), or photos still being added (Cancel would drop them). "Keep changes" is Done.
+    @Test func cancelAsksAfterAnAutosaveOrWhilePhotosAreAdding() async throws {
+        let journal = try TestJournal()
+        defer { journal.cleanUp() }
+        let folder = TemporaryFolder()
+        defer { folder.cleanUp() }
+        let repository = journal.repository
+        try await repository.load()
+
+        // Saved when the app left the foreground, nothing changed since: Cancel asks; "Keep changes" keeps it.
+        let saved = EditorDraft(repository: repository, entry: nil)
+        saved.text = "Half a thought"
+        await saved.appPhaseChanged(.inactive)
+        #expect(saved.savedWhileOpen && !saved.hasUnsavedChanges)
+        #expect(saved.cancel() == .askToDiscard)
+        // A swipe down asks the same way: it is blocked, so only Cancel's question closes the editor.
+        #expect(saved.asksBeforeClosing)
+        #expect(await saved.finish() == .saved)
+        #expect(repository.entries.map(\.body) == ["Half a thought"])
+
+        // Only photos being added: Cancel asks; Discard drops them, and nothing is saved.
+        let gate = TestGate()
+        let library = LibraryPhotos(
+            library: FakePhotoLibrary(
+                items: [.init(asset: LibraryPhotosTests.asset("SLOW/L0/001"), original: [Data("abc".utf8)])],
+                beforeRead: { await gate.wait() }),
+            cacheFile: folder.url.appendingPathComponent("c.json"))
+        let photos = EditorDraft(repository: repository, entry: nil)
+        let adding = Task { await photos.addFromLibrary(["SLOW/L0/001"], library: library, immich: nil) }
+        #expect(await eventually { photos.addingFromLibrary == 1 })
+        #expect(!photos.hasUnsavedChanges)
+        #expect(photos.cancel() == .askToDiscard)
+        #expect(photos.asksBeforeClosing)
+        #expect(
+            EditorView.discardNote(isNew: true, savedWhileOpen: false, addingPhotos: true)
+                == "Photos are still being added.")
+        #expect(
+            EditorView.discardNote(isNew: true, savedWhileOpen: true, addingPhotos: true)
+                == "This entry was saved when you left the app. Discard deletes it. Photos are still being added.")
+        #expect(!EditorDraft(repository: repository, entry: nil).asksBeforeClosing)
+        #expect(await photos.discard() == .discarded)
+        gate.open()
+        _ = await adding.value
+        await photos.appPhaseChanged(.background)
+        #expect(repository.entries.count == 1)
+    }
+
     @Test func doneWaitsForPhotosStillBeingAdded() async throws {
         let journal = try TestJournal()
         defer { journal.cleanUp() }

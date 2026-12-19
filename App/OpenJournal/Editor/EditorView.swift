@@ -219,7 +219,7 @@ struct EditorView: View {
             .task { await showYourDay() }
         }
         // A swipe down must never drop typed text.
-        .interactiveDismissDisabled(draft.hasUnsavedChanges)
+        .interactiveDismissDisabled(draft.asksBeforeClosing)
     }
 
     // MARK: Top bar
@@ -230,10 +230,14 @@ struct EditorView: View {
                 .accessibilityLabel("Cancel")
                 .accessibilityIdentifier("cancelButton")
                 .confirmationDialog("Discard changes?", isPresented: $confirmDiscard, titleVisibility: .visible) {
+                    // Done: waits for photos still being added, saves, and closes.
+                    if draft.canFinish { Button("Keep changes") { done() } }
                     Button("Discard", role: .destructive) { discard() }
                     Button("Keep editing", role: .cancel) {}
                 } message: {
-                    if let note = Self.discardNote(isNew: isNew, savedWhileOpen: draft.savedWhileOpen) {
+                    if let note = Self.discardNote(
+                        isNew: isNew, savedWhileOpen: draft.savedWhileOpen, addingPhotos: draft.addingFromLibrary > 0)
+                    {
                         Text(note)
                     }
                 }
@@ -725,11 +729,17 @@ struct EditorView: View {
     }
 
     /// What Discard also undoes, when the editor saved while it was open (the app left the foreground).
-    static func discardNote(isNew: Bool, savedWhileOpen: Bool) -> String? {
-        guard savedWhileOpen else { return nil }
-        return isNew
-            ? "This entry was saved when you left the app. Discard deletes it."
-            : "Changes were saved when you left the app. Discard puts the entry back as it was."
+    /// What Discard also undoes, when the editor saved while it was open (the app left the foreground), and that
+    /// photos are still being added (Discard drops them).
+    static func discardNote(isNew: Bool, savedWhileOpen: Bool, addingPhotos: Bool = false) -> String? {
+        let saved: String? =
+            !savedWhileOpen
+            ? nil
+            : isNew
+                ? "This entry was saved when you left the app. Discard deletes it."
+                : "Changes were saved when you left the app. Discard puts the entry back as it was."
+        let note = [saved, addingPhotos ? "Photos are still being added." : nil].compactMap { $0 }
+        return note.isEmpty ? nil : note.joined(separator: " ")
     }
 
     private func discard() {

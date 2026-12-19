@@ -322,6 +322,10 @@ final class AppModel {
             screen = .locked
             return
         }
+        // The Keychain reads, so the iPhone was unlocked since its restart and UserDefaults reads too: a process that
+        // started before (a background launch) read these as their defaults.
+        lock.lockAfter = Self.clampedLockAfter(config.lockAfter)
+        if appearance != config.appearance { appearance = config.appearance }
         let hasToken = token.map { !$0.isEmpty } ?? false
         let hasImmichKey = immichKey.map { !$0.isEmpty } ?? false
         let start: SetupFlow.Step?
@@ -412,6 +416,8 @@ final class AppModel {
                 return
             }
             self.repository = repository
+            // The journal is open: Immich requests may start again.
+            media?.open()
             calendar = CalendarModel(repository: repository, config: config, now: currentDate)
             reminders = RemindersModel(
                 config: config, center: notifications, marker: marker, now: currentDate,
@@ -511,6 +517,8 @@ final class AppModel {
         habitRouteDay = nil
         // Decoded pictures go too. The files in Caches/thumbnails stay (protected while the iPhone is locked).
         thumbnails.clearMemory()
+        // No request with the Immich key starts after this, also from a view that has not gone away yet.
+        media?.close()
         videoPlayback.stopAll()
         // Photo points looked up for place names go too, and the map pictures of the entries' places.
         placeNames.clear()
@@ -672,6 +680,13 @@ final class AppModel {
             body: entry == nil ? templates?.defaultTemplate?.body : nil)
         editorOpened(draft)
         return draft
+    }
+
+    /// The journal day of the open editor, while the journal is open; nil otherwise. The bedtime reminder shows no
+    /// banner for that day (`NotificationRouter.presentation`).
+    var openEditorDay: String? {
+        guard repository != nil, lock.state == .unlocked else { return nil }
+        return openDraft?.journalDay
     }
 
     /// Registers `draft` as the open editor. One editor is open at a time.
@@ -1163,6 +1178,8 @@ final class AppModel {
         else { return }
         media = ImmichMedia(
             selector: selector, apiKey: key, store: thumbnails, session: mediaSession ?? ImmichMedia.makeSession())
+        // Made before the journal opens (at unlock): closed until it is open.
+        if repository == nil { media?.close() }
     }
 
     private func makeEngineIfNeeded() throws -> SyncEngine {

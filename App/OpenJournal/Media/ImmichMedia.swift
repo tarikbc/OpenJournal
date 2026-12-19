@@ -1,10 +1,12 @@
 import AVFoundation
 import Foundation
 import OpenJournalCore
+import Synchronization
 import UIKit
 
-/// What the media views need from Immich. `ImmichMedia` is the real one; tests use fakes.
-protocol MediaLoading: Sendable {
+/// What the media views need from Immich. `ImmichMedia` is the real one; tests use fakes. A reference type: a view
+/// loads again when it gets another one (a new Immich key makes a new media layer).
+protocol MediaLoading: AnyObject, Sendable {
     /// The picture when it is in memory now. No disk, no network, no wait.
     func cachedImage(id: String, size: ImmichMediaSize) -> UIImage?
     /// The picture from memory or disk only (for example a thumbnail to show while Immich is offline).
@@ -61,6 +63,7 @@ actor ImmichMedia: MediaLoading {
     nonisolated let endpoint: ImmichEndpoint
     nonisolated let store: ThumbnailStore
     private let session: URLSession
+    private nonisolated let gate = Mutex(true)
 
     init(selector: EndpointSelector, apiKey: String, store: ThumbnailStore, session: URLSession = ImmichMedia.makeSession()) {
         self.session = session
@@ -82,6 +85,25 @@ actor ImmichMedia: MediaLoading {
     }
 
     nonisolated var network: NetworkGeneration? { endpoint.selector.network }
+
+    /// Open while the journal is open. Closed by the lock: no request with the key starts then, also from a picture
+    /// that tries again or a video that rebuilds before its view goes away (the call throws `CancellationError`, which
+    /// the views read as "no answer"). Pictures already on disk still load. It covers this type's calls only: the
+    /// other users of `endpoint` (photo positions, pending links, Today's photos, the editor's search) are stopped or
+    /// cleared by the lock itself.
+    nonisolated var isOpen: Bool { gate.withLock { $0 } }
+
+    /// The journal locked (`AppModel.lockNow()`).
+    nonisolated func close() { gate.withLock { $0 = false } }
+
+    /// The journal opened again (`AppModel.unlocked()`).
+    nonisolated func open() { gate.withLock { $0 = true } }
+
+    /// Throws while the media layer is closed. Runs before each `endpoint.perform` (whose address pick may probe the
+    /// home address) and inside its body, so a failover's second try is checked too.
+    private nonisolated func ensureOpen() throws {
+        guard isOpen else { throw CancellationError() }
+    }
 
     // MARK: Pictures
 
@@ -119,8 +141,10 @@ actor ImmichMedia: MediaLoading {
         if let image = await store.image(for: key) { return image }
         let generation = store.generation
         let session = session
+        try ensureOpen()
         let data = try await endpoint.perform { client in
-            try await Self.fetch(client.thumbnailRequest(id: id, size: size), session: session)
+            try self.ensureOpen()
+            return try await Self.fetch(client.thumbnailRequest(id: id, size: size), session: session)
         }
         guard let image = await store.store(data, for: key, generation: generation) else {
             throw ImmichError.invalidResponse
@@ -132,7 +156,11 @@ actor ImmichMedia: MediaLoading {
 
     func exists(id: String) async throws -> Bool {
         guard Self.isAssetId(id) else { return false }
-        let asset = try await endpoint.perform { try await $0.asset(id: id) }
+        try ensureOpen()
+        let asset = try await endpoint.perform { client in
+            try self.ensureOpen()
+            return try await client.asset(id: id)
+        }
         return asset.map { !$0.isTrashed } ?? false
     }
 
@@ -153,7 +181,9 @@ actor ImmichMedia: MediaLoading {
     func playbackSource(id: String) async throws -> PlaybackSource {
         guard Self.isAssetId(id) else { throw ImmichMediaError.notAnAssetId }
         let session = session
+        try ensureOpen()
         return try await endpoint.perform { client in
+            try self.ensureOpen()
             let request = client.playbackRequest(id: id)
             try await Self.check(request, session: session)
             guard let url = request.url else { throw ImmichError.invalidResponse }

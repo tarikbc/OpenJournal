@@ -93,9 +93,16 @@ final class SettingsUITests: XCTestCase {
         // The share sheet offers the zip, named for the journal day.
         let shareSheet = app.otherElements["ActivityListView"]
         XCTAssertTrue(shareSheet.waitForExistence(timeout: 15))
-        XCTAssertEqual(app.otherElements["LP.CaptionBar.TopCaption"].label, "OpenJournal-export-2026-12-18")
-        app.buttons["header.closeButton"].tap()
-        XCTAssertTrue(shareSheet.waitForNonExistence(timeout: 5))
+        // The system sheet shows its caption once its preview loaded.
+        let caption = app.otherElements["LP.CaptionBar.TopCaption"]
+        XCTAssertTrue(caption.waitForExistence(timeout: 10))
+        XCTAssertEqual(caption.label, "OpenJournal-export-2026-12-18")
+        // The system sheet can miss a tap while it still loads its preview: tap again while it stays (3 taps at most).
+        for _ in 0..<3 where shareSheet.exists {
+            app.buttons["header.closeButton"].tap()
+            if shareSheet.waitForNonExistence(timeout: 4) { break }
+        }
+        XCTAssertFalse(shareSheet.exists)
         // The row turns on again once the sheet's close has reached the app: wait for it.
         let enabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isEnabled == true"), object: row)
         XCTAssertEqual(XCTWaiter().wait(for: [enabled], timeout: 5), .completed, "The export row stays off")

@@ -192,7 +192,7 @@ struct SettingsView: View {
         } header: {
             Text("Journal")
         } footer: {
-            Text(SettingsCopy.exportFooter)
+            Text(SettingsCopy.exportFooter(unreadable: model.repository?.unreadableCount ?? 0))
         }
     }
 
@@ -335,6 +335,15 @@ enum SettingsCopy {
         "The journal key opens only with Face ID on this iPhone. If Face ID changes, you need your recovery key once."
     static let encrypted = "Entries are end-to-end encrypted."
     static let exportFooter = "The export holds your entries as plain text. Keep it in a safe place."
+
+    /// The footer, and how many entries the export leaves out because they do not open on this iPhone.
+    static func exportFooter(unreadable: Int) -> String {
+        switch unreadable {
+        case ..<1: exportFooter
+        case 1: exportFooter + " 1 entry cannot be read on this iPhone and is not in the export."
+        default: exportFooter + " \(unreadable) entries cannot be read on this iPhone and are not in the export."
+        }
+    }
 
     /// "Immediately", "1 minute", "5 minutes", "15 minutes", "1 hour" (`AppModel.lockAfterChoices`).
     static func lockAfter(_ seconds: TimeInterval) -> String {
