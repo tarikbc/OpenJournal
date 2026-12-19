@@ -186,6 +186,80 @@ struct WidgetTests {
         }
     }
 
+    /// A widget link or a reminder tap that brings the app back from the background arrives before `.active`, while
+    /// the journal still looks open. Nothing is routed under the privacy cover: the day waits for the lock decision at
+    /// `.active`, then opens at once (back before `lockAfter`) or after Face ID (the journal locked).
+    @Test func linkWaitsForTheLockDecision() async throws {
+        let rig = try WidgetRig()
+        defer { rig.cleanUp() }
+        let model = rig.model(currentDate: { RemindersTests.at("2026-12-18 20:00") })
+        model.scenePhase(.active)
+        await model.unlock()
+        #expect(model.screen == .journal)
+
+        // Away longer than `lockAfter` (60 s): the link comes in the background, the journal locks at `.active`, and
+        // today opens after Face ID.
+        model.scenePhase(.inactive)
+        model.scenePhase(.background)
+        rig.clock.advance(120)
+        model.open(url: JournalLink.today)
+        #expect(model.habitRoute == nil)
+        model.scenePhase(.inactive)
+        #expect(model.habitRoute == nil)
+        model.scenePhase(.active)
+        #expect(model.screen == .locked)
+        #expect(model.habitRoute == nil)
+        await model.unlock()
+        #expect(model.habitRoute == .newEntry(day: "2026-12-18"))
+        model.clearRoute()
+
+        // Away for a short time: the journal stays open, and today opens at `.active`.
+        model.scenePhase(.background)
+        rig.clock.advance(5)
+        model.open(url: JournalLink.today)
+        #expect(model.habitRoute == nil)
+        model.scenePhase(.active)
+        #expect(model.screen == .journal)
+        #expect(model.habitRoute == .newEntry(day: "2026-12-18"))
+        model.clearRoute()
+
+        // A reminder tap takes the same way.
+        let router = NotificationRouter()
+        router.model = model
+        model.scenePhase(.background)
+        rig.clock.advance(120)
+        router.handle(userInfo: ["day": "2026-12-17"])
+        #expect(model.habitRoute == nil)
+        model.scenePhase(.active)
+        #expect(model.screen == .locked && model.habitRoute == nil)
+        await model.unlock()
+        #expect(model.habitRoute == .newEntry(day: "2026-12-17"))
+    }
+
+    /// A link that comes while an editor is open opens nothing, also later: no second new entry after the save.
+    @Test func linkIgnoredWhileEditing() async throws {
+        let rig = try WidgetRig()
+        defer { rig.cleanUp() }
+        let model = rig.model(currentDate: { RemindersTests.at("2026-12-18 20:00") })
+        model.scenePhase(.active)
+        await model.unlock()
+        let draft = try #require(model.openEditor(entry: nil))
+        model.open(url: JournalLink.today)
+        #expect(model.habitRoute == nil)
+        // The same from the background (the editor stays open, back before `lockAfter`).
+        model.scenePhase(.background)
+        rig.clock.advance(5)
+        model.open(url: JournalLink.today)
+        model.scenePhase(.active)
+        #expect(model.habitRoute == nil)
+        model.editorClosed(draft)
+        #expect(model.habitRoute == nil)
+
+        // With the editor closed, the link opens today again.
+        model.open(url: JournalLink.today)
+        #expect(model.habitRoute == .newEntry(day: "2026-12-18"))
+    }
+
     // MARK: The marker
 
     @Test func markerStoresTheStreak() throws {
@@ -285,6 +359,58 @@ struct WidgetTests {
         #expect(!FileManager.default.fileExists(atPath: new.fileURL.path))
     }
 
+    /// The old file could not be read at the first launch (before the first unlock), and the app wrote a new marker
+    /// since: the next move keeps the new days and streak and the later reminded day of the two.
+    @Test func markerMoveKeepsTheLaterRemindedDay() throws {
+        let old = HabitMarker.temporary()
+        let new = HabitMarker.temporary()
+        defer {
+            old.cleanUp()
+            new.cleanUp()
+        }
+        try old.update(daysWithEntries: ["2026-12-16"], today: "2026-12-16")
+        try old.setLastNudged("2026-12-17")
+        try new.update(daysWithEntries: ["2026-12-18"], today: "2026-12-18", streak: 1)
+
+        new.migrate(from: old.directory)
+        #expect(
+            new.read()
+                == HabitMarker.Content(
+                    days: ["2026-12-18"], lastNudgedDay: "2026-12-17", streak: 1, streakEnd: "2026-12-18"))
+        #expect(!FileManager.default.fileExists(atPath: old.fileURL.path))
+
+        // An older reminded day never replaces a later one.
+        try old.setLastNudged("2026-12-10")
+        new.migrate(from: old.directory)
+        #expect(new.read().lastNudgedDay == "2026-12-17")
+        #expect(!FileManager.default.fileExists(atPath: old.fileURL.path))
+    }
+
+    /// A move that cannot write the new marker keeps the old file for the next launch.
+    @Test func markerMoveThatCannotWriteKeepsTheOldFile() throws {
+        let old = HabitMarker.temporary()
+        let new = HabitMarker.temporary()
+        defer {
+            old.cleanUp()
+            new.cleanUp()
+        }
+        try old.update(daysWithEntries: ["2026-12-18"], today: "2026-12-18")
+        try old.setLastNudged("2026-12-17")
+        let before = old.read()
+        // A plain file where the new folder must go: the folder cannot be made.
+        try Data("not a folder".utf8).write(to: new.directory)
+
+        new.migrate(from: old.directory)
+        #expect(old.read() == before)
+        #expect(FileManager.default.fileExists(atPath: old.fileURL.path))
+
+        // The next launch, with a folder that can be made, moves it.
+        try FileManager.default.removeItem(at: new.directory)
+        new.migrate(from: old.directory)
+        #expect(new.read() == before)
+        #expect(!FileManager.default.fileExists(atPath: old.fileURL.path))
+    }
+
     /// The privacy rule: after the app wrote it, the marker holds journal days, the reminded day and the streak only:
     /// no text, title, place, time zone or id of an entry.
     @Test func markerHoldsNoEntryContent() async throws {
@@ -355,6 +481,12 @@ private struct WidgetRig {
         var value = 0
     }
 
+    /// The lock's clock: a test moves it to pass `lockAfter` in the background.
+    final class Clock: @unchecked Sendable {
+        var instant = ContinuousClock.now
+        func advance(_ seconds: Int) { instant = instant.advanced(by: .seconds(seconds)) }
+    }
+
     let vault = MemoryVault()
     let api = InMemoryJournalAPI()
     let defaults: UserDefaults
@@ -362,6 +494,7 @@ private struct WidgetRig {
         .appendingPathComponent("WidgetTests-\(UUID().uuidString)", isDirectory: true)
     let marker = HabitMarker.temporary()
     let reloads = Counter()
+    let clock = Clock()
 
     init() throws {
         guard let defaults = UserDefaults(suiteName: "WidgetTests-\(UUID().uuidString)") else {
@@ -379,9 +512,11 @@ private struct WidgetRig {
     func model(currentDate: @escaping () -> Date) -> AppModel {
         let api = api
         let reloads = reloads
+        let clock = clock
         return AppModel(
             vault: vault, config: AppConfig(defaults: defaults), storeDirectory: directory,
-            makeAPI: { _, _ in api }, makeKeyringServer: { _, _ in api }, biometryLockedOut: { false },
+            makeAPI: { _, _ in api }, makeKeyringServer: { _, _ in api }, now: { clock.instant },
+            biometryLockedOut: { false },
             currentDate: currentDate, notificationCenter: NotificationCenter(), notifications: FakeNotifications(),
             marker: marker, reloadWidgets: { reloads.value += 1 })
     }

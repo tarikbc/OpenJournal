@@ -128,21 +128,32 @@ struct HabitMarker: Sendable {
         }
     }
 
-    /// Moves the marker from `old` (the folder before the widgets) to this marker's folder, once: a marker already in
-    /// this folder wins and the old one goes. An old file that cannot be read now (before the first unlock) stays for
-    /// a later try; a broken one goes (it reads as empty anyway). Does nothing when `old` is this folder or holds no
-    /// marker.
+    /// Moves the marker from `old` (the folder before the widgets) to this marker's folder, then deletes the old file.
+    /// A marker already in this folder (the app wrote it while the old file could not be read yet) keeps its days and
+    /// streak, and gets the old reminded day when that is later: the bedtime check still reminds once a day. An old
+    /// file that cannot be read now (before the first unlock after a restart) stays for a later try, and so does one
+    /// whose content cannot be written here; a broken one goes (it reads as empty anyway). Does nothing when `old` is
+    /// this folder or holds no marker.
     func migrate(from old: URL) {
         let fm = FileManager.default
         let oldFile = old.appendingPathComponent(Self.fileName, isDirectory: false)
         guard old.standardizedFileURL.path != directory.standardizedFileURL.path, fm.fileExists(atPath: oldFile.path)
         else { return }
         Self.lock.withLock {
-            if !fm.fileExists(atPath: fileURL.path) {
-                guard let data = try? Data(contentsOf: oldFile) else { return }
-                if let content = try? JSONDecoder().decode(Content.self, from: data) {
-                    guard (try? write(content)) != nil else { return }
+            guard let oldData = try? Data(contentsOf: oldFile) else { return }
+            if let oldContent = try? JSONDecoder().decode(Content.self, from: oldData) {
+                var content = oldContent
+                if fm.fileExists(atPath: fileURL.path) {
+                    // The marker here cannot be read now either: try again later, never overwrite it.
+                    guard let data = try? Data(contentsOf: fileURL) else { return }
+                    if let current = try? JSONDecoder().decode(Content.self, from: data) {
+                        content = current
+                        if let day = oldContent.lastNudgedDay, content.lastNudgedDay.map({ $0 < day }) ?? true {
+                            content.lastNudgedDay = day
+                        }
+                    }
                 }
+                guard (try? write(content)) != nil else { return }
             }
             try? fm.removeItem(at: oldFile)
             // The old folder held only the marker.
