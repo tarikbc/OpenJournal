@@ -461,12 +461,16 @@ final class AppModel {
         }
     }
 
-    /// The iPhone is locking (N1): the open editor's draft is saved first, then the journal locks. The lock waits for
-    /// that save at most `draftSaveTimeout`; with nothing to save, it locks at once. The wait holds background time
-    /// from iOS, so a suspension cannot leave the key in memory; if iOS ends that time first, the journal locks then.
+    /// The iPhone is locking (N1): the microphone and the mood model stop at once; the open editor's draft is saved
+    /// first, then the journal locks. The lock waits for that save at most `draftSaveTimeout`; with nothing to save, it
+    /// locks at once. The wait holds background time from iOS, so a suspension cannot leave the key in memory; if iOS
+    /// ends that time first, the journal locks then.
     func deviceWillLock() {
         // The microphone goes off now, and nothing more goes into the entry while it saves.
         voicePanel?.close()
+        // The mood model stops now too: a "Suggest moods" run asks and saves nothing more, and the Done line's question
+        // is cancelled.
+        stopMoodSuggestions()
         guard pendingLock == nil else { return }
         guard let draft = openDraft, draft.hasChangesToKeep, repository != nil, lock.state == .unlocked else {
             lockNow()
@@ -531,13 +535,10 @@ final class AppModel {
         templates?.clear()
         templates = nil
         // A mood suggestion run stops at once (no more model calls or saves), its review list goes, and the screen may
-        // lock by itself again; also for a page that still holds it.
-        moodSuggestions?.clear()
+        // lock by itself again; also for a page that still holds it. The Done line's question stops and its line goes;
+        // after the next unlock each entry may be offered again.
+        stopMoodSuggestions()
         moodSuggestions = nil
-        // The Done line's question stops and its line goes; after the next unlock each entry may be offered again.
-        moodDoneTask?.cancel()
-        moodDoneTask = nil
-        moodDoneLine = nil
         offeredMoodEntries.removeAll()
         // The photo points go too, also from a page that still holds the store.
         photoPositions?.clear()
@@ -811,6 +812,15 @@ final class AppModel {
             repository: repository, inferrer: moodInferrer,
             isOpenInEditor: { [weak self] id in self?.isOpenInEditor(id) ?? false },
             hasDefaultTitle: Self.hasDefaultTitle, keepAwake: keepAwake, saved: { [weak self] in self?.startSync() })
+    }
+
+    /// The lock (also the iPhone's, before it waits for the draft's save): the run stops and its review list goes (also
+    /// for a page that still holds it), and the Done line's question stops and its line goes.
+    private func stopMoodSuggestions() {
+        moodSuggestions?.clear()
+        moodDoneTask?.cancel()
+        moodDoneTask = nil
+        moodDoneLine = nil
     }
 
     /// The entry's title is its day's default title: the model does not read it.

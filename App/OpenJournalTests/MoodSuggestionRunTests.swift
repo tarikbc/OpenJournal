@@ -95,6 +95,15 @@ struct MoodSuggestionRunTests {
         var count = 0
     }
 
+    /// Background time that iOS never ends early.
+    @MainActor private final class HeldTime: BackgroundTime {
+        func begin(_ name: String, expired: @escaping @MainActor () -> Void) -> BackgroundTimeToken {
+            BackgroundTimeToken(rawValue: 1)
+        }
+
+        func end(_ token: BackgroundTimeToken) {}
+    }
+
     /// Writes to Apple Health that never should happen.
     private final class FakeMoodWriter: MoodHealthWriting {
         private let saved = Mutex<[MoodCheckIn]>([])
@@ -706,6 +715,55 @@ struct MoodSuggestionRunTests {
         #expect(inferrer.texts.count == 3)
     }
 
+    /// The iPhone locks while the editor has text to save: the run stops and the Done line's question is cancelled at
+    /// once, before the lock waits for the draft's save (as the microphone does). Nothing the model answers after that
+    /// is saved.
+    @Test(.timeLimit(.minutes(1))) func deviceLockStopsMoodWorkBeforeTheSave() async throws {
+        let rig = try Rig()
+        defer { rig.cleanUp() }
+        let inferrer = TestInferrer()
+        let awake = Awake()
+        let model = rig.model(inferrer: inferrer, awake: awake, backgroundTime: HeldTime())
+        await model.unlock()
+        await model.syncTask?.value
+        let repository = try #require(model.repository)
+        let gymSaved = try await repository.save(gym, original: nil)
+        _ = try await repository.save(tired, original: nil)
+        let run = try #require(model.moodSuggestions)
+        run.pageAppeared()
+        let held = inferrer.hold("gym")
+        run.start()
+        await held.arrived.wait()
+        #expect(awake.isOn)
+
+        // Done on one entry (its question waits on the model) while another editor has text to save.
+        let services = model.editorServices()
+        let finished = try #require(model.openEditor(entry: nil))
+        finished.text = "A long swim in the sea and a nap in the shade after it."
+        let open = try #require(model.openEditor(entry: nil))
+        open.text = "Still writing this one."
+        let question = inferrer.hold("swim")
+        #expect(await services.finish(finished) == .saved)
+        await question.arrived.wait()
+        let doneTask = try #require(model.moodDoneTask)
+
+        model.deviceWillLock()
+        #expect(model.pendingLock != nil)
+        #expect(!run.isRunning)
+        #expect(!awake.isOn)
+        #expect(model.moodDoneTask == nil)
+        #expect(doneTask.isCancelled)
+
+        held.release.open()
+        question.release.open()
+        await model.pendingLock?.value
+        #expect(model.screen == .locked)
+        #expect(model.moodDoneLine == nil)
+        #expect(inferrer.texts.count == 2)
+        await model.unlock()
+        #expect(model.repository?.entries.first { $0.id == gymSaved.id }?.extras == [])
+    }
+
     /// No mood model: no run (no "Suggest moods").
     @Test func noRunWithoutAModel() async throws {
         let rig = try Rig()
@@ -818,12 +876,13 @@ struct MoodSuggestionRunTests {
         }
 
         @MainActor func model(
-            inferrer: (any MoodInferring)?, awake: Awake, moodWriter: (any MoodHealthWriting)? = nil
+            inferrer: (any MoodInferring)?, awake: Awake, moodWriter: (any MoodHealthWriting)? = nil,
+            backgroundTime: (any BackgroundTime)? = nil
         ) -> AppModel {
             let api = api
             return AppModel(
                 vault: vault, config: config, storeDirectory: directory, makeAPI: { _, _ in api },
-                makeKeyringServer: { _, _ in api }, biometryLockedOut: { false },
+                makeKeyringServer: { _, _ in api }, backgroundTime: backgroundTime, biometryLockedOut: { false },
                 notificationCenter: NotificationCenter(), notifications: notifications, marker: marker, health: nil,
                 calendarEvents: nil, dayPlaces: nil, moodWriter: moodWriter, transcriber: nil, moodInferrer: inferrer,
                 keepAwake: { awake.calls.append($0) })
